@@ -10,14 +10,17 @@ swift build -c release
 
 APP="$HOME/Applications/quill.app"
 mkdir -p "$APP/Contents/MacOS"
+# Replace, don't overwrite: cp onto the running binary reuses its inode, and
+# the kernel's cached signature then kills the next launch (CODESIGNING).
+rm -f "$APP/Contents/MacOS/quill"
 cp .build/release/quill "$APP/Contents/MacOS/quill"
 cp Sources/quill/Info.plist "$APP/Contents/Info.plist"
 echo "APPL????" > "$APP/Contents/PkgInfo"
 
 # Sign with the stable local identity so TCC grants survive rebuilds.
-# Identity: quill-local in ~/Library/Keychains/quill-signing.keychain-db
+# Identity: quill-local, a self-signed code-signing cert in the login keychain.
 if ! codesign --force --sign "quill-local" --identifier com.swarajban.quill "$APP"; then
-  echo "codesign failed: unlock the quill-signing keychain and retry" >&2
+  echo "codesign failed: is the quill-local identity in an unlocked keychain? (security find-identity -p codesigning)" >&2
   exit 1
 fi
 
