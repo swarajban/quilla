@@ -38,8 +38,9 @@ private let dictationTapCallback: CGEventTapCallBack = { _, type, event, refcon 
 
 /// Global push-to-talk via a CGEvent tap on right option: hold to talk,
 /// release to paste. Requires Input Monitoring (create the tap) and
-/// Accessibility (consume the key). macOS prompts on first creation; a
-/// denied tap simply fails to create and the caller reports it.
+/// Accessibility (consume the key). Without Accessibility it falls back to
+/// a listen-only tap; without Input Monitoring the tap fails to create and
+/// the caller reports it.
 final class HotkeyMonitor: @unchecked Sendable {
     /// Called on the main queue for right-option key-down.
     var onDown: (() -> Void)?
@@ -52,6 +53,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     fileprivate(set) var consumesEvents = false
     private var source: CFRunLoopSource?
     private var down = false
+    /// The 10s retry calls `start()` again. Prompt only once, so the retry
+    /// does not steal focus or stack TCC alerts.
+    private var requestedPermissions = false
 
     /// Install the tap on the main run loop. False = permission missing.
     /// `IOHIDRequestAccess` is what actually shows the Input Monitoring
@@ -102,11 +106,19 @@ final class HotkeyMonitor: @unchecked Sendable {
     }
 
     private func requestPermissions() {
-        // Accessory apps often cannot present TCC alerts. Promote briefly.
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        guard !requestedPermissions else { return }
+        requestedPermissions = true
+        let listenGranted = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+        guard !listenGranted || !AXIsProcessTrusted() else { return }
 
-        if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted {
+        // Accessory apps often cannot present TCC alerts. Promote briefly.
+        // start() runs on the main thread (launch and the retry timer).
+        MainActor.assumeIsolated {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        if !listenGranted {
             _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
         }
         if !CGPreflightListenEventAccess() {
@@ -117,7 +129,7 @@ final class HotkeyMonitor: @unchecked Sendable {
             _ = AXIsProcessTrustedWithOptions(opts)
         }
 
-        NSApp.setActivationPolicy(.accessory)
+        MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.accessory) }
     }
 
     private func installTap(options: CGEventTapOptions) -> Bool {

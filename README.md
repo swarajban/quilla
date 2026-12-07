@@ -284,6 +284,8 @@ System Settings, quill retries the tap every 10 seconds — no daemon restart
 needed (and if macOS kills the process when you toggle the switch, the
 LaunchAgent's KeepAlive starts it right back). Without Accessibility the
 hotkey still works in listen-only mode (right option is not swallowed).
+If you grant Accessibility after that, restart quill so it can swallow
+right option.
 Paste preflights Accessibility and pops the system prompt the first time it
 needs it instead of failing silently.
 
