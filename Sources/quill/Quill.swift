@@ -29,6 +29,10 @@ struct Run: ParsableCommand {
 
     @MainActor
     private func runMain() throws {
+        guard Self.acquireSingleInstanceLock() else {
+            FileHandle.standardError.write(Data("quill is already running; exiting\n".utf8))
+            return
+        }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
@@ -57,6 +61,16 @@ struct Run: ParsableCommand {
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         app.run()
+    }
+
+    /// One daemon per user. Without it, System Settings' "Quit & Reopen"
+    /// (after a TCC grant) plus a LaunchAgent restart leaves two copies,
+    /// both tapping right option. The kernel drops the lock when the process
+    /// dies; the fd stays open on purpose. Fails open if the file can't open.
+    private static func acquireSingleInstanceLock() -> Bool {
+        let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("quill.lock")
+        let fd = open(path, O_RDWR | O_CREAT, 0o600)
+        return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0
     }
 }
 
