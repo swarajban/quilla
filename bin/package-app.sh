@@ -3,6 +3,9 @@
 # stable local identity so TCC grants (mic, Input Monitoring, Accessibility)
 # survive rebuilds. Re-run after every change; then restart the agent:
 #   launchctl kickstart -k gui/$(id -u)/com.swarajban.quill
+# When the code hash changes, the first launch can die with
+# OS_REASON_CODESIGNING (the job has a managed LWCR pinning the cdhash);
+# launchd retries 10s later and that launch sticks.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -10,9 +13,6 @@ swift build -c release
 
 APP="$HOME/Applications/quill.app"
 mkdir -p "$APP/Contents/MacOS"
-# Replace, don't overwrite: cp onto the running binary reuses its inode, and
-# the kernel's cached signature then kills the next launch (CODESIGNING).
-rm -f "$APP/Contents/MacOS/quill"
 cp .build/release/quill "$APP/Contents/MacOS/quill"
 cp Sources/quill/Info.plist "$APP/Contents/Info.plist"
 echo "APPL????" > "$APP/Contents/PkgInfo"
