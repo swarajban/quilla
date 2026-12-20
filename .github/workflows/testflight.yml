@@ -1,0 +1,76 @@
+name: Quilla internal TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type UPLOAD INTERNAL to sign and upload to internal TestFlight
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: quilla-internal-testflight
+
+jobs:
+  upload:
+    if: >-
+      github.repository == 'swarajban/quilla' &&
+      github.ref == 'refs/heads/master' &&
+      github.run_attempt == 1 &&
+      inputs.confirmation == 'UPLOAD INTERNAL'
+    runs-on: macos-26
+    timeout-minutes: 30
+    environment: quilla-testflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Archive without signing
+        run: bash ios/archive.sh "$RUNNER_TEMP/Quilla.xcarchive" "$GITHUB_RUN_NUMBER"
+      - name: Reject stale approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          [[ "$GITHUB_SHA" == "$head" ]] || {
+            echo "::error::master changed. Review the new commit and dispatch a fresh run."
+            exit 1
+          }
+      - name: Cloud sign and upload for internal testers only
+        env:
+          TEAM_ID: ${{ secrets.QUILLA_TEAM_ID }}
+          KEY_ID: ${{ secrets.QUILLA_ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.QUILLA_ASC_ISSUER_ID }}
+          PRIVATE_KEY: ${{ secrets.QUILLA_ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ && "$KEY_ID" =~ ^[A-Z0-9]{10}$ &&
+             "$ISSUER_ID" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ &&
+             "$PRIVATE_KEY" == '-----BEGIN PRIVATE KEY-----'* ]] || {
+            echo "::error::Check Quilla's TestFlight environment secrets."
+            exit 1
+          }
+          temp=$(mktemp -d "$RUNNER_TEMP/quilla-signing.XXXXXX")
+          trap 'rm -rf "$temp"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$temp/key.p8"
+          unset PRIVATE_KEY
+          options="$temp/ExportOptions.plist"
+          plutil -create xml1 "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert destination -string upload "$options"
+          plutil -insert signingStyle -string automatic "$options"
+          plutil -insert teamID -string "$TEAM_ID" "$options"
+          plutil -insert testFlightInternalTestingOnly -bool YES "$options"
+          plutil -insert manageAppVersionAndBuildNumber -bool YES "$options"
+          if ! xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Quilla.xcarchive" \
+            -exportPath "$temp/export" -exportOptionsPlist "$options" \
+            -allowProvisioningUpdates -authenticationKeyPath "$temp/key.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            > /dev/null 2>&1; then
+            echo "::error::Apple export or upload failed. Check App Store Connect, agreements, bundle ID and cloud signing access."
+            exit 1
+          fi
