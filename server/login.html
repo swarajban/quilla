@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quilla · Sign in</title>
+  <link rel="icon" href="/assets/quill.svg">
+  <link rel="stylesheet" href="/assets/library.css">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body class="login">
+  <main>
+    <div class="brand"><img src="/assets/quill.svg" alt="">Quilla</div>
+    <h1>Private library</h1>
+    <form method="post" action="/owner/login">
+      <label for="key">Owner key</label>
+      <input id="key" type="password" name="key" autocomplete="current-password" required>
+      <button>Sign in</button>
+      <p role="alert"></p>
+    </form>
+  </main>
+</body>
+</html>
