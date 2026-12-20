@@ -40,15 +40,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Build unsigned simulator app
+      - name: Build simulator app with local signing
         run: |
           xcodebuild -version
           xcodebuild -quiet -project ios/Quilla.xcodeproj -scheme Quilla \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" build
+          codesign -dv "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/Quilla.app" \
+            2>&1 | grep -Fx 'Signature=adhoc'
       - name: Launch on a fresh iPhone
         run: |
           device=$(xcrun simctl create Quilla com.apple.CoreSimulator.SimDeviceType.iPhone-17)
+          echo "DEVICE_ID=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
           app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/Quilla.app"
           xcrun simctl install "$device" "$app"
@@ -57,18 +60,17 @@ jobs:
           sleep 5
           kill -0 "${launch##*: }"
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/first-launch.png"
-          if xcrun simctl spawn "$device" log show --style compact --last 3m \
-            --predicate '(process == "Quilla" OR eventMessage CONTAINS "Quilla") AND eventMessage CONTAINS "-34018"' \
-            | grep -Eq '^[0-9].*-34018'; then
-            echo "::notice::The simulator reported a missing entitlement (-34018) for Quilla."
-          elif ! xcrun otool -l "$app/Quilla" | grep -q 'sectname __entitlements'; then
-            echo "::notice::No embedded simulator entitlements; this unsigned launch may show a Keychain warning."
-          fi
+          xcrun simctl terminate "$device" "$bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: iphone-first-launch
           path: ${{ runner.temp }}/first-launch.png
           if-no-files-found: error
           retention-days: 3
+      - name: Verify Keychain setup across app launches
+        run: |
+          xcodebuild -project ios/Quilla.xcodeproj -scheme Quilla \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" test
       - name: Test iPhone core
         run: swift test --package-path ios
