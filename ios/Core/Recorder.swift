@@ -38,6 +38,7 @@ final class Recorder {
     private var samples = 0
     private var didStart = false
     private var waitingForAudio = false
+    private var draining = false
 
     init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000) {
         self.meeting = meeting
@@ -54,7 +55,7 @@ final class Recorder {
         didStart = false
         let id = UUID()
         runID = id
-        sender = Task {
+        sender = Task { [self] in
             do {
                 try await mic.authorize()
                 try Task.checkCancellation()
@@ -114,16 +115,19 @@ final class Recorder {
         lastProgress = .now
         prefix = meeting.transcript
         transcript = Transcript(offset: elapsed)
+        draining = false
         receiver = Task {
             do {
                 while !Task.isCancelled {
                     let event = try await stream.receive()
                     try Task.checkCancellation()
-                    try transcript.apply(event)
-                    if event.delta != nil || event.transcript != nil {
-                        meeting.transcript = [prefix, transcript.text].filter { !$0.isEmpty }.joined(separator: "\n")
-                        if event.transcript != nil { checkpoint() }
+                    if event.type == "transcript.done" && !draining {
+                        throw TranscriptionError.stream
                     }
+                    try transcript.apply(event)
+                    meeting.transcript = [prefix, transcript.text].filter { !$0.isEmpty }.joined(separator: "\n")
+                    if event.is_final == true || transcript.done { checkpoint() }
+                    if transcript.done { return }
                 }
             } catch {
                 if !Task.isCancelled { finish(error) }
@@ -149,15 +153,13 @@ final class Recorder {
     }
 
     private func drain() async throws {
-        guard let socket else { throw TranscriptionError.stream }
-        try await socket.append(Data(count: 24_000 * 2 * 2))
-        try await socket.ping()
-        try await Task.sleep(for: .milliseconds(1500))
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while transcript.pending {
-            guard ContinuousClock.now < deadline else { throw TranscriptionError.timeout }
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        guard let socket, let receiver else { throw TranscriptionError.stream }
+        draining = true
+        lastProgress = .now
+        try await socket.endAudio()
+        await receiver.value
+        try Task.checkCancellation()
+        guard transcript.done else { throw TranscriptionError.stream }
     }
 
     func stop() {
@@ -202,10 +204,10 @@ final class Recorder {
         case MicError.denied: "Microphone access is off. Allow it in iPhone Settings."
         case MicError.interrupted: "Recording interrupted. Check your microphone and continue when ready."
         case is MicError: "Recording couldn’t start. Check your microphone."
-        case TranscriptionError.configuration: "Transcription isn’t configured for 24 kHz audio and server VAD."
+        case TranscriptionError.configuration: "xAI transcription couldn’t start. Check your xAI key in Settings."
         case TranscriptionError.timeout: "Transcription timed out. The last words may be missing."
         case is TranscriptionError: "Transcription stopped. The last words may be missing."
-        default: "Transcription unavailable. " + LibraryError.hint(for: error)
+        default: "Transcription unavailable. Check your connection and xAI key."
         }
     }
 

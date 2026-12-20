@@ -2,8 +2,19 @@
 
 A standalone SwiftUI app for transcribing an in-room meeting on iOS 17+. It uses
 the iPhone microphone, not call audio, system playback or a keyboard extension.
-It needs an internet connection, a trusted Quilla HTTPS library and an OpenAI
-Realtime transcription configuration on that server.
+It needs an internet connection and your own xAI API key. A Quilla HTTPS
+library is optional for text sync and summaries. Recording and saving don't
+need an OpenAI key or a server upgrade.
+
+**Personal use only:** This client uses the device owner's own credential,
+not a developer key shipped in an app or supplied by the library. The
+[xAI streaming guide](https://docs.x.ai/developers/model-capabilities/audio/speech-to-text)
+instructs client developers to proxy connections through a backend; it does
+not document a personal-key exception. This direct option differs from that
+guidance to keep room audio off the library server. Review the applicable
+provider terms before use. Use a separate, restricted key for this device,
+monitor its usage and revoke it at the provider if the device is lost.
+Keychain protects storage, not a compromised running device.
 
 ## Run it
 
@@ -15,11 +26,15 @@ Realtime transcription configuration on that server.
    creates a separate install with its own drafts and Keychain settings.
    Xcode's free Personal Team works for short-lived installs. Don't commit
    personal settings. For wireless beta installs see [internal TestFlight](#internal-testflight).
-3. Open **Set up Quilla**. Enter the library's HTTPS base URL (for example,
-   `https://library.example.com`, **without** `/api`) and a device token issued
-   by that server. Never enter an OpenAI key. Both values are stored together in
-   the device-only Keychain. To change servers, enter a fresh token. **Disconnect
-   library** removes the Keychain item, not local drafts or server data.
+3. Open **Set up Quilla** or **Settings**, enter your own key in **xAI API key**
+   and tap **Save**. The secure field never shows the saved value. To rotate,
+   enter a replacement; **Remove xAI key** deletes it locally (not at xAI).
+   For sync, enter the library's HTTPS base URL (for example,
+   `https://library.example.com`, **without** `/api`) and its **device token**,
+   never a provider API key. A changed server requires a fresh token.
+   Existing library settings and drafts survive an in-place upgrade. The
+   library and transcription credentials are separate, device-only Keychain
+   items; disconnecting either doesn't delete the other or any meetings.
 4. Ask everyone for consent. Tap **Record meeting** and grant microphone access.
    Wait for **Recording** and the timer before speaking. **Pause scroll** lets
    you read earlier turns without pausing recording. Locking the screen or
@@ -39,36 +54,31 @@ change, subsequent actions use the *currently connected* server.
 
 ## Data flow
 
-- Device authentication is `Authorization: Bearer <device token>` on library
-  requests. Redirects aren't followed. The app sends `{}` to
-  `POST /api/realtime-token` and expects `{value, expiresAt}` (Unix seconds).
-  Only this ephemeral credential goes to
-  `wss://api.openai.com/v1/realtime?intent=transcription`.
-- The server must mint the secret with the **transcription** session settings
-  already attached: `audio.input.format` = `{"type":"audio/pcm","rate":24000}`,
-  `audio.input.turn_detection.type` = `server_vad` and a VAD-compatible
-  transcription model such as `gpt-transcribe`. The app checks `session.created`
-  before starting the mic. `gpt-live-transcribe` doesn't support server VAD.
-- Mic buffers are converted to mono signed PCM16 and sent directly to OpenAI as
-  `input_audio_buffer.append` events. The app keeps a bounded in-memory queue.
-  It pads the tail with silence for server VAD, waits for pending turns and
-  rotates the session at 55 minutes of audio. Turn timestamps refer to recorded
-  time, excluding gaps. Single-mic turns are not speaker identification.
-- `POST /api/summarize` sends `{transcript}` and expects `{summary}` (Markdown).
+- Only the fixed [xAI STT WebSocket](https://docs.x.ai/stt-streaming.ws.json)
+  at `wss://api.grok.com/v1/stt` receives the personal key as bearer auth.
+  The app requests `grok-voice-transcribe-2.0`, 24 kHz PCM and interim results.
+  It waits for `transcript.created` before starting the mic, sends raw mono
+  signed PCM16 little-endian binary frames, replaces interim text, and locks
+  final chunks and utterances. Stop sends `audio.done` and waits for
+  `transcript.done` before review. The same flush runs at 55 minutes of audio
+  before opening the next stream. A bounded memory queue holds incoming audio
+  during rotation. The active recording keeps its key in memory so rotation
+  can work while locked. Turn times exclude gaps and don't identify speakers.
+- Library requests use only `Authorization: Bearer <device token>`. Neither
+  connection follows redirects. No request to `/api/realtime-token` is needed;
+  older builds can continue using their existing service. No audio, xAI key
+  or local paths go to the library.
+- Only **Generate summary** sends `{transcript}` to `POST /api/summarize`
+  for OpenAI processing and expects `{summary}` (Markdown). This optional
+  feature requires `OPENAI_API_KEY` on the library server.
   `PUT /api/meetings/{lowercase-uuid}` sends `title`, UTC ISO-8601 `startedAt`,
   `durationMs`, `source: "ios"`, `transcript` and `summary` (string or explicit
-  `null`). Any 2xx acknowledges the save. Audio and local paths never go to the
-  library. Provider operations may incur charges.
+  `null`). Any 2xx acknowledges the save. Provider operations may incur charges.
 - Text drafts are atomic JSON files in Application Support, excluded from backup,
   with protection until first unlock so active recording can checkpoint while
   locked. Final turns, periodic partials, leaving the foreground and stopping
   trigger checkpoints. Force-quit can lose recent partials. Deleting the app
   removes local drafts.
-
-OpenAI references: [Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription/),
-[client secrets](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create/),
-[client events](https://developers.openai.com/api/reference/resources/realtime/client-events/),
-[server events](https://developers.openai.com/api/reference/resources/realtime/server-events/).
 
 ## Verify
 
@@ -86,8 +96,8 @@ xcodebuild -project Quilla.xcodeproj -scheme Quilla \
 ```
 
 Run **Product → Test** on a fresh iPhone simulator to check setup, relaunch
-and disconnect with a synthetic library address and token. The UI test
-doesn’t start a recording or contact the library.
+and independent removal with synthetic library and xAI credentials. The UI test
+doesn’t start a recording or contact either service.
 
 ## Internal TestFlight
 

@@ -19,7 +19,7 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Transcribe the room during meetings you start. Audio streams to OpenAI, including while the screen is locked.</string>
+    <string>Transcribe meetings you start. Room audio streams directly to xAI, including while the screen is locked.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

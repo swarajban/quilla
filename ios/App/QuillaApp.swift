@@ -49,6 +49,7 @@ struct Warning: View {
 struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var connection: Connection?
+    @State private var hasKey = false
     @State private var drafts = [Meeting]()
     @State private var current: Recorder?
     @State private var showSettings = false
@@ -60,7 +61,7 @@ struct HomeView: View {
         ZStack {
             Color.paper.ignoresSafeArea()
             if let current {
-                MeetingView(recorder: current, library: connection.map { Library(connection: $0) },
+                MeetingView(recorder: current, hasKey: hasKey, library: connection.map { Library(connection: $0) },
                             settings: { showSettings = true }, close: close)
             } else {
                 home
@@ -71,7 +72,10 @@ struct HomeView: View {
             }
         }
         .task {
-            do { connection = try Keychain.read() }
+            do {
+                connection = try Keychain.connection()
+                hasKey = try Keychain.transcriptionKey() != nil
+            }
             catch { problem = "Couldn’t open Keychain. Check Settings." }
             reload()
         }
@@ -80,7 +84,7 @@ struct HomeView: View {
                 current.checkpoint()
             }
         }
-        .sheet(isPresented: $showSettings) { SettingsView(connection: $connection) }
+        .sheet(isPresented: $showSettings) { SettingsView(connection: $connection, hasKey: $hasKey) }
     }
 
     private var home: some View {
@@ -101,19 +105,19 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
                         .font(.subheadline.weight(.medium)).foregroundStyle(Color.pine)
-                    Text(connection == nil ? "Connect your\nmeeting library" : "Ready for\nyour meeting?")
+                    Text(hasKey ? "Ready for\nyour meeting?" : "Set up live\ntranscription")
                         .font(.system(.largeTitle, design: .serif).weight(.medium))
-                    if let connection {
-                        Text("Ask everyone first. Room audio streams to OpenAI, even when your screen locks. No audio is saved on this iPhone.")
+                    if hasKey {
+                        Text("Ask everyone first. Room audio streams directly to xAI, even when your screen locks. No audio is saved on this iPhone.")
                             .foregroundStyle(.secondary)
                         PrimaryAction(title: "Record meeting", icon: "mic.fill") {
                             let title = "Meeting · " + Date.now.formatted(date: .abbreviated, time: .shortened)
                             let recorder = Recorder(meeting: Meeting(title: title), store: store, mic: DeviceMic())
                             current = recorder
-                            recorder.begin(using: Library(connection: connection))
+                            recorder.begin()
                         }
                     } else {
-                        Text("Use your server URL and device token to transcribe in-room meetings and save notes to your library.")
+                        Text("Add your own xAI API key to transcribe meetings. Text drafts stay on this iPhone until you save them to your library.")
                             .foregroundStyle(.secondary)
                         PrimaryAction(title: "Set up Quilla", icon: "link") { showSettings = true }
                     }
@@ -174,7 +178,11 @@ struct HomeView: View {
 }
 
 extension Recorder {
-    func begin(using library: Library) {
-        start { OpenAIStream(secret: try await library.realtimeToken()) }
+    func begin() {
+        let key = try? Keychain.transcriptionKey()
+        start {
+            guard let key else { throw TranscriptionError.configuration }
+            return XAIStream(key: key)
+        }
     }
 }

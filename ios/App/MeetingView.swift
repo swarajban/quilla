@@ -6,6 +6,7 @@ struct MeetingView: View {
     enum Work { case summary, sync }
 
     @Bindable var recorder: Recorder
+    let hasKey: Bool
     let library: Library?
     let settings: () -> Void
     let close: (Result) -> Void
@@ -109,14 +110,22 @@ struct MeetingView: View {
                     } else if meeting.interrupted {
                         Warning(text: "Recording was interrupted. The last words may be missing.")
                     }
-                    if let library {
-                        if meeting.summary == nil {
+                    if meeting.summary == nil {
+                        if hasKey {
+                            Text("Ask everyone first. Room audio streams directly to xAI.")
+                                .font(.footnote).foregroundStyle(.secondary)
                             Button(meeting.durationMs > 0 ? "Continue recording" : "Try again", systemImage: "mic") {
                                 error = nil
-                                recorder.begin(using: library)
+                                recorder.begin()
                             }.buttonStyle(.bordered)
+                        } else {
+                            Button("Set up xAI transcription", action: settings).buttonStyle(.bordered)
                         }
+                    }
+                    if let library {
                         if meeting.summary == nil && meeting.hasText {
+                            Text("Optional: send the transcript to OpenAI through your library.")
+                                .font(.footnote).foregroundStyle(.secondary)
                             Button(work == .summary ? "Summarizing…" : "Generate summary", systemImage: "sparkles") {
                                 perform(.summary, library: library)
                             }.buttonStyle(.bordered)
