@@ -7,6 +7,7 @@ import Foundation
 final class RecordingSession: @unchecked Sendable {
     let dir: URL
     let startedAt = Date()
+    private let meet: Bool
 
     private let mic = MicRecorder()
     private let system = SystemAudioRecorder()
@@ -36,7 +37,8 @@ final class RecordingSession: @unchecked Sendable {
     /// Create the session folder under `root` (e.g. `2026-08-06-1430` or
     /// `2026-08-06-1430-team-sync` when named, suffixed on collision) without
     /// starting capture yet.
-    init(root: URL, name: String? = nil) throws {
+    init(root: URL, name: String? = nil, meet: Bool = false) throws {
+        self.meet = meet
         let base = Self.folderBase(for: name, at: startedAt)
         var candidate = root.appendingPathComponent(base, isDirectory: true)
         var n = 2
@@ -60,11 +62,14 @@ final class RecordingSession: @unchecked Sendable {
         dir = existing
         // The original session clock anchors the resumed tracks' offsets.
         var origin: Date?
+        var isMeet = false
         if let data = try? Data(contentsOf: existing.appendingPathComponent("meta.json")),
            let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let started = meta["started"] as? String {
             origin = ISO8601DateFormatter().date(from: started)
+            isMeet = meta["google_meet"] as? Bool == true
         }
+        meet = isMeet
         resumeOriginStart = origin
         library = LibraryMeeting.resuming(in: existing, config: Config.library())
 
@@ -140,8 +145,9 @@ final class RecordingSession: @unchecked Sendable {
         // Sinks attach before start so the recorders set up their converter
         // chains; the streaming client itself connects lazily on first audio
         // (the track's sample rate doesn't exist before engine start).
-        if Config.transcriptionStreaming(), Config.transcriptionEngine() == "xai" {
-            let stream = StreamingSession(dir: dir)
+        if Config.transcriptionEnabled(), Config.transcriptionStreaming(), Config.transcriptionEngine() == "xai" {
+            let previous = meet && resumeOriginStart != nil ? try? Transcript.read(dir) : nil
+            let stream = StreamingSession(dir: dir, meet: meet, previousVoices: previous?.voiceCount ?? 0)
             mic.pcm16Sink = stream.attach(track: micFile) { [weak mic] in
                 mic?.streamSampleRate ?? 0
             }
@@ -222,6 +228,7 @@ final class RecordingSession: @unchecked Sendable {
                 ],
             ]
         }
+        if meet { meta["google_meet"] = true }
         if let library, library.destination == Config.library().destination {
             meta["library"] = library.metadata
         }
@@ -230,6 +237,11 @@ final class RecordingSession: @unchecked Sendable {
             options: [.prettyPrinted, .sortedKeys]
         ) {
             do {
+                if meet, resumeOriginStart != nil,
+                   let previous = try? Transcript.read(dir), previous.meetTrackCount != nil {
+                    try JSONEncoder().encode(previous).write(
+                        to: dir.appendingPathComponent("transcript.previous.json"), options: .atomic)
+                }
                 try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
                 if resumeOriginStart != nil {
                     for artifact in ["transcript.json", "transcript.md", "summary.md"] {

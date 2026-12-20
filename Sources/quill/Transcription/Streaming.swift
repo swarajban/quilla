@@ -19,6 +19,8 @@ final class StreamingSession: @unchecked Sendable {
     static let speechRMS: Double = 400
 
     private let dir: URL
+    private let meet: Bool
+    private let previousVoices: Int
     private let queue = DispatchQueue(label: "com.swarajban.quill.streaming")
     private let lock = NSLock()
     private var clients: [String: StreamingSttClient] = [:]
@@ -30,8 +32,10 @@ final class StreamingSession: @unchecked Sendable {
     /// reads this; the JSONL stays the durable record.
     private var words: [String: [TimedWord]] = [:]
 
-    init(dir: URL) {
+    init(dir: URL, meet: Bool, previousVoices: Int) {
         self.dir = dir
+        self.meet = meet
+        self.previousVoices = previousVoices
     }
 
     /// Open the JSONL for appending (created on first use). Called once per
@@ -47,11 +51,10 @@ final class StreamingSession: @unchecked Sendable {
         return jsonl
     }
 
-    private func append(_ object: [String: Any]) {
+    private func append(_ data: Data?) {
         lock.lock()
         defer { lock.unlock() }
-        guard !closed, let handle = openLogLocked(),
-              let data = try? JSONSerialization.data(withJSONObject: object)
+        guard !closed, let handle = openLogLocked(), let data
         else { return }
         handle.write(data)
         handle.write(Data([0x0a]))
@@ -84,20 +87,16 @@ final class StreamingSession: @unchecked Sendable {
         // next one will connect.
         guard rate > 0 else { return nil }
 
-        let client = StreamingSttClient(sampleRate: rate)
+        let client = StreamingSttClient(sampleRate: rate, diarize: meet && track.hasPrefix("system."))
         client.onLocked = { [weak self] base, words in
             guard let self else { return }
             self.lock.lock()
-            self.words[track, default: []].append(contentsOf: words)
+            self.words[track, default: []].append(contentsOf: words.map { $0.shifted(by: base) })
             self.lock.unlock()
-            self.append([
-                "track": track,
-                "base": base,
-                "words": words.map { ["text": $0.text, "start": $0.start, "end": $0.end] },
-            ])
+            self.append(try? JSONEncoder().encode(StreamRecord(track: track, base: base, words: words)))
         }
         client.onGap = { [weak self] from, to in
-            self?.append(["track": track, "gap": [from, to]])
+            self?.append(try? JSONEncoder().encode(StreamRecord(track: track, gap: [from, to])))
         }
         lock.lock()
         clients[track] = client
@@ -153,9 +152,11 @@ final class StreamingSession: @unchecked Sendable {
         let snapshot = words
         lock.unlock()
         var all: [(speaker: String, start: Double, text: String)] = []
+        var labels = VoiceLabels(previous: previousVoices)
         for (track, trackWords) in snapshot {
-            let speaker = track.hasPrefix("mic") ? "me" : "them"
             for segment in Segmentizer.segments(from: trackWords) {
+                let speaker = track.hasPrefix("mic") ? "me" :
+                    meet ? Transcript.remote(labels.number(for: segment.voice)) : "them"
                 all.append((speaker, segment.start, segment.text))
             }
         }
@@ -201,6 +202,28 @@ final class StreamingSession: @unchecked Sendable {
     }
 }
 
+struct StreamRecord: Codable {
+    let track: String
+    var base: Double?
+    var words: [TimedWord]?
+    var gap: [Double]?
+}
+
+struct LockedWords {
+    private let scope: UUID?
+    private var consumedEnd = 0.0
+
+    init(diarize: Bool) {
+        scope = diarize ? UUID() : nil
+    }
+
+    mutating func take(_ words: [XAIWord]) -> [TimedWord] {
+        let delta = words.filter { $0.start >= consumedEnd - 0.05 && $0.end > consumedEnd }
+        if let last = delta.last { consumedEnd = last.end }
+        return delta.map { $0.timed(scope: scope) }
+    }
+}
+
 /// One track's WebSocket connection to xAI streaming STT, with reconnect and
 /// gap tracking. Audio position (`position`) advances with every buffer the
 /// recorder hands us — sent or not — so it always matches the track file's
@@ -221,6 +244,7 @@ final class StreamingSttClient: @unchecked Sendable {
     var onGap: (Double, Double) -> Void = { _, _ in }
 
     private let sampleRate: Int
+    private let diarize: Bool
     private let socketDelegate = StreamingSocketDelegate()
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
@@ -237,7 +261,7 @@ final class StreamingSttClient: @unchecked Sendable {
     /// Chunk-final and utterance-final events RESTATE earlier words (probed:
     /// identical full word list in both), so only words past this mark are
     /// new — timestamp-based, robust to either cumulative or windowed events.
-    private var consumedEnd = 0.0
+    private var lockedWords = LockedWords(diarize: false)
     private var disconnectAt: Double?
     private var backoff = 1.0
     private var finishing = false
@@ -253,8 +277,9 @@ final class StreamingSttClient: @unchecked Sendable {
     private var pendingBytes = 0
     private static let maxPendingBytes = 48_000 * 2 * 15
 
-    init(sampleRate: Int) {
+    init(sampleRate: Int, diarize: Bool = false) {
         self.sampleRate = sampleRate
+        self.diarize = diarize
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForResource = 7 * 24 * 3600
         session = URLSession(configuration: config, delegate: socketDelegate, delegateQueue: nil)
@@ -293,23 +318,21 @@ final class StreamingSttClient: @unchecked Sendable {
     func finish() async {
         let current = prepareFinish()
         guard let current else { return }
-        try? await current.send(.string("{\"type\":\"audio.done\"}"))
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { [weak self] in
-                await withCheckedContinuation { cont in
-                    self?.setDoneContinuation(cont)
-                }
+        await withCheckedContinuation { cont in
+            setDoneContinuation(cont)
+            current.send(.string("{\"type\":\"audio.done\"}")) { [weak self] error in
+                if error != nil { self?.clearDoneContinuation() }
             }
-            group.addTask { try? await Task.sleep(nanoseconds: 5_000_000_000) }
-            await group.next()
-            group.cancelAll()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
+                self?.clearDoneContinuation()
+            }
         }
-        clearDoneContinuation()
         forceClose(current)
     }
 
     private func setDoneContinuation(_ cont: CheckedContinuation<Void, Never>) {
         lock.lock()
+        if state == .closed { lock.unlock(); cont.resume(); return }
         doneContinuation = cont
         lock.unlock()
     }
@@ -358,27 +381,32 @@ final class StreamingSttClient: @unchecked Sendable {
 
     // MARK: - Connection lifecycle
 
+    static func endpoint(sampleRate: Int, language: String, terms: [String], diarize: Bool) -> URL {
+        var comps = URLComponents(string: "wss://api.x.ai/v1/stt")!
+        var query = [
+            URLQueryItem(name: "sample_rate", value: String(sampleRate)),
+            URLQueryItem(name: "encoding", value: "pcm"),
+        ]
+        if diarize { query.append(URLQueryItem(name: "diarize", value: "true")) }
+        if !language.isEmpty {
+            query.append(URLQueryItem(name: "language", value: language))
+        }
+        for term in terms.prefix(100) {
+            query.append(URLQueryItem(name: "keyterm", value: String(term.prefix(50))))
+        }
+        comps.queryItems = query
+        return comps.url!
+    }
+
     private func connect() {
         lock.lock()
         if finishing { lock.unlock(); return }
         state = state == .connecting ? .connecting : .reconnecting
         lock.unlock()
 
-        var comps = URLComponents(string: "wss://api.x.ai/v1/stt")!
-        var query = [
-            URLQueryItem(name: "sample_rate", value: String(sampleRate)),
-            URLQueryItem(name: "encoding", value: "pcm"),
-        ]
-        let language = Config.transcriptionLanguage()
-        if !language.isEmpty {
-            query.append(URLQueryItem(name: "language", value: language))
-        }
-        for term in Config.transcriptionKeyTerms().prefix(100) {
-            query.append(URLQueryItem(name: "keyterm", value: String(term.prefix(50))))
-        }
-        comps.queryItems = query
-
-        var request = URLRequest(url: comps.url!)
+        var request = URLRequest(url: Self.endpoint(
+            sampleRate: sampleRate, language: Config.transcriptionLanguage(),
+            terms: Config.transcriptionKeyTerms(), diarize: diarize))
         guard let key = Config.apiKey("xai"), !key.isEmpty else {
             FileHandle.standardError.write(Data("streaming: no xai API key — track stays batch\n".utf8))
             lock.lock()
@@ -393,7 +421,7 @@ final class StreamingSttClient: @unchecked Sendable {
         if finishing { lock.unlock(); return }
         let newTask = session.webSocketTask(with: request)
         task = newTask
-        consumedEnd = 0 // new connection restarts its word timeline
+        lockedWords = LockedWords(diarize: diarize)
         lock.unlock()
         newTask.resume()
         receiveLoop(newTask)
@@ -450,7 +478,7 @@ final class StreamingSttClient: @unchecked Sendable {
                     case .data(let d): text = String(data: d, encoding: .utf8)
                     @unknown default: break
                     }
-                    if let text { self.handleEvent(text) }
+                    if let text { self.handleEvent(text, from: connection) }
                     // Server closes after transcript.done — receive() will
                     // throw next iteration and we exit via the catch.
                 } catch {
@@ -461,50 +489,37 @@ final class StreamingSttClient: @unchecked Sendable {
         }
     }
 
-    private func handleEvent(_ text: String) {
+    private struct Event: Decodable {
+        let type: String
+        let is_final: Bool?
+        let words: [XAIWord]?
+    }
+
+    private func handleEvent(_ text: String, from connection: URLSessionWebSocketTask) {
         guard let data = text.data(using: .utf8),
-              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = event["type"] as? String
+              let event = try? JSONDecoder().decode(Event.self, from: data)
         else { return }
 
-        switch type {
-        case "transcript.partial":
-            // Only locked text is persisted; interim results (off by default)
-            // would be for a future live-preview UI.
-            guard event["is_final"] as? Bool == true,
-                  let rawWords = event["words"] as? [[String: Any]], !rawWords.isEmpty
-            else { return }
-            let words = rawWords.compactMap { w -> TimedWord? in
-                guard let t = w["text"] as? String,
-                      let start = w["start"] as? Double,
-                      let end = w["end"] as? Double
-                else { return nil }
-                return TimedWord(text: t, start: start, end: end)
-            }
-            lock.lock()
-            let base = sessionBase
-            let already = consumedEnd
-            let delta = words.filter { $0.start >= already - 0.05 }
-            if let last = delta.last { consumedEnd = max(consumedEnd, last.end) }
-            lock.unlock()
-            guard !delta.isEmpty else { return }
-            onLocked(base, delta)
-
-        case "transcript.done":
-            lock.lock()
+        if event.type == "error" {
+            FileHandle.standardError.write(Data("streaming: provider error\n".utf8))
+            connectionDropped(connection)
+            return
+        }
+        let done = event.type == "transcript.done"
+        guard done || (event.type == "transcript.partial" && event.is_final == true) else { return }
+        lock.lock()
+        guard task === connection, state == .live else { lock.unlock(); return }
+        let base = sessionBase
+        let delta = lockedWords.take(event.words ?? [])
+        let reconnect = done && !finishing
+        if done && finishing {
             state = .closed
             pingTimer?.cancel()
-            let cont = doneContinuation
-            doneContinuation = nil
-            lock.unlock()
-            cont?.resume()
-
-        case "error":
-            FileHandle.standardError.write(Data("streaming: server error: \(text)\n".utf8))
-
-        default:
-            break // transcript.created and friends
         }
+        lock.unlock()
+        if !delta.isEmpty { onLocked(base, delta) }
+        if reconnect { connectionDropped(connection) }
+        else if done { clearDoneContinuation() }
     }
 
     /// Only the current socket may report a drop, and only once. A dead

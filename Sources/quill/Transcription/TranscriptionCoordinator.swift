@@ -26,6 +26,10 @@ actor TranscriptionCoordinator {
         statusHandler = handler
     }
 
+    func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
+        try await library.saveMeetSpeakers(edits, in: dir)
+    }
+
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL) {
@@ -135,13 +139,38 @@ actor TranscriptionCoordinator {
 
         let meta = try SessionMeta.read(from: dir)
         let engine = try await preparedEngine()
+        let transcript = await assemble(dir, meta: meta, engine: engine)
+        guard meta.isCurrent(in: dir) else { return false }
+        await library.prepare(dir)
+        try transcript.write(to: dir)
+        guard meta.isCurrent(in: dir) else {
+            for artifact in ["transcript.json", "transcript.md"] {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
+            }
+            return false
+        }
+        log(dir, "done — \(transcript.segments.count) segments")
+        if meta.meet {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("transcript.previous.json"))
+        }
+        await summarize(transcript: transcript, meta: meta, to: dir)
+        guard meta.isCurrent(in: dir) else { return false }
+        await library.enqueue(dir)
+        syncNotes(from: dir)
+        return true
+    }
 
+    func assemble(_ dir: URL, meta: SessionMeta, engine: TranscriptionEngine) async -> Transcript {
         // Locked segments/gaps captured by the streaming STT pass, keyed by
         // track file. Tracks without streaming data fall back to batch.
         let streamed = StreamingIndex.read(from: dir)
 
-        var merged: [Transcript.Segment] = []
-        for track in meta.tracks {
+        let previous = meta.meet ? try? Transcript.read(dir, file: "transcript.previous.json") : nil
+        var merged = previous?.segments ?? []
+        var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
+        let previousLegs = (previous?.meetTrackCount ?? 0) / 2
+        for track in meta.tracks where track.leg >= previousLegs {
+            let remote = meta.meet && track.speaker == "them"
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
                 log(dir, "skipping missing track \(track.file)")
@@ -155,10 +184,13 @@ actor TranscriptionCoordinator {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
                 var trackSegments = Segmentizer.segments(from: entry.words)
+                if remote {
+                    for segment in trackSegments { _ = labels.number(for: segment.voice) }
+                }
                 for gap in entry.gaps.sorted(by: { $0.from < $1.from }) {
                     do {
                         trackSegments += try await transcribeRange(
-                            file: audio, from: gap.from, to: gap.to, engine: engine)
+                            file: audio, from: gap.from, to: gap.to, engine: engine, diarize: remote)
                     } catch {
                         log(dir, "gap fill \(track.file) \(gap.from)-\(gap.to)s: \(error)")
                     }
@@ -167,7 +199,7 @@ actor TranscriptionCoordinator {
             } else {
                 log(dir, "transcribing \(track.file) (\(engine.name))")
                 do {
-                    segments = try await engine.transcribe(audio)
+                    segments = try await engine.transcribe(audio, diarize: remote)
                 } catch {
                     log(dir, "skipping \(track.file): \(error)")
                     continue
@@ -175,44 +207,30 @@ actor TranscriptionCoordinator {
             }
             let offset = TimeInterval(track.offsetMs) / 1000
             merged += segments.map {
-                Transcript.Segment(
-                    speaker: track.speaker,
+                let voice = remote ? labels.number(for: $0.voice) : nil
+                return Transcript.Segment(
+                    speaker: remote ? Transcript.remote(voice) : track.speaker,
                     start_ms: Int(($0.start + offset) * 1000),
                     end_ms: Int(($0.end + offset) * 1000),
-                    text: $0.text
+                    text: $0.text, voice: voice
                 )
             }
         }
         merged.sort { $0.start_ms < $1.start_ms }
 
-        let transcript = Transcript(
+        return Transcript(
             engine: engine.name,
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
-            segments: merged
+            segments: merged, meetTrackCount: meta.meet ? meta.tracks.count : nil
         )
-        guard meta.isCurrent(in: dir) else { return false }
-        await library.prepare(dir)
-        try transcript.write(to: dir)
-        guard meta.isCurrent(in: dir) else {
-            for artifact in ["transcript.json", "transcript.md"] {
-                try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
-            }
-            return false
-        }
-        log(dir, "done — \(merged.count) segments")
-        await summarize(transcript: transcript, meta: meta, to: dir)
-        guard meta.isCurrent(in: dir) else { return false }
-        await library.enqueue(dir)
-        syncNotes(from: dir)
-        return true
     }
 
     /// Batch-transcribe one time range of a track file (a streaming reconnect
     /// gap). Decodes the span from the CAF to a temp PCM file, runs the
     /// regular engine over it, and offsets the results to track time.
     private func transcribeRange(
-        file: URL, from start: Double, to end: Double, engine: TranscriptionEngine
+        file: URL, from start: Double, to end: Double, engine: TranscriptionEngine, diarize: Bool
     ) async throws -> [TranscriptSegment] {
         let source = try AVAudioFile(forReading: file)
         let rate = source.processingFormat.sampleRate
@@ -231,8 +249,8 @@ actor TranscriptionCoordinator {
         let out = try AVAudioFile(forWriting: tmp, settings: source.processingFormat.settings)
         try out.write(from: buffer)
 
-        return try await engine.transcribe(tmp).map {
-            TranscriptSegment(start: $0.start + start, end: $0.end + start, text: $0.text)
+        return try await engine.transcribe(tmp, diarize: diarize).map {
+            TranscriptSegment(start: $0.start + start, end: $0.end + start, text: $0.text, voice: $0.voice)
         }
     }
 
@@ -348,7 +366,7 @@ actor TranscriptionCoordinator {
 
 /// Index of transcript.streaming.jsonl: per track file, the locked words
 /// (track-relative seconds) and the reconnect gaps that were never streamed.
-private struct StreamingIndex {
+struct StreamingIndex {
     struct Entry {
         var words: [TimedWord] = []
         var gaps: [(from: Double, to: Double)] = []
@@ -358,26 +376,16 @@ private struct StreamingIndex {
         let url = dir.appendingPathComponent("transcript.streaming.jsonl")
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         var index: [String: Entry] = [:]
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8))
-                    as? [String: Any],
-                  let track = obj["track"] as? String
-            else { continue }
-            var entry = index[track] ?? Entry()
-            if let gap = obj["gap"] as? [Double], gap.count == 2 {
+        let decoder = JSONDecoder()
+        for line in data.split(separator: 0x0a) {
+            guard let record = try? decoder.decode(StreamRecord.self, from: line) else { continue }
+            var entry = index[record.track] ?? Entry()
+            if let gap = record.gap, gap.count == 2 {
                 entry.gaps.append((gap[0], gap[1]))
-            } else if let base = obj["base"] as? Double,
-                      let words = obj["words"] as? [[String: Any]] {
-                for w in words {
-                    guard let text = w["text"] as? String,
-                          let start = w["start"] as? Double,
-                          let end = w["end"] as? Double
-                    else { continue }
-                    entry.words.append(TimedWord(
-                        text: text, start: base + start, end: base + end))
-                }
+            } else if let base = record.base, let words = record.words {
+                entry.words.append(contentsOf: words.map { $0.shifted(by: base) })
             }
-            index[track] = entry
+            index[record.track] = entry
         }
         return index.isEmpty ? nil : index
     }
@@ -385,15 +393,17 @@ private struct StreamingIndex {
 
 /// The slice of meta.json the coordinator needs: which files exist, who they
 /// represent, and how far each track started after the earliest one.
-private struct SessionMeta {
+struct SessionMeta {
     struct Track {
         let file: String
         let speaker: String
         let offsetMs: Int
+        let leg: Int
     }
 
     let tracks: [Track]
     let snapshot: Data
+    let meet: Bool
 
     func isCurrent(in dir: URL) -> Bool {
         (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
@@ -435,10 +445,10 @@ private struct SessionMeta {
                 tracks.append(Track(
                     file: file,
                     speaker: speaker,
-                    offsetMs: i < offsetList.count ? offsetList[i] : 0
+                    offsetMs: i < offsetList.count ? offsetList[i] : 0, leg: i
                 ))
             }
         }
-        return SessionMeta(tracks: tracks, snapshot: data)
+        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true)
     }
 }

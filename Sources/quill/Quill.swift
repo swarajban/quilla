@@ -144,6 +144,8 @@ final class AppController {
         menuBar.onResume = { [weak self] in self?.resumeSession() }
         menuBar.resumeLabel = { [weak self] in self?.resumeLabelText() }
         menuBar.onToggleLive = { [weak self] in self?.toggleLivePanel() }
+        menuBar.onEditMeet = { [weak self] dir in self?.editMeet(dir) }
+        menuBar.meetRoot = root
         menuBar.onDismissMeeting = { [weak self] in self?.dismissMeetingAsk() }
         if Config.meetingDetectEnabled() {
             Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -209,21 +211,62 @@ final class AppController {
         combo.completes = true
         combo.numberOfVisibleItems = 8
         combo.addItems(withObjectValues: Array(RecentNames.list(from: root).prefix(20)))
-        alert.accessoryView = combo
+        let meet = NSButton(checkboxWithTitle: "Google Meet — separate remote speakers", target: nil, action: nil)
+        if Config.transcriptionEnabled(), Config.transcriptionEngine() == "xai" {
+            let stack = NSStackView(views: [combo, meet])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 10
+            stack.frame.size = NSSize(width: 320, height: 56)
+            combo.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            alert.accessoryView = stack
+        } else {
+            alert.accessoryView = combo
+        }
         alert.addButton(withTitle: "Start recording")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = combo
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let raw = combo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        startSession(name: raw.isEmpty ? nil : raw)
+        startSession(name: raw.isEmpty ? nil : raw, meet: meet.state == .on)
     }
 
-    private func startSession(name: String?, resumeInto: URL? = nil) {
+    private func editMeet(_ selected: URL?) {
+        guard isIdle else { return }
+        let dir: URL
+        if let selected {
+            dir = selected
+        } else {
+            let panel = NSOpenPanel()
+            panel.directoryURL = root
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.message = "Choose a finished Google Meet recording folder."
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            dir = url
+        }
+        guard let transcript = try? Transcript.read(dir), transcript.meetTrackCount != nil else {
+            let alert = NSAlert()
+            alert.messageText = "No finished Google Meet transcript in this folder."
+            alert.runModal()
+            return
+        }
+        guard let edits = MeetSpeakerEditor.review(transcript, in: dir) else { return }
+        Task {
+            do {
+                try await transcription.saveMeetSpeakers(edits, in: dir)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
-                ?? RecordingSession(root: root, name: name)
+                ?? RecordingSession(root: root, name: name, meet: meet)
         } catch {
             startFailed(error)
             return

@@ -245,6 +245,36 @@ an open connection. A stopped meeting stays **resumable** for 30 minutes —
 "Resume last meeting" in the menu appends new tracks to the same folder, and
 the transcript/summary are rebuilt over the whole timeline.
 
+### Google Meet speakers (Mac, opt in per call)
+
+1. With xAI transcription enabled, choose **Start recording** and check
+   **Google Meet — separate remote speakers**. Get consent first. There’s no
+   browser, calendar or account detection. The system track still includes
+   **all Mac playback**; use headphones and pause unrelated audio.
+2. **Live Transcript** shows locked text without waiting for names. The mic
+   stays `me`. On the existing system stream, xAI’s word-level `speaker` IDs
+   become `Speaker 1`, `Speaker 2`, etc. Missing IDs stay `Remote`. A new
+   connection, resumed leg or batch repair starts fresh; a person may have
+   several numbers. Numbers are not identities. No additional audio upload.
+3. After stop, open **Name Meet speakers → [recording]**. Type a name next
+   to a quote, expand **Review** to separate a mistaken turn, or leave names
+   blank. Unidentified turns are editable individually. Reopen to correct,
+   clear or rejoin turns. **Save names** updates `transcript.json`, `transcript.md`
+   and the same library meeting if eligible for sync. It doesn’t rerun the
+   summary or hooks. Resuming keeps completed turns and their labels.
+
+Optional: if [Meet transcription](https://support.google.com/meet/answer/12849897)
+ran and you have access, open that call’s transcript in Google Docs → **File →
+Download → Plain text (.txt)**. Choose **Import Meet .txt…** in the editor.
+This reads a local UTF-8 export (up to 2 MB) with elapsed `HH:MM:SS` markers
+and `Name: spoken words` lines. No OAuth setup. It looks for unique six-word
+phrases in at least two entries in order, with a consistent time offset
+(allowing five-minute timestamp blocks). This is a heuristic, not a Google
+schema guarantee. Short, repeated, conflicting or overlapping speech may have
+no suggestion. Check for the wrong call, shared microphones or duplicate
+names before clicking **Use**. Only names you choose and save enter the
+transcript. The import and its attendee list are not stored or uploaded.
+
 ## Summaries
 
 When a transcript is written, quill asks an LLM to summarize it. xAI

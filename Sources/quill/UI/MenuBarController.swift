@@ -15,6 +15,9 @@ final class MenuBarController: NSObject {
     private let dismissMeetingItem: NSMenuItem
     private let resumeItem: NSMenuItem
     private let micItem: NSMenuItem
+    private let meetItem = NSMenuItem(title: "Name Meet speakers", action: nil, keyEquivalent: "")
+    var meetRoot: URL?
+    var onEditMeet: ((URL?) -> Void)?
 
     // Icon tint state — recording (red) wins over processing (orange).
     private var recording = false
@@ -112,6 +115,10 @@ final class MenuBarController: NSObject {
         liveItem.isHidden = true
         menu.addItem(liveItem)
 
+        meetItem.submenu = NSMenu()
+        meetItem.submenu?.delegate = self
+        menu.addItem(meetItem)
+
         dismissMeetingItem.isHidden = true
         menu.addItem(dismissMeetingItem)
 
@@ -188,6 +195,7 @@ final class MenuBarController: NSObject {
     /// recording.
     func update(recording: Bool, elapsed: String?) {
         self.recording = recording
+        meetItem.isHidden = recording
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
         toggleItem.title = recording ? "Stop recording" : "Start recording"
         toggleItem.isEnabled = true
@@ -197,6 +205,7 @@ final class MenuBarController: NSObject {
     /// Shown while a session's tracks start in the background — opening a
     /// Bluetooth mic can take several seconds.
     func showStarting() {
+        meetItem.isHidden = true
         stateLabel.title = "starting…"
         toggleItem.title = "Starting recording…"
         toggleItem.isEnabled = false
@@ -316,6 +325,25 @@ final class MenuBarController: NSObject {
     @objc private func toggleClicked() { onToggle?() }
     @objc private func resumeClicked() { onResume?() }
     @objc private func liveClicked() { onToggleLive?() }
+    @objc private func editMeet(_ sender: NSMenuItem) { onEditMeet?(sender.representedObject as? URL) }
+
+    private func rebuildMeetMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if let meetRoot, let dirs = try? FileManager.default.contentsOfDirectory(
+            at: meetRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) {
+            for dir in dirs.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).prefix(30) {
+                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("transcript.json").path),
+                      (try? SessionMeta.read(from: dir))?.meet == true else { continue }
+                let item = menu.addItem(withTitle: dir.lastPathComponent, action: #selector(editMeet(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = dir
+                if menu.items.count == 8 { break }
+            }
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(withTitle: "Choose recording folder…", action: #selector(editMeet(_:)), keyEquivalent: "").target = self
+    }
     @objc private func dismissMeetingClicked() { onDismissMeeting?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func quitClicked() { onQuit?() }
@@ -346,7 +374,12 @@ final class MenuBarController: NSObject {
 
 extension MenuBarController: NSMenuDelegate {
     nonisolated func menuNeedsUpdate(_ menu: NSMenu) {
+        let identifier = ObjectIdentifier(menu)
         MainActor.assumeIsolated {
+            if let submenu = meetItem.submenu, identifier == ObjectIdentifier(submenu) {
+                rebuildMeetMenu(submenu)
+                return
+            }
             rebuildMicMenu()
             // The resume label embeds "(Nm ago)" — refresh it on every open.
             let label = resumeLabel()
