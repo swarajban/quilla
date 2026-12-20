@@ -72,12 +72,18 @@ From `ios/`, `swift test` (Swift 6, Linux or macOS) exercises the same core
 sources as the app using synthetic text, PCM, a fake mic and socket, a mock HTTP
 transport and temporary draft directories. No credentials or network required.
 
-On a Mac with an iOS simulator SDK, build without signing:
+On a Mac with an iOS simulator SDK, use Xcode’s default local simulator
+signing. No Apple account or development team is needed. Disabling signing
+also removes the simulator Keychain entitlement and breaks setup.
 
 ```sh
 xcodebuild -project Quilla.xcodeproj -scheme Quilla \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  -destination 'generic/platform=iOS Simulator' build
 ```
+
+Run **Product → Test** on a fresh iPhone simulator to check setup, relaunch
+and disconnect with a synthetic library address and token. The UI test
+doesn’t start a recording or contact the library.
 
 Physical-device checks before relying on this in a meeting:
 
