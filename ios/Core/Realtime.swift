@@ -142,7 +142,14 @@ final class OpenAIStream: RealtimeStream {
         try await task.send(.string(Self.message(pcm)))
     }
 
-    func ping() async throws { try await task.sendPing() }
+    func ping() async throws {
+        try await withCheckedThrowingContinuation { (pong: CheckedContinuation<Void, Error>) in
+            task.sendPing { error in
+                if let error { pong.resume(throwing: error) }
+                else { pong.resume() }
+            }
+        }
+    }
 
     func close() { task.cancel(with: .normalClosure, reason: nil) }
 }
