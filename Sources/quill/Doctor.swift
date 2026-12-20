@@ -30,6 +30,18 @@ enum DoctorReport {
         if let dictation = checkDictation() {
             checks.append(dictation)
         }
+        switch Config.library() {
+        case .disabled:
+            break
+        case .invalid:
+            checks.append(Check(
+                name: "library sync",
+                status: .warn("disabled — invalid configuration"),
+                remediation: "set library.base_url to an HTTPS URL and supply library.device_token or QUILL_LIBRARY_TOKEN"
+            ))
+        case .enabled:
+            checks.append(Check(name: "library sync configuration", status: .ok, remediation: nil))
+        }
         return checks
     }
 

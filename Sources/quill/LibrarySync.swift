@@ -1,0 +1,223 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct LibraryMeeting: Decodable {
+    let id: UUID
+    let destination: URL
+    let title: String
+
+    var metadata: [String: String] {
+        ["id": id.uuidString.lowercased(), "destination": destination.absoluteString, "title": title]
+    }
+
+    static func resuming(in dir: URL, config: LibraryConfig) -> Self? {
+        guard let destination = config.destination,
+              let meeting = try? Metadata.read(dir).library,
+              meeting.destination == destination else { return nil }
+        return meeting
+    }
+}
+
+private struct Metadata: Decodable {
+    let started: Date
+    let duration_seconds: Int
+    let library: LibraryMeeting?
+
+    static func read(_ dir: URL) throws -> Self {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(Self.self, from: Data(contentsOf: dir.appendingPathComponent("meta.json")))
+    }
+}
+
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+actor LibrarySync {
+    private struct Receipt: Codable {
+        enum State: String, Codable { case pending, synced, empty }
+        let revision: UUID
+        var state: State
+        var failure: String?
+
+        static func read(_ dir: URL) -> Self? {
+            let file = dir.appendingPathComponent("library-sync.json")
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(Self.self, from: data)
+        }
+
+        func write(_ dir: URL) {
+            do {
+                try JSONEncoder().encode(self)
+                    .write(to: dir.appendingPathComponent("library-sync.json"), options: .atomic)
+            } catch {
+                FileHandle.standardError.write(Data("library: couldn't save sync state\n".utf8))
+            }
+        }
+    }
+
+    private let config: @Sendable () -> LibraryConfig
+    private let send: @Sendable (URLRequest) async throws -> Int
+    private var queue: [URL] = []
+    private var draining = false
+    private var retries: [URL: Task<Void, Never>] = [:]
+    private let retryDelay: Duration
+
+    init(
+        config: @escaping @Sendable () -> LibraryConfig = Config.library,
+        retryDelay: Duration = .seconds(300),
+        send: @escaping @Sendable (URLRequest) async throws -> Int = LibrarySync.upload
+    ) {
+        self.config = config
+        self.retryDelay = retryDelay
+        self.send = send
+    }
+
+    private static func upload(_ request: URLRequest) async throws -> Int {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 60
+        let session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return http.statusCode
+    }
+
+    static func status(in root: URL, destination: URL) -> String {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil
+        ) else { return "library: can't read recordings folder" }
+        var synced = 0, pending = 0, failed = 0
+        for dir in entries {
+            guard let receipt = Receipt.read(dir),
+                  let meeting = try? Metadata.read(dir).library,
+                  meeting.destination == destination else { continue }
+            switch receipt.state {
+            case .synced: synced += 1
+            case .empty: break
+            case .pending:
+                pending += 1
+                if receipt.failure != nil { failed += 1 }
+            }
+        }
+        var report = "library: \(synced) synced, \(pending) pending"
+        if failed > 0 { report += " (\(failed) failed; see library-sync.json in the recording folder)" }
+        return report
+    }
+
+    func prepare(_ dir: URL) {
+        guard LibraryMeeting.resuming(in: dir, config: config()) != nil else { return }
+        queue.removeAll { $0 == dir }
+        retries.removeValue(forKey: dir)?.cancel()
+        Receipt(revision: UUID(), state: .pending).write(dir)
+    }
+
+    func resumePending(_ entries: [URL]) {
+        guard config().destination != nil else { return }
+        for dir in entries where FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("transcript.json").path
+        ) {
+            enqueue(dir)
+        }
+    }
+
+    func enqueue(_ dir: URL, revision: UUID? = nil) {
+        guard let receipt = Receipt.read(dir), receipt.state == .pending,
+              revision == nil || revision == receipt.revision, !queue.contains(dir) else { return }
+        retries.removeValue(forKey: dir)?.cancel()
+        queue.append(dir)
+        guard !draining else { return }
+        draining = true
+        Task { await drain() }
+    }
+
+    private func drain() async {
+        while !queue.isEmpty {
+            let dir = queue.removeFirst()
+            guard var receipt = Receipt.read(dir), receipt.state == .pending,
+                  case .enabled(let baseURL, let token) = config() else { continue }
+            let request: URLRequest
+            do {
+                let metadata = try Metadata.read(dir)
+                guard let meeting = metadata.library, meeting.destination == baseURL else { continue }
+                guard let prepared = try Self.request(dir, metadata, meeting, token) else {
+                    receipt.state = .empty
+                    receipt.failure = nil
+                    receipt.write(dir)
+                    continue
+                }
+                request = prepared
+            } catch {
+                failed(dir, receipt, "can't read meeting files")
+                continue
+            }
+
+            let status = try? await send(request)
+            guard Receipt.read(dir)?.revision == receipt.revision else { continue }
+            if let status, (200..<300).contains(status) {
+                receipt.state = .synced
+                receipt.failure = nil
+                receipt.write(dir)
+            } else {
+                failed(dir, receipt, status.map { "HTTP \($0)" } ?? "network error")
+            }
+        }
+        draining = false
+    }
+
+    private func failed(_ dir: URL, _ receipt: Receipt, _ reason: String) {
+        var pending = receipt
+        pending.failure = reason
+        pending.write(dir)
+        FileHandle.standardError.write(Data("library: \(reason); retrying in 5 minutes\n".utf8))
+        retries[dir] = Task { [weak self, retryDelay] in
+            do { try await Task.sleep(for: retryDelay) } catch { return }
+            await self?.enqueue(dir, revision: receipt.revision)
+        }
+    }
+
+    private static func request(
+        _ dir: URL, _ metadata: Metadata, _ meeting: LibraryMeeting, _ token: String
+    ) throws -> URLRequest? {
+        let file = dir.appendingPathComponent("transcript.json")
+        let transcript = try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: file))
+        guard transcript.segments.contains(where: {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return nil }
+
+        let summary = dir.appendingPathComponent("summary.md")
+        var markdown: String?
+        if let info = try? summary.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+           info.isRegularFile == true, let modified = info.contentModificationDate,
+           let written = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+           modified >= written {
+            markdown = try? String(contentsOf: summary, encoding: .utf8)
+        }
+        let (duration, overflow) = max(0, metadata.duration_seconds).multipliedReportingOverflow(by: 1000)
+        guard !overflow else { throw CocoaError(.fileReadCorruptFile) }
+        let body: [String: Any] = [
+            "title": meeting.title,
+            "startedAt": ISO8601DateFormatter().string(from: metadata.started),
+            "durationMs": duration,
+            "source": "mac",
+            "transcript": transcript.summaryText,
+            "summary": markdown ?? NSNull() as Any,
+        ]
+        let url = meeting.destination.appendingPathComponent("api/meetings/\(meeting.id.uuidString.lowercased())")
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+}

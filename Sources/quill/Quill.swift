@@ -66,8 +66,12 @@ struct Doctor: ParsableCommand {
     )
 
     func run() throws {
-        let checks = DoctorReport.run(recordingsRoot: Config.resolveRoot(cliOverride: nil))
+        let root = Config.resolveRoot(cliOverride: nil)
+        let checks = DoctorReport.run(recordingsRoot: root)
         DoctorReport.print(checks)
+        if let destination = Config.library().destination {
+            print(LibrarySync.status(in: root, destination: destination))
+        }
         if !DoctorReport.allOK(checks) {
             throw ExitCode(1)
         }
