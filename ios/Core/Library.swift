@@ -13,7 +13,8 @@ struct Connection: Codable, Sendable {
         guard let url = URL(string: server), url.scheme?.lowercased() == "https",
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil,
-              !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+              !token.isEmpty, !token.lowercased().hasPrefix("xai-"),
+              token.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
         self.base = url
         self.token = token
     }
@@ -60,15 +61,6 @@ struct Library: Sendable {
         guard let http = response as? HTTPURLResponse else { throw LibraryError.invalidResponse }
         guard (200...299).contains(http.statusCode) else { throw LibraryError.status(http.statusCode) }
         return data
-    }
-
-    func realtimeToken() async throws -> String {
-        struct Secret: Decodable { let value: String; let expiresAt: Int }
-        let data = try await request("realtime-token", body: [String: String]())
-        guard let secret = try? JSONDecoder().decode(Secret.self, from: data),
-              !secret.value.isEmpty, secret.value.utf8.allSatisfy({ (33...126).contains($0) }),
-              Double(secret.expiresAt) > Date().timeIntervalSince1970 else { throw LibraryError.invalidResponse }
-        return secret.value
     }
 
     func summarize(_ transcript: String) async throws -> String {

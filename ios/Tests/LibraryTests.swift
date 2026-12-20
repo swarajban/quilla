@@ -19,6 +19,10 @@ private func response(_ request: URLRequest, status: Int = 200, body: String = "
     }
     #expect(Connection(server: "https://example.test", token: "bad\r\ntoken") == nil)
     #expect(Connection(server: "https://example.test", token: "  ") == nil)
+    #expect(Connection(server: "https://example.test", token: "xai-synthetic") == nil)
+    #expect(XAIKey("test-device", deviceToken: connection.token) == nil)
+    #expect(XAIKey("abc\r\nHeader: invalid", deviceToken: nil) == nil)
+    #expect(XAIKey("  ", deviceToken: nil) == nil)
 }
 
 @Test func stableRetryAfterRelaunch() async throws {
@@ -49,41 +53,59 @@ private func response(_ request: URLRequest, status: Int = 200, body: String = "
 }
 
 @Test func serverOnlyGetsTextAndDeviceAuth() async throws {
+    let key = try #require(XAIKey("xai-synthetic", deviceToken: connection.token))
+    let request = await XAIStream.request(key: key)
+    #expect(request.url?.absoluteString == "wss://api.grok.com/v1/stt?model=grok-voice-transcribe-2.0&sample_rate=24000&encoding=pcm&interim_results=true")
+    #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer xai-synthetic"])
     let library = Library(connection: connection) { request in
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-device")
+        #expect(request.url?.host == "library.example.test")
+        #expect(!String(decoding: request.httpBody!, as: UTF8.self).contains(key.value))
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! NSDictionary
         switch request.url!.path {
-        case "/base/api/realtime-token":
-            #expect(request.httpMethod == "POST")
-            #expect(body.count == 0)
-            return response(request, body: #"{"value":"test-ephemeral","expiresAt":4102444800}"#)
         case "/base/api/summarize":
             #expect(request.httpMethod == "POST")
             #expect(body == ["transcript": "Test"] as NSDictionary)
             return response(request, body: ##"{"summary":"# Notes"}"##)
-        default:
+        case let path where path.hasPrefix("/base/api/meetings/"):
             #expect(request.httpMethod == "PUT")
             #expect(body["summary"] as? String == "# Notes")
             return response(request, status: 201)
+        default:
+            Issue.record("Only summary and sync may contact the library")
+            return response(request, status: 404)
         }
     }
-    let secret = try await library.realtimeToken()
-    let request = await OpenAIStream.request(secret: secret)
-    #expect(request.url?.absoluteString == "wss://api.openai.com/v1/realtime?intent=transcription")
-    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-ephemeral")
     let summary = try await library.summarize("Test")
     #expect(summary == "# Notes")
     try await library.save(Meeting(title: "Synthetic", transcript: "Test", summary: summary))
 }
 
 @Test func invalidTokenSummaryAndRedirectsAreNotSuccess() async {
-    let expired = Library(connection: connection) { response($0, body: #"{"value":"expired","expiresAt":1}"#) }
-    await #expect(throws: LibraryError.invalidResponse) { try await expired.realtimeToken() }
+    let expired = Library(connection: connection) { response($0, status: 401) }
+    await #expect(throws: LibraryError.status(401)) { try await expired.save(Meeting(title: "Synthetic")) }
     let blank = Library(connection: connection) { response($0, body: #"{"summary":" "}"#) }
     await #expect(throws: LibraryError.invalidResponse) { try await blank.summarize("Test") }
     let redirect = Library(connection: connection) { response($0, status: 307) }
     await #expect(throws: LibraryError.status(307)) { try await redirect.save(Meeting(title: "Synthetic")) }
 }
+
+#if !canImport(FoundationNetworking)
+@Test func rejectsWebSocketRedirectsWithoutContactingEitherHost() async throws {
+    let key = try #require(XAIKey("xai-synthetic", deviceToken: connection.token))
+    let request = await XAIStream.request(key: key)
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(with: request)
+    let response = try #require(HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: nil,
+                                               headerFields: ["Location": "https://library.example.test/"]))
+    let result: URLRequest? = await withCheckedContinuation { continuation in
+        NoRedirects().urlSession(session, task: task, willPerformHTTPRedirection: response,
+                                 newRequest: URLRequest(url: connection.base)) { continuation.resume(returning: $0) }
+    }
+    #expect(result == nil)
+}
+#endif
 
 @Test func unreadableFileDoesNotHideOtherDrafts() throws {
     let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
