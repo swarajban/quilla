@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createApp } from "../src/app.js";
+import { openLibrary } from "../src/library.js";
+
+const token = () => randomBytes(32).toString("hex");
+const owner = token(), device = token(), phone = token(), agent = token();
+const origin = "https://library.example";
+const env = { OWNER_KEY: owner, DEVICE_TOKENS: `${device},${phone}`, AGENT_TOKENS: agent, PUBLIC_ORIGIN: origin };
+const id = "12345678-1234-4abc-8def-123456789012";
+const meeting = {
+  title: "Courtyard screening", startedAt: "2026-06-01T09:45:00.125456Z",
+  durationMs: 234560, source: "mac", summary: "## Next steps\n\nBook the café.",
+  transcript: "[0:01] Me: Hello.\n[0:05] Them: Which projector?",
+};
+const upload = `/api/meetings/${id}`;
+const bearer = key => ({ authorization: `Bearer ${key}` });
+
+async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
+  const library = openLibrary(path);
+  const server = createApp(library, { ...env, ...config }, request).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+    library.close();
+  });
+  function send(path, headers = {}, body = {}) {
+    return fetch(base + path, {
+      method: path.startsWith("/api/meetings/") ? "PUT" : "POST", redirect: "manual",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  }
+  async function login() {
+    const res = await send("/owner/login", { origin }, { key: owner });
+    assert.equal(res.status, 204);
+    const cookie = res.headers.get("set-cookie");
+    assert.match(cookie, /^__Host-quilla=[0-9a-f]{64};/);
+    for (const attr of ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"]) assert.ok(cookie.includes(attr));
+    return { cookie: cookie.split(";")[0], origin };
+  }
+  return { send, login, base, library };
+}
+
+test("fail closed on absent, weak or overlapping credentials, or insecure origin", async t => {
+  for (const config of [
+    { OWNER_KEY: undefined }, { OWNER_KEY: "password" }, { DEVICE_TOKENS: `${device},` },
+    { AGENT_TOKENS: phone }, { AGENT_TOKENS: owner }, { OPENAI_API_KEY: device },
+    { PUBLIC_ORIGIN: "http://example.org" }, { FLY_APP_NAME: "test", PUBLIC_ORIGIN: "http://localhost" },
+  ]) assert.throws(() => createApp(null, { ...env, ...config }));
+  const { send } = await fixture(t, { config: { DEVICE_TOKENS: undefined, AGENT_TOKENS: undefined } });
+  assert.equal((await send(upload, bearer(device), meeting)).status, 401);
+  assert.equal((await send("/mcp", bearer(agent))).status, 401);
+});
+
+test("cookies, device, owner and read-only agent credentials do not cross roles", async t => {
+  const { send, login, base } = await fixture(t);
+  const session = await login();
+  for (const headers of [{}, bearer(device), bearer(agent), bearer(owner), session]) {
+    if (headers.authorization !== `Bearer ${device}`) {
+      for (const path of [upload, "/api/realtime-token", "/api/summarize"]) {
+        assert.equal((await send(path, headers, meeting)).status, 401);
+      }
+    }
+    if (headers.authorization !== `Bearer ${agent}`) assert.equal((await send("/mcp", headers)).status, 401);
+    if (!headers.cookie) {
+      assert.equal((await send("/owner/list", { ...headers, origin }, { query: "" })).status, 401);
+      assert.equal((await send("/owner/read", { ...headers, origin }, { id })).status, 401);
+    }
+  }
+  for (const key of [agent, device, token()]) assert.equal((await send("/owner/login", { origin }, { key })).status, 401);
+  assert.equal((await send("/owner/login", {}, { key: owner })).status, 403);
+  assert.equal((await send("/owner/logout", { ...session, origin: "https://other.example" })).status, 403);
+  assert.equal((await send("/mcp", { ...bearer(agent), origin: "null" })).status, 403);
+  assert.equal((await fetch(base + "/mcp", { headers: bearer(agent) })).status, 405);
+  assert.equal((await fetch(base + upload, { headers: bearer(device) })).status, 404);
+  assert.equal((await send("/owner/list", session, { query: "" })).status, 200);
+  assert.equal((await send("/owner/logout", session)).status, 303);
+  assert.equal((await send("/owner/list", session, { query: "" })).status, 401);
+});
+
+test("uploads validate the shared envelope and never expose rejected content", async t => {
+  const { send, library } = await fixture(t);
+  for (const patch of [
+    { title: " " }, { durationMs: -1 }, { durationMs: 1.5 }, { source: "ipad" },
+    { startedAt: "2026-02-29T09:45:00Z" }, { startedAt: "2026-06-01T03:45:00-06:00" },
+    { transcript: [] }, { transcript: "null\0byte" }, { summary: undefined }, { summary: {} },
+    { audio: "not audio" }, { filePath: "not a path" },
+  ]) {
+    const response = await send(upload, bearer(device), { ...meeting, ...patch });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "Invalid meeting" });
+  }
+  assert.equal((await send(`/api/meetings/${id.toUpperCase()}`, bearer(device), meeting)).status, 400);
+  assert.equal(library.get(id), undefined);
+});
+
+test("repeat PUTs update one durable row and replace the FTS index atomically", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-"));
+  const path = join(dir, "meetings.sqlite");
+  const updated = { ...meeting, transcript: "Updated captions", summary: null, source: "ios", startedAt: "2026-06-01T09:45:00Z" };
+  try {
+    await t.test("upload and search", async t => {
+      const { send, login } = await fixture(t, { path });
+      const session = await login();
+      const search = async query => (await (await send("/owner/list", session, { query })).json()).meetings;
+      for (let i = 0; i < 2; i++) assert.equal((await send(upload, bearer(device), meeting)).status, 204);
+      assert.equal((await search("")).length, 1);
+      const [match] = await search("courty Café proj");
+      assert.equal(match.id, id);
+      assert.equal(match.startedAt, "2026-06-01T09:45:00.125Z");
+      assert.equal(match.transcript, undefined);
+      assert.equal((await search('**" AND - (((')).length, 0);
+      assert.equal((await search("???")).length, 0);
+      assert.equal((await send(upload, bearer(phone), updated)).status, 204);
+      assert.equal((await search("projector")).length, 0);
+      assert.equal((await search("cafe")).length, 0);
+      assert.equal((await search("caption")).length, 1);
+    });
+    await t.test("reopen with device revoked", async t => {
+      const { send, library } = await fixture(t, { path, config: { DEVICE_TOKENS: phone } });
+      assert.equal((await send(upload, bearer(device), meeting)).status, 401);
+      assert.deepEqual({ ...library.get(id) }, { id, ...updated, startedAt: "2026-06-01T09:45:00.000Z" });
+      assert.equal(library.list({ limit: 10, offset: 0, query: "updated" }).meetings.length, 1);
+    });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("owner reads escaped Markdown, never active content or remote resources", async t => {
+  const { send, login } = await fixture(t);
+  const summary = "## Test\n\n**bold**\n<script>bad()</script>\n![web](https://example.org)\n[click](https://example.org)\n<https://example.org>";
+  await send(upload, bearer(device), { ...meeting, summary });
+  const res = await send("/owner/read", await login(), { id });
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.match(res.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  const data = await res.json();
+  assert.match(data.html, /<strong>bold<\/strong>/);
+  assert.doesNotMatch(data.html, /<(script|img|a)\b/);
+  assert.equal(data.transcript, meeting.transcript);
+  assert.equal(data.summary, summary);
+});
+
+test("official MCP client can only list, search and get, over stateless Streamable HTTP", async t => {
+  const { send, base } = await fixture(t);
+  await send(upload, bearer(device), meeting);
+  const later = randomUUID();
+  await send(`/api/meetings/${later}`, bearer(phone), { ...meeting, startedAt: "2026-06-02T00:00:00Z", transcript: "", summary: null });
+  const client = new Client({ name: "synthetic-test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: bearer(agent) } });
+  try {
+    await client.connect(transport);
+    assert.equal(transport.sessionId, undefined);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(item => item.name).sort(), ["get_meeting", "list_meetings", "search_meetings"]);
+    assert.ok(tools.every(item => item.annotations.readOnlyHint));
+    const call = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError);
+      return JSON.parse(result.content[0].text);
+    };
+    const page = await call("list_meetings", { limit: 1 });
+    assert.equal(page.meetings[0].id, later);
+    assert.equal(page.nextOffset, 1);
+    assert.equal((await call("list_meetings", { offset: page.nextOffset })).meetings[0].id, id);
+    const matches = await call("search_meetings", { query: "project" });
+    assert.equal(matches.meetings.length, 1);
+    assert.match(matches.meetings[0].excerpt, /projector/);
+    const data = await call("get_meeting", { id });
+    assert.equal(data.transcript, meeting.transcript);
+    assert.equal(data.summary, meeting.summary);
+    assert.ok((await client.callTool({ name: "get_meeting", arguments: { id: randomUUID() } })).isError);
+  } finally {
+    await client.close();
+  }
+});
+
+test("unconfigured, malformed, partial and failed provider responses fail safely", async t => {
+  const disabled = await fixture(t);
+  for (const path of ["/api/realtime-token", "/api/summarize"]) {
+    assert.equal((await disabled.send(path, bearer(phone))).status, 503);
+  }
+  const responses = [
+    Response.json({ value: "invalid", expires_at: 123 }),
+    Response.json({ status: "incomplete", output: [{ type: "message", content: [{ type: "output_text", text: "partial" }] }] }),
+    new Response("sensitive error", { status: 429 }),
+  ];
+  const { send } = await fixture(t, { config: { OPENAI_API_KEY: token() }, request: () => responses.shift() });
+  assert.equal((await send("/api/realtime-token", bearer(phone), { model: "other" })).status, 400);
+  assert.equal((await send("/api/summarize", bearer(phone), { transcript: " " })).status, 400);
+  assert.equal((await send("/api/realtime-token", bearer(phone))).status, 502);
+  for (let i = 0; i < 2; i++) {
+    const response = await send("/api/summarize", bearer(phone), { transcript: "synthetic" });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: "OpenAI request failed" });
+  }
+  assert.equal(responses.length, 0);
+});
+
+test("iOS uses GA transcription client secrets and non-stored Responses summaries", async t => {
+  const key = token(), calls = [];
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+  const { send } = await fixture(t, {
+    config: { OPENAI_API_KEY: key },
+    request: async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ url, body, auth: options.headers.Authorization === `Bearer ${key}` });
+      if (body.session) return Response.json({ value: "synthetic", expires_at: expiresAt, session: body.session });
+      return Response.json({ status: "completed", output: [{ type: "reasoning" },
+        { type: "message", content: [{ type: "output_text", text: "## Notes" }] }] });
+    },
+  });
+  const res = await send("/api/realtime-token", bearer(phone));
+  assert.deepEqual(await res.json(), { value: "synthetic", expiresAt });
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(calls[0].url, "https://api.openai.com/v1/realtime/client_secrets");
+  assert.deepEqual(calls[0].body.session, {
+    type: "transcription", audio: { input: {
+      format: { type: "audio/pcm", rate: 24000 },
+      transcription: { model: "gpt-transcribe" }, turn_detection: { type: "server_vad" },
+    } },
+  });
+  const notes = await send("/api/summarize", bearer(phone), { transcript: "synthetic" });
+  assert.deepEqual(await notes.json(), { summary: "## Notes" });
+  assert.equal(calls[1].url, "https://api.openai.com/v1/responses");
+  assert.equal(calls[1].body.store, false);
+  assert.equal(calls[1].body.input, "synthetic");
+  assert.ok(calls.every(call => call.auth));
+});

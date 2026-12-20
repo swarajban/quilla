@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quilla · Meetings</title>
+  <link rel="icon" href="/assets/quill.svg">
+  <link rel="stylesheet" href="/assets/library.css">
+  <script src="/assets/library.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+    <symbol id="mac" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20"/></symbol>
+    <symbol id="ios" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 19h2"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7m-7-7h18"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="text" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h9"/></symbol>
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+  </svg>
+  <aside aria-label="Meeting library">
+    <header>
+      <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
+      <label class="search">
+        <svg><use href="#search"/></svg>
+        <input type="search" id="query" aria-label="Search meetings" placeholder="Search meetings" maxlength="200" autocomplete="off">
+        <kbd>/</kbd>
+      </label>
+    </header>
+    <nav aria-label="Meetings">
+      <div id="results"></div>
+      <button id="more" hidden>Load more</button>
+      <p id="status" role="status">Loading meetings…</p>
+    </nav>
+    <footer>
+      <span><svg><use href="#lock"/></svg>Private library</span>
+      <form method="post" action="/owner/logout"><button>Sign out</button></form>
+    </footer>
+  </aside>
+  <main id="reader" tabindex="-1">
+    <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
+    <p id="notice" role="status"></p>
+    <article hidden>
+      <header>
+        <div id="date"></div>
+        <h1></h1>
+        <div id="details">
+          <span id="time"></span>
+          <span><svg><use href="#clock"/></svg><span id="duration"></span></span>
+          <span><svg><use id="device-icon"/></svg><span id="device"></span></span>
+        </div>
+      </header>
+      <div class="toolbar">
+        <button id="summary"><svg><use href="#text"/></svg>Summary</button>
+        <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
+        <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
+      </div>
+      <section id="notes" aria-label="Summary"></section>
+      <section id="words" aria-label="Transcript"></section>
+    </article>
+  </main>
+</body>
+</html>

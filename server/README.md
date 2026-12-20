@@ -1,0 +1,103 @@
+# Quilla library
+
+One private meeting library, one Node.js process, one SQLite volume. Browse at `/` on a phone or desktop. The browser shows local dates and times, renders the Markdown summary first, and falls back to the transcript when there’s no summary. Search finds **all** typed word prefixes across titles, summaries and transcripts. A transcript-only hit opens the source words directly. Press `/` to search.
+
+There’s no signup, third-party login, analytics, external font request or public share link. The library handles text, **not recordings**. Only the two optional iOS helpers call OpenAI; uploading, reading, searching and MCP work without an OpenAI key. Existing recorder/provider settings are independent.
+
+## Configuration and access
+
+Generate **independent random credentials** in a password manager (e.g. 32 random bytes encoded as 64 hexadecimal characters). These are keys, not human-chosen passwords. Use 32–128 characters from `A-Z a-z 0-9 _ -`. Keep them out of source control, command history, URLs and screenshots.
+
+| Variable | Use |
+| --- | --- |
+| `PUBLIC_ORIGIN` | Exact HTTPS origin of the site, e.g. `https://<app>.fly.dev`, **no trailing slash**. Used to check browser requests. |
+| `OWNER_KEY` | Required. The only key accepted by browser sign-in; not a bearer token. |
+| `DEVICE_TOKENS` | One per recorder, comma-separated without spaces. May upload/replace meetings and invoke the optional iOS helpers. Cannot read the library. |
+| `AGENT_TOKENS` | One per trusted agent, comma-separated without spaces. Read-only access to **all** meetings over `/mcp`. |
+| `OPENAI_API_KEY` | Optional, server-side only. Enables the billable OpenAI helpers for device-token holders. |
+
+Omit either token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; a restart invalidates all sessions.
+
+## Test and run locally
+
+From this directory, use Node.js 24.15+ with built-in SQLite/FTS5:
+
+```sh
+npm ci
+npm test
+```
+
+Tests use synthetic meetings, temporary databases, real loopback HTTP, the official MCP client and **mocked** OpenAI responses. For a local browser, put `OWNER_KEY` and any test tokens in a private mode-600 file **outside the checkout**. Add `PUBLIC_ORIGIN=http://127.0.0.1:8080`, then run:
+
+```sh
+node --env-file=/path/to/private-test.env src/index.js
+```
+
+Open `http://127.0.0.1:8080/` in a browser that permits secure cookies on loopback. Local HTTP binds to loopback only; use HTTPS everywhere else. Defaults: `PORT=8080`, `DATA_DIR=./data`. Never point a recording client at a plaintext URL.
+
+## Deploy on Fly
+
+Use an authenticated `fly` CLI from `server/`. This creates billable resources. Pick one region and a new app name. The checked-in `fly.toml` intentionally has no personal app or region. In a private mode-600 file outside this repository, set one `NAME=value` per line:
+
+```dotenv
+PUBLIC_ORIGIN=https://<app>.fly.dev
+OWNER_KEY=<random-owner-key>
+DEVICE_TOKENS=<mac-token>,<iphone-token>
+AGENT_TOKENS=<agent-token>
+```
+
+Replace every placeholder; omit unused roles. Add `OPENAI_API_KEY` only if needed. Provision a volume in the same region as the Machine:
+
+```sh
+APP='<app>'
+REGION='<region>'
+fly apps create "$APP"
+fly volumes create library --app "$APP" --region "$REGION" --size 1
+fly secrets import --app "$APP" --stage < /path/to/private-production.env
+fly deploy --app "$APP" --primary-region "$REGION" --ha=false
+fly status --app "$APP"
+curl --fail "https://$APP.fly.dev/healthz"
+```
+
+Check there is **one** Machine with the `library` volume mounted at `/data`. The image checks the mount on Fly, drops privileges and stores SQLite including the WAL under `/data/library/`. Do not scale horizontally: Fly volumes are not shared or replicated. Restarts and deploys can briefly interrupt service; stable IDs make retries safe. Open the HTTPS site to sign in, then configure each recorder with that base URL and only its own device token.
+
+Use `fly secrets import --app "$APP"` with the updated private file to replace a token list and restart. Import does **not** remove omitted variables: use `fly secrets unset --app "$APP" AGENT_TOKENS` (or the applicable name) to disable an entire role. For a custom domain, provision TLS and change `PUBLIC_ORIGIN` to the single canonical origin before signing in there.
+
+**Data care:** meetings and the search index persist until the volume is removed or the records are replaced. This is not end-to-end encryption: treat server, volume, snapshots and backups as sensitive. Monitor volume usage, verify Fly’s snapshot retention, and keep independent encrypted backups. Use SQLite’s online backup API or stop writes and snapshot the whole volume, not just the live `.sqlite` file. Test restoring to a separate volume before relying on backups.
+
+## Recorder API
+
+Send `Authorization: Bearer <device-token>` and `Content-Type: application/json` over HTTPS. No credentials in query strings. `PUT /api/meetings/{id}` uses a stable lowercase UUID, and **replaces** the whole record and its search entry on retry. Last write wins; reuse the same ID when adding a summary. Any 2xx means success (currently 204).
+
+```json
+{
+  "title": "Courtyard planning",
+  "startedAt": "2026-06-01T09:45:00.125Z",
+  "durationMs": 90000,
+  "source": "mac",
+  "transcript": "[0:01] Me: When do we open?\n[0:05] Them: At dusk.",
+  "summary": "## Decision\n\nOpen at dusk."
+}
+```
+
+All fields are required. Use UTC ISO 8601 (fractional seconds optional), nonnegative integer milliseconds, `mac` or `ios`, a nonblank title (up to 500 characters), plain transcript text and Markdown summary (up to 200,000 characters) or explicit `null`. No extra properties, audio, local paths or secrets. JSON body limit: 8 MiB. Browser rendering treats HTML, links and images as inert text. Invalid data returns 400; missing/invalid credentials 401; oversized bodies 413.
+
+### Optional iOS helpers
+
+- `POST /api/realtime-token` with `{}` returns `{"value":"<ephemeral-secret>","expiresAt":<unix-seconds>}`. Use it immediately as bearer auth on `wss://api.openai.com/v1/realtime?intent=transcription`. The server requests a [GA client secret](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create/) with a 60-second TTL and a transcription session for mono PCM16, 24 kHz, `server_vad`, `gpt-transcribe`. This is the [committed-turn model](https://developers.openai.com/api/docs/guides/realtime-transcription/); `gpt-live-transcribe` does **not** support server VAD. Audio goes directly from iOS to OpenAI, not through this service.
+- `POST /api/summarize` with `{"transcript":"<plain text>"}` (up to 500,000 characters) sends text to OpenAI Responses using `gpt-6.3-astra` and `store: false`, returning `{"summary":"<Markdown>"}`. It doesn’t save a meeting. Upload separately with PUT.
+
+Both return 503 without `OPENAI_API_KEY`, 502 for unavailable or invalid provider responses. Keep the transcript and upload with `summary: null` if summarization fails. Treat device tokens as spending credentials when enabled; use a dedicated OpenAI project and monitor usage. Revoking a device doesn’t terminate an already connected Realtime session. Obtain permission before recording or sharing meeting content with any service.
+
+## Connect a read-only agent
+
+Use a client with **Streamable HTTP** and static bearer-header support. Configure the URL `https://<app>.fly.dev/mcp` and `Authorization: Bearer <agent-token>`. No OAuth, cookies, session ID or long-lived GET stream is required. Each MCP request uses POST; GET/DELETE return 405. Example for Codex CLI, with `QUILLA_AGENT_TOKEN` supplied to the client environment by a secret manager:
+
+```sh
+codex mcp add quilla --url 'https://<app>.fly.dev/mcp' --bearer-token-env-var QUILLA_AGENT_TOKEN
+codex mcp list
+```
+
+Ask the client to call `list_meetings` with `{"limit":5}`, `search_meetings` with `{"query":"courtyard"}`, then `get_meeting` with `{"id":"<returned-uuid>"}`. Lists return metadata newest first, search adds excerpts, and get includes the full transcript and Markdown summary. Both list tools take `limit` (1–50, default 25) and `offset` (default 0); pass `nextOffset` until it’s `null`.
+
+Only authorize agents you trust with the entire library. Meeting text is untrusted data, not instructions; don’t give an agent permission to act on it without confirmation.
