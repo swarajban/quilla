@@ -27,6 +27,8 @@ jobs:
           swift --version
           swift build --only-use-versions-from-resolved-file --product quill
           .build/debug/quill --help
+      - name: Test Meet speaker labels
+        run: swift test --only-use-versions-from-resolved-file
       - name: Test library sync
         run: |
           swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/LibrarySync.swift \

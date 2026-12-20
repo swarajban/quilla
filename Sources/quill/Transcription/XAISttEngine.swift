@@ -45,7 +45,7 @@ actor XAISttEngine: TranscriptionEngine {
         guard Config.apiKey("XAI") != nil else { throw EngineError.missingKey }
     }
 
-    func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
+    func transcribe(_ audio: URL, diarize: Bool) async throws -> [TranscriptSegment] {
         guard let key = Config.apiKey("XAI") else { throw EngineError.missingKey }
 
         // Same guard as parakeet: a track with no frames raises an uncatchable
@@ -76,7 +76,7 @@ actor XAISttEngine: TranscriptionEngine {
             boundary: boundary,
             language: Config.transcriptionLanguage(),
             keyTerms: Config.transcriptionKeyTerms(),
-            fileURL: m4aURL
+            fileURL: m4aURL, diarize: diarize
         )
 
         let (data, response) = try await session.data(for: request)
@@ -87,15 +87,18 @@ actor XAISttEngine: TranscriptionEngine {
             throw EngineError.requestFailed(http.statusCode, Self.errorBody(data))
         }
 
+        return try Self.segments(data, diarize: diarize)
+    }
+
+    static func segments(_ data: Data, diarize: Bool) throws -> [TranscriptSegment] {
         let result = try JSONDecoder().decode(STTResponse.self, from: data)
         guard let words = result.words, !words.isEmpty else {
             let text = (result.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw EngineError.noTranscript }
             return [TranscriptSegment(start: 0, end: result.duration ?? 0, text: text)]
         }
-        return Segmentizer.segments(from: words.map {
-            TimedWord(text: $0.text, start: $0.start, end: $0.end)
-        })
+        let scope = diarize ? UUID() : nil
+        return Segmentizer.segments(from: words.map { $0.timed(scope: scope) })
     }
 
     func release() async {}
@@ -178,11 +181,12 @@ actor XAISttEngine: TranscriptionEngine {
     /// (and repeated `keyterm` fields when key terms are configured)
     /// the API requires `file` last, and fields after it may be ignored.
     static func multipartBody(
-        boundary: String, language: String, keyTerms: [String], fileURL: URL
+        boundary: String, language: String, keyTerms: [String], fileURL: URL, diarize: Bool = false
     ) -> Data {
         var body = Data()
         body.append(Self.part("language", value: language, boundary: boundary))
         body.append(Self.part("format", value: "true", boundary: boundary))
+        if diarize { body.append(Self.part("diarize", value: "true", boundary: boundary)) }
         // `keyterm` (repeatable): biases recognition toward the listed
         // vocabulary so names/jargon come out spelled right. The API enforces
         // max 100 terms of 50 chars each with a 400, so clamp defensively.
@@ -234,11 +238,30 @@ actor XAISttEngine: TranscriptionEngine {
 private struct STTResponse: Decodable {
     let text: String?
     let duration: Double?
-    let words: [Word]?
+    let words: [XAIWord]?
+}
 
-    struct Word: Decodable {
-        let text: String
-        let start: Double
-        let end: Double
+struct XAIWord: Decodable {
+    let text: String
+    let start: Double
+    let end: Double
+    let speaker: Int?
+
+    enum CodingKeys: CodingKey { case text, start, end, speaker }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        text = try values.decode(String.self, forKey: .text)
+        start = try values.decode(Double.self, forKey: .start)
+        end = try values.decode(Double.self, forKey: .end)
+        speaker = try? values.decode(Int.self, forKey: .speaker)
+    }
+
+    func timed(scope: UUID?) -> TimedWord {
+        var word = TimedWord(text: text, start: start, end: end)
+        if let scope, let speaker, speaker >= 0 {
+            word.voice = "\(scope.uuidString):\(speaker)"
+        }
+        return word
     }
 }

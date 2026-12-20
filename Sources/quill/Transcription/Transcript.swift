@@ -2,18 +2,32 @@ import Foundation
 
 /// Canonical transcript. Property names are the JSON schema — this struct
 /// exists to be serialized.
-struct Transcript: Codable {
-    struct Segment: Codable {
-        let speaker: String
+struct Transcript: Codable, Equatable {
+    struct Segment: Codable, Equatable {
+        var speaker: String
         let start_ms: Int
         let end_ms: Int
         let text: String
+        var voice: Int?
+        var individual: Bool?
     }
 
     let engine: String
     let model: String
     let created_at: String
-    let segments: [Segment]
+    var segments: [Segment]
+    var meetTrackCount: Int?
+    var originalWrite: Date?
+
+    var voiceCount: Int { segments.compactMap(\.voice).max() ?? 0 }
+
+    static func remote(_ voice: Int?) -> String {
+        voice.map { "Speaker \($0)" } ?? "Remote"
+    }
+
+    static func read(_ dir: URL, file: String = "transcript.json") throws -> Self {
+        try JSONDecoder().decode(Self.self, from: Data(contentsOf: dir.appendingPathComponent(file)))
+    }
 
     /// Write transcript.json and render transcript.md. Both writes are atomic
     /// (temp file + rename), so a partially written transcript never exists on
@@ -21,10 +35,10 @@ struct Transcript: Codable {
     func write(to dir: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self)
-            .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
         try Data(rendered(title: dir.lastPathComponent).utf8)
             .write(to: dir.appendingPathComponent("transcript.md"), options: .atomic)
+        try encoder.encode(self)
+            .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
     }
 
     private func rendered(title: String) -> String {
@@ -43,7 +57,7 @@ struct Transcript: Codable {
             .joined(separator: "\n")
     }
 
-    private static func clock(_ ms: Int) -> String {
+    static func clock(_ ms: Int) -> String {
         let total = ms / 1000
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0

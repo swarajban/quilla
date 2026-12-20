@@ -6,6 +6,7 @@ struct TranscriptSegment: Sendable {
     let start: TimeInterval
     let end: TimeInterval
     let text: String
+    var voice: String?
 }
 
 /// A speech-to-text engine quill can run locally. Engines are prepared lazily
@@ -17,6 +18,12 @@ protocol TranscriptionEngine: Sendable {
     /// Concrete model identifier recorded as transcript.json provenance.
     var model: String { get }
     func prepare() async throws
-    func transcribe(_ audio: URL) async throws -> [TranscriptSegment]
+    func transcribe(_ audio: URL, diarize: Bool) async throws -> [TranscriptSegment]
     func release() async
+}
+
+extension TranscriptionEngine {
+    func transcribe(_ audio: URL) async throws -> [TranscriptSegment] {
+        try await transcribe(audio, diarize: false)
+    }
 }

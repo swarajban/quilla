@@ -199,7 +199,7 @@ actor LibrarySync {
         if let info = try? summary.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
            info.isRegularFile == true, let modified = info.contentModificationDate,
            let written = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-           modified >= written {
+           modified >= (transcript.originalWrite ?? written) {
             markdown = try? String(contentsOf: summary, encoding: .utf8)
         }
         let (duration, overflow) = max(0, metadata.duration_seconds).multipliedReportingOverflow(by: 1000)
