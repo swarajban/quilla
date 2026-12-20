@@ -18,6 +18,7 @@ actor TranscriptionCoordinator {
     private var queue: [URL] = []
     private var draining = false
     private var engine: TranscriptionEngine?
+    private let library = LibrarySync()
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
@@ -39,11 +40,14 @@ actor TranscriptionCoordinator {
     /// Scan the recordings root for sessions that finished (meta.json exists)
     /// but were never transcribed. Folder names sort chronologically, so
     /// oldest-first is a name sort.
-    func resumePending(root: URL) {
-        guard Config.transcriptionEnabled() else { return }
+    func resumePending(root: URL) async {
+        let transcribe = Config.transcriptionEnabled()
+        guard transcribe || Config.library().destination != nil else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil
         ) else { return }
+        await library.resumePending(entries)
+        guard transcribe else { return }
 
         let fm = FileManager.default
         let pending = entries
@@ -98,7 +102,7 @@ actor TranscriptionCoordinator {
             let dir = queue.removeFirst()
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
-                try await transcribe(dir)
+                guard try await transcribe(dir) else { continue }
                 notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
@@ -119,14 +123,14 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    private func transcribe(_ dir: URL) async throws {
+    private func transcribe(_ dir: URL) async throws -> Bool {
         // Resume/retry safety: a crash between writing transcript.json and the
         // caller finishing means re-processing a done session is a no-op.
         if FileManager.default.fileExists(
             atPath: dir.appendingPathComponent("transcript.json").path
         ) {
             log(dir, "transcript already exists — skipping")
-            return
+            return true
         }
 
         let meta = try SessionMeta.read(from: dir)
@@ -187,10 +191,21 @@ actor TranscriptionCoordinator {
             created_at: ISO8601DateFormatter().string(from: Date()),
             segments: merged
         )
+        guard meta.isCurrent(in: dir) else { return false }
+        await library.prepare(dir)
         try transcript.write(to: dir)
+        guard meta.isCurrent(in: dir) else {
+            for artifact in ["transcript.json", "transcript.md"] {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
+            }
+            return false
+        }
         log(dir, "done — \(merged.count) segments")
-        await summarize(transcript: transcript, to: dir)
+        await summarize(transcript: transcript, meta: meta, to: dir)
+        guard meta.isCurrent(in: dir) else { return false }
+        await library.enqueue(dir)
         syncNotes(from: dir)
+        return true
     }
 
     /// Batch-transcribe one time range of a track file (a streaming reconnect
@@ -250,12 +265,13 @@ actor TranscriptionCoordinator {
     /// transcript is the artifact; the summary is a convenience on top. Start
     /// and finish are logged so a slow/billed request time is visible in
     /// transcribe.log.
-    private func summarize(transcript: Transcript, to dir: URL) async {
+    private func summarize(transcript: Transcript, meta: SessionMeta, to dir: URL) async {
         guard Config.summaryEnabled() else { return }
         log(dir, "summarizing with \(Config.summaryProvider())/\(Config.summaryModelResolved())")
         let start = Date()
         do {
             let output = try await Summarizer.summarize(transcript.summaryText)
+            guard meta.isCurrent(in: dir) else { return }
             try SummaryDocument.write(output, to: dir)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
             log(dir, "summary done in \(ms)ms (\(output.provider)/\(output.model))")
@@ -377,6 +393,11 @@ private struct SessionMeta {
     }
 
     let tracks: [Track]
+    let snapshot: Data
+
+    func isCurrent(in dir: URL) -> Bool {
+        (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
+    }
 
     enum MetaError: Error, CustomStringConvertible {
         case unreadable(URL)
@@ -418,58 +439,6 @@ private struct SessionMeta {
                 ))
             }
         }
-        return SessionMeta(tracks: tracks)
-    }
-}
-
-/// Canonical transcript. Property names are the JSON schema — this struct
-/// exists to be serialized.
-private struct Transcript: Codable {
-    struct Segment: Codable {
-        let speaker: String
-        let start_ms: Int
-        let end_ms: Int
-        let text: String
-    }
-
-    let engine: String
-    let model: String
-    let created_at: String
-    let segments: [Segment]
-
-    /// Write transcript.json and render transcript.md. Both writes are atomic
-    /// (temp file + rename), so a partially written transcript never exists on
-    /// disk — resumePending treats presence of transcript.json as "done".
-    func write(to dir: URL) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self)
-            .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
-        try Data(rendered(title: dir.lastPathComponent).utf8)
-            .write(to: dir.appendingPathComponent("transcript.md"), options: .atomic)
-    }
-
-    private func rendered(title: String) -> String {
-        var lines = ["# \(title)", "", "engine: \(engine) (\(model))", ""]
-        for seg in segments {
-            lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")
-            lines.append("")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    /// Plain speaker-tagged text for the summarizer prompt — same content as
-    /// the markdown render without the markup, which would just cost tokens.
-    var summaryText: String {
-        segments.map { "[\(Self.clock($0.start_ms))] \($0.speaker): \($0.text)" }
-            .joined(separator: "\n")
-    }
-
-    private static func clock(_ ms: Int) -> String {
-        let total = ms / 1000
-        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
-        return h > 0
-            ? String(format: "%d:%02d:%02d", h, m, s)
-            : String(format: "%d:%02d", m, s)
+        return SessionMeta(tracks: tracks, snapshot: data)
     }
 }

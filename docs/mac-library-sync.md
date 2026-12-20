@@ -1,0 +1,73 @@
+# Sync Mac meetings to your library
+
+Sync is **off by default**. It adds a destination for finished meetings; it
+doesn't change the transcription or summary provider, recordings, notes mirror,
+or `on_stop` hook. It doesn't import existing recordings or sync dictation.
+
+## Connect
+
+1. Get a device token for this Mac from your library. Use the base URL, **not**
+   an `/api` endpoint. Use HTTPS with a trusted certificate and no redirect,
+   embedded credentials, query, or fragment.
+2. Add this section to `~/.config/quill/config.json`, substituting your own
+   values **only in that local file**. Protect it with `chmod 600 ~/.config/quill/config.json`.
+
+   ```json
+   {
+     "library": {
+       "enabled": true,
+       "base_url": "https://library.example.com",
+       "device_token": "<device token>"
+     }
+   }
+   ```
+
+   For a terminal run, `QUILL_LIBRARY_TOKEN` overrides `device_token`. A
+   LaunchAgent won't normally see your shell's environment; use the private
+   config file there. The token is not a transcription provider key.
+3. Run `quill doctor`, then restart quill and record a short test meeting.
+   Doctor checks configuration and local queue counts, **not** server access.
+   After processing, check the meeting in your library or run doctor again.
+   Doctor uses the configured recordings root, not a running daemon's `--out`.
+
+## What gets sent
+
+New meetings started and stopped with sync configured for the same destination
+get a stable ID in `meta.json`. A background worker sends the title (the
+normalized recording name or “Meeting”), UTC start, duration, source `mac`,
+speaker- and time-labeled text, and Markdown summary to
+`PUT /api/meetings/{id}`. A missing or failed summary is sent as `null`.
+No audio, recording paths, logs, or transcript metadata are attached. The
+existing transcription and summary providers still follow their own settings.
+
+Resume or reprocess an enrolled meeting to update the same ID. Enabling sync
+later does not opt old meetings in, even when the transcription queue recovers
+them. Set `library.enabled` to `false` and restart to pause uploads; this does
+not delete remote copies. Pending uploads only resume for the original base
+URL. Resuming a recording while sync is off leaves the extended meeting local.
+
+## Troubleshooting
+
+`library-sync.json` in each enrolled, processed recording folder shows `pending`,
+`synced` (any 2xx), or `empty` (no speech to send). Keep the local files until
+sync finishes. Failures leave a short reason there and on stderr. They retry
+after five minutes while quill runs and on the next launch. An interrupted
+upload may repeat the same PUT, not create another meeting.
+
+- `HTTP 401` or `403`: check the Mac's device token, including any terminal
+  override. Replace the token and restart to retry immediately.
+- `HTTP 3xx` or `404`: check the base URL. Redirects are refused to keep
+  credentials and meeting text at the configured destination.
+- `network error`: check connectivity and the server certificate. Local
+  recording and processing continue independently.
+
+## Portable check
+
+From the repository root with Swift 6 (Linux or Mac), run the synthetic,
+mock-transport checks without launching quill or contacting a service:
+
+```sh
+swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/LibrarySync.swift \
+  Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
+  -o /tmp/quill-library-tests && /tmp/quill-library-tests
+```

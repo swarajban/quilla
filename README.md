@@ -105,6 +105,8 @@ For fully-local operation set `"transcription": { "engine": "parakeet" }` and
   environment variables override for terminal runs. Keyless runs skip
   transcription/summaries and log why. Keep the file readable only by you:
   `chmod 600 ~/.config/quill/config.json`.
+- `library` — [sync new meeting transcripts and summaries](docs/mac-library-sync.md)
+  to your HTTPS library. Off by default. No history import or audio upload to the library.
 - `notes_dir` — optional folder (usually inside an Obsidian vault) where each
   session's `summary.md` is mirrored, flat, as `quill-summary-<session>.md`
   (the `<session>` name is the timestamp + name, e.g.

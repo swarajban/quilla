@@ -1,4 +1,35 @@
 import Foundation
+import CoreFoundation
+
+enum LibraryConfig: Sendable {
+    case disabled
+    case invalid
+    case enabled(baseURL: URL, token: String)
+
+    init(_ settings: [String: Any]?, tokenOverride: String?) {
+        guard let settings, let flag = settings["enabled"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else {
+            self = .disabled
+            return
+        }
+        guard let raw = settings["base_url"] as? String,
+              let url = URL(string: raw, encodingInvalidCharacters: false),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              let token = tokenOverride ?? settings["device_token"] as? String,
+              !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) })
+        else {
+            self = .invalid
+            return
+        }
+        self = .enabled(baseURL: url, token: token)
+    }
+
+    var destination: URL? {
+        if case .enabled(let baseURL, _) = self { return baseURL }
+        return nil
+    }
+}
 
 /// Optional user config at ~/.config/quill/config.json:
 ///
@@ -34,6 +65,13 @@ enum Config {
     static func recordingsDir() -> URL? {
         guard let dir = load()?["recordings_dir"] as? String, !dir.isEmpty else { return nil }
         return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    static func library() -> LibraryConfig {
+        LibraryConfig(
+            load()?["library"] as? [String: Any],
+            tokenOverride: ProcessInfo.processInfo.environment["QUILL_LIBRARY_TOKEN"]
+        )
     }
 
     /// Shell command to spawn after each session's transcript is written (or

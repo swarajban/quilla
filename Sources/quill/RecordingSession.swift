@@ -19,6 +19,7 @@ final class RecordingSession: @unchecked Sendable {
     // Resume support: a resumed session writes new track files into the
     // existing folder and appends to meta.json rather than replacing it.
     private let resumeOriginStart: Date?
+    private let library: LibraryMeeting?
     private var micFile = "mic.caf"
     private var systemFile = "system.caf"
 
@@ -46,6 +47,9 @@ final class RecordingSession: @unchecked Sendable {
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         dir = candidate
         resumeOriginStart = nil
+        library = Config.library().destination.map {
+            LibraryMeeting(id: UUID(), destination: $0, title: Self.name(from: base) ?? "Meeting")
+        }
     }
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
@@ -62,6 +66,7 @@ final class RecordingSession: @unchecked Sendable {
             origin = ISO8601DateFormatter().date(from: started)
         }
         resumeOriginStart = origin
+        library = LibraryMeeting.resuming(in: existing, config: Config.library())
 
         var n = 1
         while FileManager.default.fileExists(
@@ -69,11 +74,6 @@ final class RecordingSession: @unchecked Sendable {
         ) { n += 1 }
         micFile = "mic.r\(n).caf"
         systemFile = "system.r\(n).caf"
-
-        // Force the pipeline to redo the merged artifacts.
-        for artifact in ["transcript.json", "transcript.md", "summary.md"] {
-            try? FileManager.default.removeItem(at: existing.appendingPathComponent(artifact))
-        }
     }
 
     // MARK: - Folder naming
@@ -179,7 +179,7 @@ final class RecordingSession: @unchecked Sendable {
         let systemStart = system.firstBufferAt ?? startedAt
         let earliest = min(micStart, systemStart)
 
-        let meta: [String: Any]
+        var meta: [String: Any]
         if let origin = resumeOriginStart,
            let existing = try? JSONSerialization.jsonObject(
                with: Data(contentsOf: dir.appendingPathComponent("meta.json"))
@@ -222,11 +222,23 @@ final class RecordingSession: @unchecked Sendable {
                 ],
             ]
         }
+        if let library, library.destination == Config.library().destination {
+            meta["library"] = library.metadata
+        }
         if let data = try? JSONSerialization.data(
             withJSONObject: meta,
             options: [.prettyPrinted, .sortedKeys]
         ) {
-            try? data.write(to: dir.appendingPathComponent("meta.json"))
+            do {
+                try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
+                if resumeOriginStart != nil {
+                    for artifact in ["transcript.json", "transcript.md", "summary.md"] {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
+                    }
+                }
+            } catch {
+                FileHandle.standardError.write(Data("unable to save recording metadata\n".utf8))
+            }
         }
     }
 }
