@@ -1,0 +1,372 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5331F19BF0229DF5F413BE5D /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */; };
+		88333BE35676FA33C5C210B0 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 209DE193330EE082F8564F13 /* Library.swift */; };
+		8B8F93BB258FD55A7A35BFDA /* QuillaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */; };
+		8CB3D14671D4A68CA455084F /* Recorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E1B336523B5A8A6763D1D66 /* Recorder.swift */; };
+		8CD930AED761B4A68A94178D /* Meeting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 508202F2A2D2F8508DA6A6D0 /* Meeting.swift */; };
+		939E87035894908EDDE316A0 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69CF0885107267C51219BE3B /* SettingsView.swift */; };
+		AB0689FB5D0C86C641E2D944 /* DeviceMic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8183CCBE6AF4048ABBBC8079 /* DeviceMic.swift */; };
+		B0292DCB73F8F782DB8D5987 /* MeetingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */; };
+		DBD02C6F1B3ECB00BF056058 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A4A87E84451FA94EEA76DCB2 /* Foundation.framework */; };
+		ECD71CAF976A609B00134410 /* Realtime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F9BAB7E92B1682169D81295 /* Realtime.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0E1B336523B5A8A6763D1D66 /* Recorder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Recorder.swift; sourceTree = "<group>"; };
+		1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MeetingView.swift; sourceTree = "<group>"; };
+		209DE193330EE082F8564F13 /* Library.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
+		3F9F42D7ED4BEA1341B0424B /* Quilla.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Quilla.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		508202F2A2D2F8508DA6A6D0 /* Meeting.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Meeting.swift; sourceTree = "<group>"; };
+		69CF0885107267C51219BE3B /* SettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		6F9BAB7E92B1682169D81295 /* Realtime.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Realtime.swift; sourceTree = "<group>"; };
+		7CDEFAE9E31853736ACEBDBD /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		8183CCBE6AF4048ABBBC8079 /* DeviceMic.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeviceMic.swift; sourceTree = "<group>"; };
+		A4A87E84451FA94EEA76DCB2 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = QuillaApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0A54CF7CCF4849350168B648 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DBD02C6F1B3ECB00BF056058 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		139C5F46F38FFF24420AC7E5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3F9F42D7ED4BEA1341B0424B /* Quilla.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		4E469F1B03E92F68B070AECB /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				209DE193330EE082F8564F13 /* Library.swift */,
+				508202F2A2D2F8508DA6A6D0 /* Meeting.swift */,
+				6F9BAB7E92B1682169D81295 /* Realtime.swift */,
+				0E1B336523B5A8A6763D1D66 /* Recorder.swift */,
+			);
+			name = Core;
+			path = Core;
+			sourceTree = "<group>";
+		};
+		545571B62804E58C83B32024 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				E68D2BCE9BE5A97130CFF4BC /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		73B043915D4388119D95F423 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				8183CCBE6AF4048ABBBC8079 /* DeviceMic.swift */,
+				2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */,
+				1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */,
+				C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */,
+				69CF0885107267C51219BE3B /* SettingsView.swift */,
+				7CDEFAE9E31853736ACEBDBD /* Info.plist */,
+			);
+			name = App;
+			path = App;
+			sourceTree = "<group>";
+		};
+		91135AB80EB605362353704F = {
+			isa = PBXGroup;
+			children = (
+				139C5F46F38FFF24420AC7E5 /* Products */,
+				545571B62804E58C83B32024 /* Frameworks */,
+				73B043915D4388119D95F423 /* App */,
+				4E469F1B03E92F68B070AECB /* Core */,
+			);
+			sourceTree = "<group>";
+		};
+		E68D2BCE9BE5A97130CFF4BC /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				A4A87E84451FA94EEA76DCB2 /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		59700541CDE6E664DFC6B955 /* Quilla */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A9714E41AA5D3DD7C23AC7D6 /* Build configuration list for PBXNativeTarget "Quilla" */;
+			buildPhases = (
+				A8A7EF8D5B478C067A668645 /* Sources */,
+				0A54CF7CCF4849350168B648 /* Frameworks */,
+				312ED106A1DE002E190A353F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Quilla;
+			productName = Quilla;
+			productReference = 3F9F42D7ED4BEA1341B0424B /* Quilla.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		945DBB7CBE13D418F8B50AEA /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 150A74C51C6B5EF9247D94BD /* Build configuration list for PBXProject "Quilla" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 91135AB80EB605362353704F;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 100;
+			productRefGroup = 139C5F46F38FFF24420AC7E5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				59700541CDE6E664DFC6B955 /* Quilla */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		312ED106A1DE002E190A353F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A8A7EF8D5B478C067A668645 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB0689FB5D0C86C641E2D944 /* DeviceMic.swift in Sources */,
+				5331F19BF0229DF5F413BE5D /* Keychain.swift in Sources */,
+				B0292DCB73F8F782DB8D5987 /* MeetingView.swift in Sources */,
+				8B8F93BB258FD55A7A35BFDA /* QuillaApp.swift in Sources */,
+				939E87035894908EDDE316A0 /* SettingsView.swift in Sources */,
+				88333BE35676FA33C5C210B0 /* Library.swift in Sources */,
+				8CD930AED761B4A68A94178D /* Meeting.swift in Sources */,
+				ECD71CAF976A609B00134410 /* Realtime.swift in Sources */,
+				8CB3D14671D4A68CA455084F /* Recorder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		230D3EFB877CA549D49A7A5B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.QuillaMobile;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		4CC2775302AE62D1227CA8DE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.QuillaMobile;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		76F0EC533541BFF7F0C114BD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BB28160CB4612CAAB2282522 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		150A74C51C6B5EF9247D94BD /* Build configuration list for PBXProject "Quilla" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BB28160CB4612CAAB2282522 /* Debug */,
+				76F0EC533541BFF7F0C114BD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A9714E41AA5D3DD7C23AC7D6 /* Build configuration list for PBXNativeTarget "Quilla" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				230D3EFB877CA549D49A7A5B /* Release */,
+				4CC2775302AE62D1227CA8DE /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 945DBB7CBE13D418F8B50AEA /* Project object */;
+}
