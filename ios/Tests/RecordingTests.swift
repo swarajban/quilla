@@ -76,6 +76,7 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
 
 @MainActor private final class MockMic: Microphone {
     var permission = true
+    var starts = 0
     var continuation: AsyncStream<Data>.Continuation?
     var failure: (@MainActor @Sendable (Error) -> Void)?
 
@@ -84,6 +85,7 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     }
 
     func start(onFailure: @escaping @MainActor @Sendable (Error) -> Void) -> AsyncStream<Data> {
+        starts += 1
         failure = onFailure
         return AsyncStream { continuation = $0 }
     }
@@ -100,15 +102,23 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     var sent = [Data]()
     var endCount = 0
     var autoComplete = true
+    var failSend = false
+    var suspendedReceive: CheckedContinuation<Event, Never>?
+    var pauseReceive = false
     init(ready: Bool = true) { if ready { channel.continuation.yield(created) } }
     func receive() async throws -> Event {
+        if pauseReceive {
+            return await withCheckedContinuation { suspendedReceive = $0 }
+        }
         for await event in channel.stream { return event }
         throw TranscriptionError.stream
     }
+    func ping() async throws {}
     func send(_ message: URLSessionWebSocketTask.Message) async throws {
         switch message {
         case .data(let bytes):
             #expect(endCount == 0)
+            if failSend { throw TranscriptionError.stream }
             sent.append(bytes)
         case .string(let text):
             #expect(text == #"{"type":"audio.done"}"#)
@@ -179,7 +189,12 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
         stream.channel.continuation.yield(delta)
         try await until { recorder.meeting.transcript.split(separator: "\n").count == step }
         if step == 1 { mic.failure?(MicError.interrupted) }
-        else { stream.channel.continuation.finish() }
+        else {
+            stream.channel.continuation.finish()
+            try await until { recorder.link == .reconnecting }
+            #expect(recorder.phase == .live && mic.continuation != nil)
+            recorder.stop()
+        }
         try await until { recorder.phase == .idle }
         #expect(recorder.notice?.contains(step == 1 ? "Recording" : "Transcription") == true)
         #expect(recorder.meeting.interrupted)
@@ -188,7 +203,8 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
         #expect(stream.closed)
         #expect(mic.continuation == nil)
     }
-    #expect(recorder.meeting.transcript == "[00:00:01] Hi\n[00:00:01] Hi")
+    #expect(recorder.meeting.transcript == "[00:00:01] [Unconfirmed] Hi\n[00:00:01] Hi")
+    #expect(recorder.meeting.interim == "Hi")
 }
 
 @Test @MainActor func missingProviderNeverStartsAudio() async throws {
@@ -268,5 +284,220 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     #expect(recorder.meeting.transcript == "[00:00:01] Hello.\n[00:00:03] Hello.")
     #expect(recorder.meeting.durationMs == 3000)
     #expect(first.endCount == 1 && second.endCount == 1)
+    #expect(try store.load() == [recorder.meeting])
+}
+
+@Test func delayedAndDuplicateEventsDoNotRegressLockedOrNewerText() throws {
+    var transcript = Transcript(offset: 0)
+    let locked = event(#"{"type":"transcript.partial","start":0,"duration":1,"text":"First","is_final":true,"speech_final":false}"#)
+    let newer = event(#"{"type":"transcript.partial","start":1,"duration":1,"text":"second","is_final":false,"speech_final":false}"#)
+    try transcript.apply(newer)
+    try transcript.apply(locked)
+    try transcript.apply(newer)
+    try transcript.apply(locked)
+    try transcript.apply(event(#"{"type":"transcript.partial","start":1,"duration":0.2,"text":"sec","is_final":false,"speech_final":false}"#))
+    #expect(transcript.text == "[00:00:00] First second")
+    #expect(transcript.confirmedText == "[00:00:00] First")
+    let stitched = event(#"{"type":"transcript.partial","start":0,"duration":2,"text":"First, second.","is_final":true,"speech_final":true}"#)
+    try transcript.apply(stitched)
+    try transcript.apply(stitched)
+    try transcript.apply(newer)
+    try transcript.apply(final)
+    #expect(transcript.text == "[00:00:00] First, second.")
+    #expect(transcript.interimText == nil)
+}
+
+@Test @MainActor func replayReplacesOnlyUnconfirmedTextAndKeepsNewSpeech() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let second = MockStream(ready: false)
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .zero)
+    var attempts = 0
+    recorder.start {
+        attempts += 1
+        if attempts == 2 { throw URLError(.notConnectedToInternet) }
+        return attempts == 1 ? first : second
+    }
+    try await until { recorder.phase == .live }
+    let confirmed = Data(repeating: 1, count: 48_000)
+    let chunks = (2...9).map { Data(repeating: UInt8($0), count: 4800) }
+    mic.continuation?.yield(confirmed + chunks[0])
+    try await until { first.sent.count == 1 }
+    first.channel.continuation.yield(event(#"{"type":"transcript.partial","start":0,"duration":1,"text":"One.","is_final":true,"speech_final":true}"#))
+    first.channel.continuation.yield(delta)
+    try await until { recorder.meeting.interim == "Hi" }
+    let partial = try #require(store.load().first)
+    #expect(partial.annotatedTranscript == "[00:00:00] One.\n[00:00:01] [Unconfirmed] Hi")
+    #expect(partial.interrupted)
+    let relaunchedMic = MockMic()
+    let recovered = Recorder(meeting: partial, store: store, mic: relaunchedMic)
+    #expect(recovered.phase == .idle && relaunchedMic.starts == 0)
+    #expect(recovered.meeting == recorder.meeting)
+    first.channel.continuation.finish()
+    try await until { attempts == 3 && recorder.link == .reconnecting }
+    for chunk in chunks.dropFirst().dropLast() { mic.continuation?.yield(chunk) }
+    try await until { recorder.elapsed == 1700 }
+    #expect(mic.starts == 1 && recorder.phase == .live)
+    #expect(second.sent.isEmpty)
+    second.channel.continuation.yield(created)
+    try await until { recorder.link == .catchingUp && !second.sent.isEmpty }
+    #expect(second.sent.count < chunks.count - 1)
+    mic.continuation?.yield(chunks.last!)
+    try await until { second.sent.count == chunks.count && recorder.link == .streaming }
+    #expect(second.sent == chunks)
+    let replacement = event(#"{"type":"transcript.partial","start":0,"duration":0.8,"text":"Hello again.","is_final":true,"speech_final":true}"#)
+    second.channel.continuation.yield(replacement)
+    second.channel.continuation.yield(replacement)
+    try await until { recorder.meeting.interim == nil }
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+    #expect(first.endCount == 0 && second.endCount == 1 && mic.starts == 1)
+    #expect(recorder.meeting.transcript == "[00:00:00] One.\n[00:00:01] Hello again.")
+    #expect(recorder.meeting.durationMs == 1800)
+    #expect(recorder.meeting.mayHaveGaps == true)
+    #expect(try store.load() == [recorder.meeting])
+}
+
+@Test @MainActor func failedSendRetriesInFlightFrameAndIgnoresOldSocket() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let second = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .zero)
+    recorder.start { first.closed ? second : first }
+    try await until { recorder.phase == .live }
+    first.pauseReceive = true
+    first.channel.continuation.yield(delta)
+    try await until { first.suspendedReceive != nil }
+    first.failSend = true
+    let frame = Data(repeating: 42, count: 4800)
+    mic.continuation?.yield(frame)
+    try await until { second.sent == [frame] }
+    second.channel.continuation.yield(event(#"{"type":"transcript.partial","start":0,"duration":0.1,"text":"Fresh","is_final":true,"speech_final":true}"#))
+    try await until { recorder.meeting.transcript.hasSuffix("Fresh") }
+    first.suspendedReceive?.resume(returning: final)
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+    #expect(recorder.meeting.transcript == "[00:00:00] Fresh")
+    #expect(recorder.meeting.durationMs == 100 && mic.starts == 1)
+}
+
+@Test @MainActor func offlineStopCancelsRetryAndSavesOnlyTextEvenAfterOverflow() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let offline = MockStream(ready: false)
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .zero)
+    var attempts = 0
+    recorder.start {
+        attempts += 1
+        return attempts == 1 ? first : offline
+    }
+    try await until { recorder.phase == .live }
+    first.channel.continuation.yield(delta)
+    try await until { recorder.meeting.interim == "Hi" }
+    first.channel.continuation.finish()
+    try await until { attempts == 2 }
+    let frame = Data(repeating: 42, count: 4800)
+    for _ in 0..<650 { mic.continuation?.yield(frame) }
+    try await until { recorder.elapsed == 65_000 }
+    #expect(recorder.phase == .live && recorder.link == .reconnecting)
+    recorder.stop()
+    #expect(recorder.phase == .idle && mic.continuation == nil && offline.closed)
+    offline.channel.continuation.yield(created)
+    await Task.yield()
+    #expect(offline.sent.isEmpty && offline.endCount == 0 && attempts == 2 && mic.starts == 1)
+    let recovered = try #require(store.load().first)
+    #expect(recovered.id == recorder.meeting.id && recovered.interrupted && recovered.mayHaveGaps == true)
+    #expect(recovered.durationMs == 65_000 && recovered.interim == "Hi")
+    let files = try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil)
+    #expect(files.count == 1)
+    #expect(try Data(contentsOf: files[0]).count < 1024)
+    let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Meeting.Upload(meeting: recovered))) as! NSDictionary
+    #expect(body["transcript"] as? String == "[00:00:01] [Unconfirmed] Hi")
+    #expect(Set(body.allKeys as! [String]) == ["title", "startedAt", "durationMs", "source", "transcript", "summary"])
+}
+
+@Test func rollingWindowBoundsHoursOfAudioAndKeepsNewestFrames() throws {
+    var window = AudioWindow()
+    let frame = Data(count: 4800)
+    for _ in 0..<72_000 { _ = window.append(frame) }
+    let last = Data(repeating: 1, count: 4800)
+    let overflow = window.append(last)
+    #expect(overflow)
+    #expect(window.oldest == (7_200_100 - 30_000) * 24)
+    #expect(window.pendingMs == 30_000)
+    var retained = [Data]()
+    while let next = window.next {
+        retained.append(next.pcm)
+        window.advance(past: next)
+    }
+    #expect(retained.count == 300 && retained.last == last)
+    #expect(retained.reduce(0) { $0 + $1.count } == 1_440_000)
+}
+
+@Test @MainActor func reconnectAfterOverflowKeepsClockAndDoesNotFlushBacklogOnStop() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let second = MockStream(ready: false)
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .zero)
+    recorder.start { first.closed ? second : first }
+    try await until { recorder.phase == .live }
+    first.channel.continuation.yield(delta)
+    try await until { recorder.meeting.interim == "Hi" }
+    first.channel.continuation.finish()
+    try await until { recorder.link == .reconnecting }
+    for i in 0..<350 { mic.continuation?.yield(Data(repeating: UInt8(i % 256), count: 4800)) }
+    try await until { recorder.elapsed == 35_000 }
+    second.channel.continuation.yield(created)
+    try await until { !second.sent.isEmpty }
+    #expect(second.sent.first == Data(repeating: 50, count: 4800))
+    second.channel.continuation.yield(event(#"{"type":"transcript.partial","start":0,"duration":0.1,"text":"After.","is_final":true,"speech_final":true}"#))
+    try await until { recorder.meeting.transcript.hasSuffix("After.") }
+    #expect(recorder.link == .catchingUp)
+    let beforeStop = second.sent.count
+    recorder.stop()
+    #expect(recorder.phase == .idle && second.closed && second.endCount == 0)
+    await Task.yield()
+    #expect(second.sent.count == beforeStop && beforeStop < 300)
+    let saved = try #require(store.load().first)
+    #expect(saved.mayHaveGaps == true && saved.durationMs == 35_000)
+    #expect(saved.annotatedTranscript == "[00:00:01] [Unconfirmed] Hi\n[00:00:05] After.")
+}
+
+@Test @MainActor func hourLongCaptureRotatesWithoutFinalAudioUpload() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let second = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Long"), store: store, mic: mic)
+    recorder.start { first.closed ? second : first }
+    try await until { recorder.phase == .live }
+    first.channel.continuation.yield(final)
+    let frame = Data(count: 48_000)
+    let end = ContinuousClock.now.advanced(by: .seconds(20))
+    for n in 1...3600 {
+        mic.continuation?.yield(frame)
+        while first.sent.count + second.sent.count < n {
+            guard ContinuousClock.now < end else { throw TranscriptionError.timeout }
+            await Task.yield()
+        }
+    }
+    #expect(first.sent.count == 3300 && second.sent.count == 300)
+    second.channel.continuation.yield(final)
+    try await until { recorder.meeting.transcript.contains("[00:55:01]") }
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+    #expect(first.sent.count == 3300 && second.sent.count == 300)
+    #expect(first.endCount == 1 && second.endCount == 1 && mic.starts == 1)
+    #expect(recorder.meeting.durationMs == 3_600_000)
+    #expect(recorder.meeting.transcript == "[00:00:01] Hello.\n[00:55:01] Hello.")
     #expect(try store.load() == [recorder.meeting])
 }

@@ -12,39 +12,89 @@ protocol Microphone: AnyObject {
     func stop()
 }
 
+struct AudioWindow {
+    struct Frame {
+        let start: Int
+        let pcm: Data
+        var end: Int { start + pcm.count / 2 }
+    }
+
+    static let samplesPerMs = 24
+    static let capacity = 30_000 * samplesPerMs
+    private var frames = [Frame]()
+    private(set) var captured = 0
+    private(set) var sent = 0
+    var oldest: Int { frames.first?.start ?? captured }
+    var next: Frame? { frames.first { $0.start >= sent } }
+    var pendingMs: Int { (captured - sent) / Self.samplesPerMs }
+
+    mutating func append(_ pcm: Data) -> Bool {
+        let frame = Frame(start: captured, pcm: pcm)
+        captured = frame.end
+        frames.append(frame)
+        discard(through: captured - Self.capacity)
+        let overflow = oldest > sent
+        sent = max(sent, oldest)
+        return overflow
+    }
+
+    mutating func discard(through sample: Int) {
+        while let first = frames.first, first.end <= sample { frames.removeFirst() }
+        if let first = frames.first, first.start < sample {
+            frames[0] = Frame(start: sample, pcm: Data(first.pcm.dropFirst((sample - first.start) * 2)))
+        }
+    }
+
+    mutating func advance(past frame: Frame) { sent = max(sent, frame.end) }
+    mutating func rewind() { sent = oldest }
+}
+
 @Observable @MainActor
 final class Recorder {
     enum Phase { case idle, connecting, live, finishing }
+    enum Link { case streaming, rotating, reconnecting, catchingUp }
     private(set) var phase = Phase.idle
+    private(set) var link = Link.streaming
     var meeting: Meeting
     private(set) var notice: String?
     private(set) var storageError = false
-    private(set) var renewing = false
     private(set) var elapsed: Int
 
     private let store: DraftStore
     private let mic: Microphone
     private let rotateAfterMs: Int
+    private let retryDelay: Duration
+    private var connect: (@MainActor () async throws -> RealtimeStream)?
     private var socket: RealtimeStream?
+    private var opener: Task<Void, Never>?
+    private var capture: Task<Void, Never>?
     private var sender: Task<Void, Never>?
     private var receiver: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
     private var transcript = Transcript(offset: 0)
     private var prefix = ""
-    private var lastProgress = ContinuousClock.now
+    private var replay: (start: Int, end: Int, confirmed: String)?
+    private var audio = AudioWindow()
+    private var lastAudio = ContinuousClock.now
     private var lastCheckpoint = ContinuousClock.now
+    private var deadline: ContinuousClock.Instant?
+    private var pingDeadline: ContinuousClock.Instant?
+    private var stopDeadline: ContinuousClock.Instant?
     private var runID = UUID()
     private var startOffset = 0
-    private var samples = 0
-    private var didStart = false
-    private var waitingForAudio = false
+    private var sessionStart = 0
+    private var attempted = 0
+    private var failures = 0
     private var draining = false
 
-    init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000) {
+    init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000,
+         retryDelay: Duration = .seconds(1)) {
         self.meeting = meeting
         self.store = store
         self.mic = mic
         self.rotateAfterMs = rotateAfterMs
+        self.retryDelay = retryDelay
         elapsed = meeting.durationMs
     }
 
@@ -52,121 +102,235 @@ final class Recorder {
         guard phase == .idle else { return }
         phase = .connecting
         notice = nil
-        didStart = false
-        let id = UUID()
-        runID = id
-        sender = Task { [self] in
+        self.connect = connect
+        startOffset = meeting.durationMs
+        failures = 0
+        open()
+    }
+
+    private func open(after delay: Duration = .zero) {
+        guard let connect else { return }
+        opener = Task {
             do {
-                try await mic.authorize()
                 try Task.checkCancellation()
-                watch(id)
-                try await open(connect)
-                try Task.checkCancellation()
-                let frames = try mic.start { [weak self] error in
-                    guard let self, self.runID == id else { return }
-                    self.finish(error)
-                }
-                didStart = true
-                if meeting.durationMs == 0 { meeting.startedAt = Date() }
-                startOffset = meeting.durationMs
-                samples = 0
-                meeting.summary = nil
-                meeting.interrupted = true
-                phase = .live
-                checkpoint()
-                waitingForAudio = true
-                for await pcm in frames {
+                if phase == .connecting {
+                    try await mic.authorize()
                     try Task.checkCancellation()
-                    waitingForAudio = false
-                    if elapsed - transcript.offset >= rotateAfterMs, phase == .live {
-                        renewing = true
-                        try await drain()
-                        disconnect()
-                        try await open(connect)
-                        renewing = false
+                    watch()
+                }
+                try await Task.sleep(for: delay)
+                try Task.checkCancellation()
+                deadline = .now.advanced(by: .seconds(10))
+                let stream = try await connect()
+                if Task.isCancelled { stream.close(); return }
+                socket = stream
+                let first = try await stream.receive()
+                try Task.checkCancellation()
+                try first.validateSession()
+                deadline = nil
+                if phase == .connecting { try startMic() }
+                if let replay, audio.sent <= replay.start {
+                    prefix = replay.confirmed
+                } else {
+                    if let replay {
+                        audio.discard(through: replay.end)
+                        audio.rewind()
+                        self.replay = nil
                     }
-                    guard let socket else { throw TranscriptionError.stream }
-                    try await socket.append(pcm)
-                    try Task.checkCancellation()
-                    lastProgress = .now
-                    samples += pcm.count / 2
-                    elapsed = startOffset + samples / 24
-                    if lastCheckpoint.duration(to: .now) >= .seconds(3) { checkpoint() }
-                    waitingForAudio = true
+                    prefix = meeting.annotatedTranscript
                 }
-                try Task.checkCancellation()
-                waitingForAudio = false
-                try await drain()
-                finish(nil)
+                sessionStart = audio.sent
+                attempted = sessionStart
+                transcript = Transcript(offset: startOffset + sessionStart / AudioWindow.samplesPerMs)
+                link = audio.pendingMs > 250 ? .catchingUp : .streaming
+                opener = nil
+                listen(stream)
+                pump()
             } catch {
-                if runID == id { finish(error) }
+                if !Task.isCancelled { failed(error) }
             }
         }
     }
 
-    private func open(_ connect: @MainActor () async throws -> RealtimeStream) async throws {
-        lastProgress = .now
-        let stream = try await connect()
-        if Task.isCancelled { stream.close(); throw CancellationError() }
-        socket = stream
-        let first = try await stream.receive()
-        try Task.checkCancellation()
-        try first.validateSession()
-        lastProgress = .now
-        prefix = meeting.transcript
-        transcript = Transcript(offset: elapsed)
-        draining = false
+    private func startMic() throws {
+        let id = runID
+        let frames = try mic.start { [weak self] error in
+            guard let self, self.runID == id else { return }
+            self.finish(error)
+        }
+        if meeting.durationMs == 0 { meeting.startedAt = Date() }
+        meeting.summary = nil
+        if meeting.interrupted { meeting.mayHaveGaps = true }
+        meeting.interrupted = true
+        phase = .live
+        lastAudio = .now
+        checkpoint()
+        capture = Task {
+            for await pcm in frames {
+                guard !Task.isCancelled else { return }
+                lastAudio = .now
+                let overflow = audio.append(pcm)
+                elapsed = startOffset + audio.captured / AudioWindow.samplesPerMs
+                if overflow && audio.oldest > attempted {
+                    meeting.mayHaveGaps = true
+                    if receiver != nil {
+                        failed(TranscriptionError.backlog)
+                        if Task.isCancelled { return }
+                    }
+                }
+                if lastCheckpoint.duration(to: .now) >= .seconds(3) { checkpoint() }
+                pump()
+            }
+            guard !Task.isCancelled else { return }
+            capture = nil
+            if phase == .finishing { pump() } else { finish(MicError.interrupted) }
+        }
+    }
+
+    private func listen(_ stream: RealtimeStream) {
         receiver = Task {
             do {
                 while !Task.isCancelled {
                     let event = try await stream.receive()
                     try Task.checkCancellation()
-                    if event.type == "transcript.done" && !draining {
-                        throw TranscriptionError.stream
-                    }
-                    try transcript.apply(event)
-                    meeting.transcript = [prefix, transcript.text].filter { !$0.isEmpty }.joined(separator: "\n")
-                    if event.is_final == true || transcript.done { checkpoint() }
+                    try receive(event)
                     if transcript.done { return }
                 }
             } catch {
-                if !Task.isCancelled { finish(error) }
+                if !Task.isCancelled { failed(error) }
+            }
+        }
+        heartbeat = Task {
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(4))
+                    pingDeadline = .now.advanced(by: .seconds(5))
+                    try await stream.ping()
+                    try Task.checkCancellation()
+                    pingDeadline = nil
+                }
+            } catch {
+                if !Task.isCancelled { failed(error) }
             }
         }
     }
 
-    private func watch(_ id: UUID) {
-        lastProgress = .now
+    private func receive(_ event: Event) throws {
+        if event.type == "transcript.done" && !draining { throw TranscriptionError.stream }
+        guard try transcript.apply(event) else { return }
+        if event.is_final == true {
+            let through = sessionStart + transcript.confirmedThrough * AudioWindow.samplesPerMs
+            audio.discard(through: event.duration == nil ? attempted : min(through, attempted))
+        }
+        let firstInterim = meeting.interim == nil && transcript.interimText != nil
+        let text = transcript.text
+        if !text.isEmpty {
+            meeting.transcript = joined(text)
+            meeting.interim = transcript.interimText
+            replay = transcript.interimStart.map {
+                let start = ($0 - startOffset) * AudioWindow.samplesPerMs
+                let end = transcript.interimEnd.map { ($0 - startOffset) * AudioWindow.samplesPerMs } ?? attempted
+                return (start, min(end, attempted), joined(transcript.confirmedText))
+            }
+        }
+        if firstInterim || event.is_final == true || transcript.done || lastCheckpoint.duration(to: .now) >= .seconds(1) {
+            checkpoint()
+        }
+    }
+
+    private func joined(_ text: String) -> String {
+        [prefix, text].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private func pump() {
+        guard sender == nil, let socket, let receiver else { return }
+        sender = Task {
+            do {
+                while let frame = audio.next {
+                    try Task.checkCancellation()
+                    if frame.start - sessionStart >= rotateAfterMs * AudioWindow.samplesPerMs, phase == .live {
+                        link = .rotating
+                        break
+                    }
+                    attempted = frame.end
+                    let sending = ContinuousClock.now
+                    deadline = sending.advanced(by: .seconds(10))
+                    try await socket.append(frame.pcm)
+                    try Task.checkCancellation()
+                    deadline = nil
+                    audio.advance(past: frame)
+                    if audio.sent - sessionStart >= 10_000 * AudioWindow.samplesPerMs { failures = 0 }
+                    if audio.pendingMs > 250 {
+                        link = .catchingUp
+                        let pace = (frame.end - frame.start) / (2 * AudioWindow.samplesPerMs)
+                        try await Task.sleep(until: sending.advanced(by: .milliseconds(pace)), clock: .continuous)
+                    } else {
+                        link = .streaming
+                    }
+                }
+                try Task.checkCancellation()
+                if link == .rotating || (phase == .finishing && capture == nil) {
+                    draining = true
+                    heartbeat?.cancel()
+                    pingDeadline = nil
+                    deadline = .now.advanced(by: .seconds(10))
+                    try await socket.endAudio()
+                    await receiver.value
+                    try Task.checkCancellation()
+                    guard transcript.done else { throw TranscriptionError.stream }
+                    audio.discard(through: audio.sent)
+                    replay = nil
+                    disconnect()
+                    if phase == .finishing { finish(nil) } else { open() }
+                } else {
+                    sender = nil
+                }
+            } catch {
+                if !Task.isCancelled { failed(error) }
+            }
+        }
+    }
+
+    private func watch() {
         watchdog = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, runID == id else { return }
-                if waitingForAudio, lastProgress.duration(to: .now) > .seconds(5) {
+                guard !Task.isCancelled else { return }
+                if phase == .live, lastAudio.duration(to: .now) > .seconds(5) {
                     finish(MicError.interrupted)
-                    return
-                } else if lastProgress.duration(to: .now) > .seconds(30) {
-                    finish(TranscriptionError.timeout)
-                    return
+                } else if [deadline, pingDeadline, stopDeadline].compactMap({ $0 }).contains(where: { $0 < .now }) {
+                    failed(TranscriptionError.timeout)
                 }
             }
         }
     }
 
-    private func drain() async throws {
-        guard let socket, let receiver else { throw TranscriptionError.stream }
-        draining = true
-        lastProgress = .now
-        try await socket.endAudio()
-        await receiver.value
-        try Task.checkCancellation()
-        guard transcript.done else { throw TranscriptionError.stream }
+    private func failed(_ error: Error) {
+        guard phase == .live, error as? TranscriptionError != .configuration else {
+            finish(error)
+            return
+        }
+        if receiver != nil {
+            meeting.mayHaveGaps = true
+            audio.rewind()
+        }
+        disconnect()
+        link = .reconnecting
+        checkpoint()
+        open(after: retryDelay * (1 << failures))
+        failures = min(3, failures + 1)
     }
 
     func stop() {
         switch phase {
         case .connecting: finish(nil)
         case .live:
+            guard receiver != nil, link == .streaming, audio.pendingMs <= 250 else {
+                finish(TranscriptionError.stream)
+                return
+            }
             phase = .finishing
+            stopDeadline = .now.advanced(by: .seconds(5))
             checkpoint()
             mic.stop()
         case .idle, .finishing: break
@@ -174,29 +338,41 @@ final class Recorder {
     }
 
     private func disconnect() {
+        opener?.cancel()
+        opener = nil
         receiver?.cancel()
         receiver = nil
+        sender?.cancel()
+        sender = nil
+        heartbeat?.cancel()
+        heartbeat = nil
         socket?.close()
         socket = nil
+        deadline = nil
+        pingDeadline = nil
+        draining = false
     }
 
     private func finish(_ error: Error?) {
         runID = UUID()
-        sender?.cancel()
-        sender = nil
+        capture?.cancel()
+        capture = nil
         watchdog?.cancel()
         watchdog = nil
         disconnect()
+        connect = nil
         mic.stop()
-        waitingForAudio = false
-        renewing = false
-        phase = .idle
+        stopDeadline = nil
+        replay = nil
+        audio = AudioWindow()
+        link = .streaming
         notice = error.map(Self.explain)
-        if didStart {
+        if phase == .live || phase == .finishing {
             meeting.interrupted = error != nil
+            if error != nil { meeting.mayHaveGaps = true }
             checkpoint()
         }
-        didStart = false
+        phase = .idle
     }
 
     private static func explain(_ error: Error) -> String {
