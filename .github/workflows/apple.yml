@@ -57,6 +57,13 @@ jobs:
           sleep 5
           kill -0 "${launch##*: }"
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/first-launch.png"
+          if xcrun simctl spawn "$device" log show --style compact --last 3m \
+            --predicate '(process == "Quilla" OR eventMessage CONTAINS "Quilla") AND eventMessage CONTAINS "-34018"' \
+            | grep -Eq '^[0-9].*-34018'; then
+            echo "::notice::The simulator reported a missing entitlement (-34018) for Quilla."
+          elif ! xcrun otool -l "$app/Quilla" | grep -q 'sectname __entitlements'; then
+            echo "::notice::No embedded simulator entitlements; this unsigned launch may show a Keychain warning."
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: iphone-first-launch
