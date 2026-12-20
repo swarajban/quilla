@@ -44,13 +44,31 @@ Keychain protects storage, not a compromised running device.
    text and metadata, then removes the local draft after success. Returning to
    **Meetings** without saving keeps the draft under **On this iPhone**.
 
-**Recovery:** An interruption, dropped stream or full audio queue stops capture
-and surfaces an error. **Continue recording** adds new turns to an unfinished,
-unsummarized draft with the same ID. The app doesn't record offline or keep an
-audio file: words not received before a disconnect may be missing. A failed
-summary doesn't block transcript-only save. On sync failure, reopen the draft
-and retry **Save to library**. The server must upsert the same ID. If settings
-change, subsequent actions use the *currently connected* server.
+## Recovery
+
+- **Reconnecting** means the microphone is still running. After the first
+  successful connection, a socket failure or missed heartbeat triggers retries
+  after 1, 2, 4, then up to 8 seconds between attempts. No second tap is needed.
+  The phone keeps at most 30 seconds of recent unconfirmed PCM in memory for
+  replay (1.44 MB at 24 kHz). The oldest audio falls out first. While **Catching
+  up**, it streams individual frames in order, paced at roughly twice real time
+  until close to live. This may incur additional transcription charges.
+- Confirmed text stays in the draft. `[Unconfirmed]` marks the latest interim
+  words; the service can replace them as speech continues or on replay. If the
+  start of the interim has fallen out of the window, its text stays marked
+  rather than being treated as confirmed. Words may be lost or repeated at a
+  reconnect boundary: server timestamps are not exact delivery receipts.
+- **Stop recording** turns off the mic. Stopping offline, during a reconnect
+  or while catching up discards remaining audio and opens the local text
+  immediately. Wait for catch-up before stopping if you need those words.
+  There is no on-disk audio, end-of-meeting audio upload or batch STT fallback.
+  If no text arrived, there is no offline transcription to recover.
+- A microphone interruption, rejected credentials or app termination requires
+  an explicit **Continue recording**. Relaunch never starts the mic. Open the
+  text draft under **On this iPhone**; unsummarized drafts can be extended.
+  A failed summary doesn't prevent saving. If a save was interrupted or failed,
+  reopen **Sync pending** and tap **Retry save to library**. This retries the
+  same ID with the *currently connected* library, never automatically.
 
 ## Data flow
 
@@ -59,11 +77,11 @@ change, subsequent actions use the *currently connected* server.
   The app requests `grok-voice-transcribe-2.0`, 24 kHz PCM and interim results.
   It waits for `transcript.created` before starting the mic, sends raw mono
   signed PCM16 little-endian binary frames, replaces interim text, and locks
-  final chunks and utterances. Stop sends `audio.done` and waits for
-  `transcript.done` before review. The same flush runs at 55 minutes of audio
-  before opening the next stream. A bounded memory queue holds incoming audio
-  during rotation. The active recording keeps its key in memory so rotation
-  can work while locked. Turn times exclude gaps and don't identify speakers.
+  final chunks and utterances. An online stop sends `audio.done` and allows
+  about five seconds for `transcript.done`. The same flush runs at 55 minutes
+  of audio before opening the next stream. The active recording keeps its key
+  in memory so rotation and reconnect can work while locked. Turn times follow
+  captured audio, including dropped frames, and don't identify speakers.
 - Library requests use only `Authorization: Bearer <device token>`. Neither
   connection follows redirects. No request to `/api/realtime-token` is needed;
   older builds can continue using their existing service. No audio, xAI key
@@ -76,9 +94,10 @@ change, subsequent actions use the *currently connected* server.
   `null`). Any 2xx acknowledges the save. Provider operations may incur charges.
 - Text drafts are atomic JSON files in Application Support, excluded from backup,
   with protection until first unlock so active recording can checkpoint while
-  locked. Final turns, periodic partials, leaving the foreground and stopping
-  trigger checkpoints. Force-quit can lose recent partials. Deleting the app
-  removes local drafts.
+  locked. The first interim, revisions about once a second while arriving,
+  final chunks, disconnects, leaving the foreground and stopping trigger
+  checkpoints. Force-quit can lose recent changes and all buffered audio.
+  Deleting the app removes local drafts.
 
 ## Verify
 
@@ -172,8 +191,10 @@ Physical-device checks before relying on this in a meeting:
   appears while speaking or after pauses. Lock the screen, speak, unlock and
   verify those words. Check the last phrase when stopping mid-turn, and a
   meeting longer than 55 minutes.
-- Interrupt audio, switch routes and drop connectivity. Verify the mic stops,
-  partials remain visible, and recovery after relaunch uses the same draft.
+- Drop connectivity briefly, then for over 30 seconds. Verify the timer keeps
+  advancing, partials remain visible, catch-up resumes and gaps are flagged.
+  Stop offline and reopen the same draft. Separately interrupt the microphone
+  or force-quit; verify capture stays off until explicitly continued.
 - Exercise unavailable summary, failed sync and retry. Confirm a single
   library entry with accurate source, timestamps, line breaks and optional
   summary. Never use private meeting data in test evidence.

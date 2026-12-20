@@ -29,7 +29,7 @@ private func response(_ request: URLRequest, status: Int = 200, body: String = "
     let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.directory) }
     let meeting = Meeting(title: "Plan", startedAt: Date(timeIntervalSince1970: 0),
-                          durationMs: 2345, transcript: "[00:00:01] Hello\nWorld", interrupted: true)
+                          durationMs: 2345, transcript: "[00:00:01] Hello\nWorld", interrupted: true, syncPending: true)
     try store.save(meeting)
     let id = meeting.id.uuidString.lowercased()
     func library(_ status: Int) -> Library {
@@ -47,9 +47,17 @@ private func response(_ request: URLRequest, status: Int = 200, body: String = "
     await #expect(throws: LibraryError.status(503)) { try await library(503).save(meeting) }
     let recovered = try #require(store.load().first)
     #expect(meeting == recovered)
+    #expect(recovered.syncPending == true)
     try await library(204).save(recovered)
     try store.remove(recovered.id)
     #expect(try store.load().isEmpty)
+}
+
+@Test func loadsOlderDraftsWithoutInterimOrRetryMetadata() throws {
+    let json = #"{"title":"Older","id":"9ed2ecfa-11fd-4bcd-9158-181dc03ed347","startedAt":0,"durationMs":1000,"interrupted":true,"transcript":"Earlier words"}"#
+    let draft = try JSONDecoder().decode(Meeting.self, from: Data(json.utf8))
+    #expect(draft.annotatedTranscript == "Earlier words" && draft.interrupted)
+    #expect(draft.interim == nil && draft.mayHaveGaps == nil && draft.syncPending == nil)
 }
 
 @Test func serverOnlyGetsTextAndDeviceAuth() async throws {

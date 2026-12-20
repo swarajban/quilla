@@ -108,7 +108,7 @@ struct HomeView: View {
                     Text(hasKey ? "Ready for\nyour meeting?" : "Set up live\ntranscription")
                         .font(.system(.largeTitle, design: .serif).weight(.medium))
                     if hasKey {
-                        Text("Ask everyone first. Room audio streams directly to xAI, even when your screen locks. No audio is saved on this iPhone.")
+                        Text("Ask everyone first. Audio streams to xAI, even when locked. Up to 30 seconds stay in memory for reconnects. No audio files are saved.")
                             .foregroundStyle(.secondary)
                         PrimaryAction(title: "Record meeting", icon: "mic.fill") {
                             let title = "Meeting · " + Date.now.formatted(date: .abbreviated, time: .shortened)
@@ -133,7 +133,7 @@ struct HomeView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(draft.title).font(.headline).foregroundStyle(.primary)
-                                    Text("\(draft.duration)  ·  \(draft.interrupted ? "Interrupted" : "Not synced")")
+                                    Text("\(draft.duration)  ·  \(draft.syncPending == true ? "Sync pending" : draft.interrupted ? "Interrupted" : "Not synced")")
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 Spacer()

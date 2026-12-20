@@ -20,6 +20,7 @@ struct Event: Decodable, Sendable {
     let id: String?
     let text: String?
     let start: Double?
+    let duration: Double?
     let is_final: Bool?
     let speech_final: Bool?
 
@@ -34,6 +35,7 @@ struct Transcript {
     private struct Chunk {
         let start: Int
         let text: String
+        var end: Int?
     }
 
     let offset: Int
@@ -41,11 +43,17 @@ struct Transcript {
     private var completed = ""
     private var locked = [Chunk]()
     private var interim: Chunk?
+    private var lastLockedStart = -1
     private(set) var done = false
+    private(set) var confirmedThrough = 0
+    var interimText: String? { interim?.text }
+    var interimStart: Int? { interim.map { offset + $0.start } }
+    var interimEnd: Int? { interim?.end.map { offset + $0 } }
 
     init(offset: Int) { self.offset = offset }
 
-    mutating func apply(_ event: Event) throws {
+    @discardableResult
+    mutating func apply(_ event: Event) throws -> Bool {
         guard !done, let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             throw TranscriptionError.stream
         }
@@ -56,13 +64,32 @@ struct Transcript {
                 throw TranscriptionError.stream
             }
             let start = Int((seconds * 1000).rounded())
-            guard start > (turns.last?.start ?? -1) else { return }
-            let chunk = Chunk(start: start, text: text)
-            if !final {
-                if start > (locked.last?.start ?? -1) { interim = chunk }
-                return
+            guard start > (turns.last?.start ?? -1) else { return false }
+            var chunk = Chunk(start: start, text: text)
+            if let duration = event.duration {
+                guard (0...86400).contains(duration) else { throw TranscriptionError.stream }
+                chunk.end = Int(((seconds + duration) * 1000).rounded())
             }
-            interim = nil
+            let stitched = end && final && (start == locked.first?.start || start == locked.last?.start)
+            guard stitched || (start >= confirmedThrough && start > lastLockedStart) else {
+                return false
+            }
+            if !final {
+                guard !text.isEmpty, start >= (interim?.start ?? -1),
+                      (chunk.end ?? Int.max) >= (interim?.end ?? 0) else { return false }
+                interim = chunk
+                return true
+            }
+            guard !text.isEmpty || (end && !locked.isEmpty) else { return false }
+            if let end = chunk.end {
+                guard end >= confirmedThrough else { return false }
+                confirmedThrough = end
+            }
+            lastLockedStart = max(start, lastLockedStart)
+            if let interim, !text.isEmpty,
+               start >= interim.start || (chunk.end ?? (stitched ? Int.max : start)) > interim.start {
+                self.interim = nil
+            }
             if !text.isEmpty {
                 while let last = locked.last, last.start >= start { locked.removeLast() }
                 locked.append(chunk)
@@ -82,6 +109,7 @@ struct Transcript {
             done = true
         default: throw TranscriptionError.stream
         }
+        return true
     }
 
     private var currentTurn: Chunk? {
@@ -119,12 +147,19 @@ struct Transcript {
         guard let currentTurn else { return completed }
         return completed.isEmpty ? line(currentTurn) : completed + "\n" + line(currentTurn)
     }
+
+    var confirmedText: String {
+        var copy = self
+        copy.interim = nil
+        return copy.text
+    }
 }
 
 @MainActor
 protocol RealtimeStream: AnyObject {
     func receive() async throws -> Event
     func send(_ message: URLSessionWebSocketTask.Message) async throws
+    func ping() async throws
     func close()
 }
 
@@ -181,6 +216,15 @@ final class XAIStream: RealtimeStream {
 
     func send(_ message: URLSessionWebSocketTask.Message) async throws {
         try await task.send(message)
+    }
+
+    func ping() async throws {
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            task.sendPing { error in
+                if let error { reply.resume(throwing: error) }
+                else { reply.resume() }
+            }
+        }
     }
 
     func close() { task.cancel(with: .normalClosure, reason: nil) }

@@ -33,7 +33,7 @@ struct MeetingView: View {
             HStack(spacing: 10) {
                 if recorder.phase == .live {
                     Circle().fill(.red).frame(width: 11, height: 11)
-                    Text(recorder.renewing ? "Reconnecting" : "Recording").font(.headline)
+                    Text("Recording").font(.headline)
                 } else {
                     ProgressView()
                     Text(recorder.phase == .connecting ? "Connecting…" : "Finishing…")
@@ -42,6 +42,20 @@ struct MeetingView: View {
                 Text(Meeting.clock(recorder.elapsed)).monospacedDigit().font(.headline)
             }
             if recorder.storageError { Warning(text: "Draft not saved. Keep this screen open.") }
+            if recorder.phase == .live {
+                switch recorder.link {
+                case .reconnecting:
+                    Warning(text: "Offline or disconnected. Reconnecting… Only the last 30 seconds can be replayed. Stopping discards unsent audio.")
+                case .catchingUp:
+                    Warning(text: "Catching up. Wait before stopping to include buffered speech.")
+                case .rotating:
+                    ProgressView("Renewing transcription…")
+                case .streaming:
+                    if meeting.mayHaveGaps == true {
+                        Warning(text: "Some words may be missing after an interruption.")
+                    }
+                }
+            }
             HStack {
                 Text("Live transcript").font(.title2.bold())
                 Spacer()
@@ -51,7 +65,7 @@ struct MeetingView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     if meeting.hasText {
-                        Text(meeting.transcript)
+                        Text(meeting.annotatedTranscript)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .lineSpacing(6)
                             .textSelection(.enabled)
@@ -109,10 +123,12 @@ struct MeetingView: View {
                         Warning(text: notice)
                     } else if meeting.interrupted {
                         Warning(text: "Recording was interrupted. The last words may be missing.")
+                    } else if meeting.mayHaveGaps == true {
+                        Warning(text: "Some words may be missing after an interruption.")
                     }
                     if meeting.summary == nil {
                         if hasKey {
-                            Text("Ask everyone first. Room audio streams directly to xAI.")
+                            Text("Ask everyone first. Audio streams to xAI, even when locked. Up to 30 seconds stay in memory for reconnects.")
                                 .font(.footnote).foregroundStyle(.secondary)
                             Button(meeting.durationMs > 0 ? "Continue recording" : "Try again", systemImage: "mic") {
                                 error = nil
@@ -138,7 +154,7 @@ struct MeetingView: View {
                         Text(summary).textSelection(.enabled).lineSpacing(4)
                     }
                     Text("Transcript").font(.title3.bold())
-                    Text(meeting.hasText ? meeting.transcript : "No speech was transcribed.")
+                    Text(meeting.hasText ? meeting.annotatedTranscript : "No speech was transcribed.")
                         .lineSpacing(5).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
@@ -150,7 +166,7 @@ struct MeetingView: View {
                 if editingTitle {
                     Button("Done") { editingTitle = false }.buttonStyle(.bordered)
                 } else if let library, meeting.hasText {
-                    PrimaryAction(title: work == .sync ? "Saving…" : "Save to library", icon: "icloud.and.arrow.up") {
+                    PrimaryAction(title: work == .sync ? "Saving…" : meeting.syncPending == true ? "Retry save to library" : "Save to library", icon: "icloud.and.arrow.up") {
                         perform(.sync, library: library)
                     }.disabled(meeting.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -162,13 +178,14 @@ struct MeetingView: View {
         guard work == nil else { return }
         work = action
         error = nil
+        if action == .sync { recorder.meeting.syncPending = true }
         recorder.checkpoint()
         Task {
             defer { work = nil }
             do {
                 switch action {
                 case .summary:
-                    recorder.meeting.summary = try await library.summarize(meeting.transcript)
+                    recorder.meeting.summary = try await library.summarize(meeting.annotatedTranscript)
                     recorder.checkpoint()
                 case .sync:
                     try await library.save(meeting)

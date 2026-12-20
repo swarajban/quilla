@@ -8,6 +8,14 @@ struct Meeting: Identifiable, Codable, Equatable, Sendable {
     var transcript = ""
     var summary: String?
     var interrupted = false
+    var interim: String?
+    var mayHaveGaps: Bool?
+    var syncPending: Bool?
+
+    var annotatedTranscript: String {
+        guard let interim, !interim.isEmpty, transcript.hasSuffix(interim) else { return transcript }
+        return transcript.dropLast(interim.count) + "[Unconfirmed] " + interim
+    }
 
     var hasText: Bool { !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var duration: String { Self.clock(durationMs) }
@@ -28,7 +36,7 @@ struct Meeting: Identifiable, Codable, Equatable, Sendable {
             try fields.encode(ISO8601DateFormatter().string(from: meeting.startedAt), forKey: .startedAt)
             try fields.encode(meeting.durationMs, forKey: .durationMs)
             try fields.encode("ios", forKey: .source)
-            try fields.encode(meeting.transcript, forKey: .transcript)
+            try fields.encode(meeting.annotatedTranscript, forKey: .transcript)
             try fields.encode(meeting.summary, forKey: .summary)
         }
     }
