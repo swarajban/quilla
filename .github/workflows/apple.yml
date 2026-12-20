@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/apple.yml
+      - .github/workflows/testflight.yml
       - Package.swift
       - Package.resolved
       - Sources/**
@@ -74,3 +75,5 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" test
       - name: Test iPhone core
         run: swift test --package-path ios
+      - name: Check unsigned iPhone release archive
+        run: bash ios/archive.sh "$RUNNER_TEMP/Quilla.xcarchive" "$GITHUB_RUN_NUMBER"

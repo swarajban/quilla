@@ -9,8 +9,12 @@ Realtime transcription configuration on that server.
 
 1. Open `ios/Quilla.xcodeproj` in Xcode 16 or newer. Use the **Quilla** scheme,
    not the root Mac package or the `ios/Package.swift` test harness.
-2. For a physical phone, select your own development team and a unique bundle
-   identifier in a local checkout. Don't commit signing or personal settings.
+2. For a connected phone, pair and trust it, enable Developer Mode, and select
+   your development team. If you don't own `com.swarajban.quilla.ios`, set a
+   unique development bundle ID in a local checkout. Changing the bundle ID
+   creates a separate install with its own drafts and Keychain settings.
+   Xcode's free Personal Team works for short-lived installs. Don't commit
+   personal settings. For wireless beta installs see [internal TestFlight](#internal-testflight).
 3. Open **Set up Quilla**. Enter the library's HTTPS base URL (for example,
    `https://library.example.com`, **without** `/api`) and a device token issued
    by that server. Never enter an OpenAI key. Both values are stored together in
@@ -84,6 +88,71 @@ xcodebuild -project Quilla.xcodeproj -scheme Quilla \
 Run **Product → Test** on a fresh iPhone simulator to check setup, relaunch
 and disconnect with a synthetic library address and token. The UI test
 doesn’t start a recording or contact the library.
+
+## Internal TestFlight
+
+The **Apple clients** PR check builds an unsigned generic iPhone Release
+archive without Apple credentials. To rehearse from the repo root:
+
+```sh
+bash ios/archive.sh "$(mktemp -d)/Quilla.xcarchive" 42
+```
+
+That archive isn't installable. The separate [TestFlight workflow](../.github/workflows/testflight.yml)
+uses Xcode's automatic cloud signing **at export**, with no registered device,
+local distribution certificate, `.p12` or stored profile. It uploads directly
+to Apple, never to GitHub artifacts. It cannot submit the build for external
+testing or App Store release.
+
+### One-time setup
+
+1. Confirm active Apple Developer Program membership and current agreements.
+   Use the explicit `com.swarajban.quilla.ios` bundle ID and its iOS App
+   Store Connect record. If absent, [create an iOS record](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/)
+   with that ID, a unique name, primary language and SKU.
+2. Before adding secrets, protect `master` and create the GitHub Actions
+   **environment** `quilla-testflight`. Under **Deployment branches and tags**
+   select **Selected branches and tags** and allow only the branch `master`
+   (no tags). Require a trusted reviewer and disable admin bypass. For a
+   single maintainer, allow them to approve their own dispatches. Review the
+   workflow and commit before approving; never approve another workflow.
+3. In App Store Connect → Users and Access → Integrations, request API access
+   if needed and create a dedicated [Team API key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)
+   with provisioning and [cloud distribution signing](https://developer.apple.com/videos/play/wwdc2021/10204/)
+   access. Admin has this by default. **Team keys cover every app on the team,
+   and Admin is highly privileged.** Get the account owner's approval first;
+   if that scope is unacceptable, use Xcode Organizer locally instead.
+   Individual API keys don't support provisioning.
+4. Set these **environment secrets**, not repository secrets, variables or
+   workflow inputs. Never put credentials in chat, source or command arguments.
+
+   | Secret | Value |
+   | --- | --- |
+   | `QUILLA_TEAM_ID` | 10-character Developer Program membership Team ID |
+   | `QUILLA_ASC_ISSUER_ID` | App Store Connect Team Keys issuer UUID |
+   | `QUILLA_ASC_KEY_ID` | Key ID for this team key |
+   | `QUILLA_ASC_PRIVATE_KEY` | Entire raw `.p8` file, downloaded once |
+
+   From the correct checkout, `gh secret set NAME --env quilla-testflight`
+   prompts privately. For the key, use
+   `gh secret set QUILLA_ASC_PRIVATE_KEY --env quilla-testflight < /private/path/to/key.p8`.
+   Keep the file outside the checkout. No Apple account password, device
+   token or runtime API credentials are needed.
+
+### Each build
+
+In **Actions → Quilla internal TestFlight → Run workflow**, select `master`,
+type `UPLOAD INTERNAL`, and review the deployment. Use a **new dispatch**,
+not a re-run. The workflow checks for stale commits, uses the run number as
+the initial build number and lets Xcode raise it at upload if needed. Only
+this approved export can provision signing resources and upload. The job
+suppresses private export logs; check App Store Connect for processing errors.
+
+After processing, resolve any export compliance questions in App Store
+Connect, add the build and your account to an [internal group](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/),
+and install via TestFlight on the phone. Builds expire after 90 days.
+
+## Device verification
 
 Physical-device checks before relying on this in a meeting:
 
