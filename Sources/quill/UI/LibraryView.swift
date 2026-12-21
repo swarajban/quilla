@@ -53,7 +53,7 @@ struct RecordButton: View {
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(library.starting).help("Start or stop recording (⌘R)")
+        .buttonStyle(.plain).disabled(library.starting || library.readOnly).help("Start or stop recording (⌘R)")
     }
 }
 
@@ -97,7 +97,7 @@ struct LibraryView: View {
                 Sidebar(library: library)
                     .frame(width: min(304, max(244, geometry.size.width * 0.264)))
                     .background(Color.rail.ignoresSafeArea())
-                Divider().ignoresSafeArea()
+                Divider().background(Color.paper).ignoresSafeArea()
                 VStack(spacing: 0) {
                     if let message = library.failure {
                         HStack {
@@ -110,7 +110,7 @@ struct LibraryView: View {
                     if let meeting = library.selected {
                         MeetingReader(library: library, meeting: meeting)
                             .id(meeting.id)
-                    } else if library.loading || library.selection != nil {
+                    } else if !library.unreadable && (library.loading || library.selection != nil) {
                         ProgressView()
                     } else {
                         empty
@@ -136,7 +136,12 @@ struct LibraryView: View {
             if library.unreadable {
                 Button("Try again") { library.refresh() }
             } else {
-                RecordButton(library: library).frame(width: 184).padding(.top, 8)
+                HStack(spacing: 5) {
+                    Text("Press")
+                    Text("⌘R").fontWeight(.medium).padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(Color.rust.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
+                    Text("to record a meeting")
+                }.foregroundStyle(Color.rust).padding(.top, 5)
             }
         }
         .multilineTextAlignment(.center).padding()
@@ -166,7 +171,7 @@ private struct Sidebar: View {
                     }.buttonStyle(.plain).help("Show recording")
                 }
                 SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch) {
-                    if let first = library.results.first { library.select(first.id, fromSearch: true) }
+                    library.openFirstResult()
                 }
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
@@ -211,6 +216,8 @@ private struct Sidebar: View {
                 }.padding(.horizontal, 9).padding(.bottom, 12)
             }
             .onChange(of: library.selection) { if let id = library.selection { proxy.scrollTo(id) } }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.96), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
             .onChange(of: library.searching) {
                 if !library.searching, let first = entries.first {
                     proxy.scrollTo(library.term.isEmpty ? library.selection ?? first.id : first.id, anchor: .top)

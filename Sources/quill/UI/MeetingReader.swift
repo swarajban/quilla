@@ -88,11 +88,16 @@ struct MeetingReader: View {
                 Label("Live transcript", systemImage: "waveform")
                     .foregroundStyle(Color.rust).fontWeight(.semibold)
                 if live?.stream != nil {
-                    Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+                    Button(follow ? "Following live" : "Follow live",
+                           systemImage: follow ? "checkmark.circle.fill" : "arrow.down.circle") {
+                        follow.toggle()
+                    }
+                    .foregroundStyle(follow ? Color.sage : Color.muted)
+                    .help("Scroll to the latest words as they arrive")
                 }
             }
             Spacer(minLength: 0)
-            if document?.transcript?.meetTrackCount != nil && library.live == nil && !library.starting {
+            if document?.transcript?.meetTrackCount != nil && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .help("Review Google Meet speaker names")
             }
@@ -134,6 +139,7 @@ struct MeetingReader: View {
             }
             SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: $library.focusFind)
                 .padding(.vertical, 16)
+                .onChange(of: library.find) { if !library.find.isEmpty { library.showTranscript = true } }
             if segments.isEmpty {
                 missing
             } else {
@@ -221,7 +227,8 @@ private struct Turns: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 21) {
-                        ForEach(Array(results.enumerated()), id: \.offset) { _, segment in
+                        ForEach(results.indices, id: \.self) { index in
+                            let segment = results[index]
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 10) {
                                     highlighted(segment.displayName, query)

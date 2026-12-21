@@ -17,7 +17,7 @@ struct RecordingPrompt: View {
     static func ask(in root: URL) -> Options? {
         let options = Options()
         let inputs = InputDevices.inputs()
-        options.mic = inputs.first { $0.uid == InputDevices.selectedUID }?.uid
+        options.mic = InputDevices.selectedUID
         let transcribe = Config.transcriptionEnabled()
         let cloud = transcribe && Config.transcriptionEngine() == "xai"
         var processing = cloud ? "Audio goes to xAI for transcription."
@@ -58,6 +58,9 @@ struct RecordingPrompt: View {
             }
             Picker("Microphone", selection: $options.mic) {
                 Text("System default").tag(nil as String?)
+                if let mic = options.mic, !inputs.contains(where: { $0.uid == mic }) {
+                    Text("Selected mic offline · use default").tag(Optional(mic))
+                }
                 ForEach(inputs, id: \.uid) { input in Text(input.name).tag(Optional(input.uid)) }
             }
             if canSeparate {
@@ -69,10 +72,11 @@ struct RecordingPrompt: View {
             HStack {
                 Spacer()
                 Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.keyboardShortcut(.cancelAction)
-                Button("Start recording") { NSApp.stopModal(withCode: .OK) }.keyboardShortcut(.defaultAction)
+                Button("Start recording") { NSApp.stopModal(withCode: .OK) }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large)
         }
-        .foregroundStyle(Color.type).padding(26).frame(width: 440).background(Color.paper.ignoresSafeArea())
+        .padding([.horizontal, .bottom], 26).padding(.top, 8).frame(width: 440).background(Color.paper.ignoresSafeArea())
         .tint(Color.rust).onAppear { naming = true }
     }
 }

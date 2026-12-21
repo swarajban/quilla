@@ -211,6 +211,13 @@ final class MenuBarController: NSObject {
         toggleItem.isEnabled = false
     }
 
+    func showUnavailable() {
+        stateLabel.title = "Read-only · check recording permissions"
+        toggleItem.isEnabled = false
+        micItem.isHidden = true
+        meetItem.isHidden = true
+    }
+
     /// Show transcription progress/failure as a second status line in the
     /// menu; nil hides it. While any session is transcribing/summarizing, a
     /// "…" badge appears next to the feather so a long post-meeting pipeline

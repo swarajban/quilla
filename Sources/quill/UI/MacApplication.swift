@@ -1,11 +1,11 @@
 import SwiftUI
 
 extension MeetingLibrary {
-    func copyContent() {
+    func copyContent(to pasteboard: NSPasteboard = .general) {
         let text = copyText
         guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        copied = NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        copied = pasteboard.setString(text, forType: .string)
     }
 }
 
@@ -28,7 +28,7 @@ final class RecorderLock {
 }
 
 @MainActor
-final class MacApplication: NSObject, NSApplicationDelegate {
+final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static let reopen = Notification.Name("com.swarajban.quill.showLibrary")
     let library: MeetingLibrary
     let background: Bool
@@ -98,6 +98,17 @@ final class MacApplication: NSObject, NSApplicationDelegate {
         if window?.isKeyWindow != true { showLibrary() }
         library.showTranscript = true
         library.focusFind = true
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
+        case #selector(find): return library.selected != nil
+        case #selector(copyContent):
+            return window?.isKeyWindow == true && (library.transcriptVisible
+                ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)
+        default: return true
+        }
     }
 
     func installMenus() {

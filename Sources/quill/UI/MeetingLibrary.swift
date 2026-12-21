@@ -127,6 +127,7 @@ final class MeetingLibrary {
     var resume: () -> Void = {}
     var openFolder: () -> Void = {}
     var resumable: URL?
+    var readOnly = false
     var starting = false
     var failure: String?
     var live: Live?
@@ -139,7 +140,14 @@ final class MeetingLibrary {
     private(set) var document: LocalMeeting.Document?
     private(set) var matches: [URL: LocalMeeting.Match] = [:]
     var searching = false
-    var query = "" { didSet { if query != oldValue { search() } } }
+    var query = "" {
+        didSet {
+            if query != oldValue {
+                openWhenReady = false
+                search()
+            }
+        }
+    }
     var find = ""
     var showTranscript: Bool?
     var focusSearch = false
@@ -149,6 +157,7 @@ final class MeetingLibrary {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var readTask: Task<Void, Never>?
+    private var openWhenReady = false
 
     init(root: URL) { self.root = root }
 
@@ -198,6 +207,7 @@ final class MeetingLibrary {
     }
 
     func select(_ dir: URL?, fromSearch: Bool = false) {
+        openWhenReady = false
         copied = false
         focusFind = false
         let match = fromSearch ? dir.flatMap { matches[$0] } : nil
@@ -215,6 +225,11 @@ final class MeetingLibrary {
         let index = entries.firstIndex { $0.id == selection }.map { $0 + delta } ?? 0
         guard entries.indices.contains(index) else { return }
         select(entries[index].id, fromSearch: true)
+    }
+
+    func openFirstResult() {
+        if searching { openWhenReady = true }
+        else if let first = results.first { select(first.id, fromSearch: true) }
     }
 
     func read() {
@@ -239,6 +254,7 @@ final class MeetingLibrary {
                   !Task.isCancelled else { return }
             matches = result
             searching = false
+            if openWhenReady { openFirstResult() }
         }
     }
 

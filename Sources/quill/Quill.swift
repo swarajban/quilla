@@ -58,10 +58,11 @@ struct Run: ParsableCommand {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let controller = AppController(root: root)
+        let controller = AppController(root: root, ready: DoctorReport.allOK(checks))
         let delegate = MacApplication(library: controller.library, background: hidden)
         delegate.prepareToQuit = { controller.prepareToQuit() }
         controller.onShow = { [weak delegate] in delegate?.showLibrary() }
+        controller.libraryVisible = { [weak delegate] in delegate?.window?.isVisible == true }
         app.delegate = delegate
 
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -103,6 +104,7 @@ struct Doctor: ParsableCommand {
 final class AppController {
     let library: MeetingLibrary
     var onShow: (() -> Void)?
+    var libraryVisible: () -> Bool = { false }
     private let root: URL
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
@@ -136,7 +138,7 @@ final class AppController {
     // sessions within the process; refreshes once a second from the
     // streaming session's locked words.
     private var livePanel: LiveTranscriptPanel?
-    private var liveTimer: Timer?
+    private var liveRead: Task<Void, Never>?
     private var liveWanted = false
 
     // Meeting detection: another app holding the mic for a sustained stretch
@@ -155,19 +157,25 @@ final class AppController {
     private static let episodeEndFreeSeconds: TimeInterval = 300
     private var meetingBlinkAt: Date?
 
-    init(root: URL) {
+    init(root: URL, ready: Bool) {
         self.root = root
         library = MeetingLibrary(root: root)
+        library.openFolder = { [weak self] in self?.openFolder() }
+        menuBar.onShow = { [weak self] in self?.onShow?() }
+        menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
+        menuBar.onQuit = { NSApp.terminate(nil) }
+        guard ready else {
+            library.readOnly = true
+            library.failure = "Read-only. Check microphone and recordings folder access, then restart Quilla."
+            menuBar.showUnavailable()
+            return
+        }
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
-        library.openFolder = { [weak self] in self?.openFolder() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.configure()
-        menuBar.onShow = { [weak self] in self?.onShow?() }
         menuBar.onToggle = { [weak self] in self?.toggle() }
-        menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
-        menuBar.onQuit = { NSApp.terminate(nil) }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
         menuBar.resumeLabel = { [weak self] in self?.resumeLabelText() }
         menuBar.onToggleLive = { [weak self] in self?.toggleLivePanel() }
@@ -335,8 +343,6 @@ final class AppController {
         } else {
             livePanel?.close()
             livePanel = nil
-            liveTimer?.invalidate()
-            liveTimer = nil
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
     }
@@ -348,25 +354,29 @@ final class AppController {
                 // Window close = uncheck the menu item.
                 self?.liveWanted = false
                 self?.livePanel = nil
-                self?.liveTimer?.invalidate()
-                self?.liveTimer = nil
                 self?.menuBar.updateLiveItem(
                     visible: self?.session?.streaming != nil, checked: false)
             }
             livePanel = panel
         }
         livePanel?.orderFront(nil)
-        liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshLivePanel() }
-        }
+        refreshLiveTranscript()
     }
 
-    private func refreshLivePanel() {
-        guard let panel = livePanel, panel.isVisible,
+    private func refreshLiveTranscript() {
+        guard liveRead == nil, (library.isLive && libraryVisible()) || livePanel?.isVisible == true,
               let streaming = session?.streaming
         else { return }
-        panel.render(streaming.liveSegments())
+        liveRead = Task {
+            let snapshot = await Task.detached { streaming.liveSegments() }.value
+            guard !Task.isCancelled else { return }
+            liveRead = nil
+            livePanel?.render(snapshot)
+            library.live?.segments = snapshot.map {
+                let ms = Int($0.start * 1000)
+                return Transcript.Segment(speaker: $0.speaker, start_ms: ms, end_ms: ms, text: $0.text)
+            }
+        }
     }
 
     /// Resume the last stopped meeting in its original folder, continuing the
@@ -477,8 +487,8 @@ final class AppController {
         menuBar.updateLiveItem(visible: false, checked: liveWanted)
         livePanel?.close()
         livePanel = nil
-        liveTimer?.invalidate()
-        liveTimer = nil
+        liveRead?.cancel()
+        liveRead = nil
         resumable = (dir: session.dir, stoppedAt: Date())
         library.stopped(processing: Config.transcriptionEnabled())
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
@@ -527,12 +537,7 @@ final class AppController {
         menuBar.updateStreaming(session.streaming.map { "streaming: \($0.stateDescription)" })
         library.live?.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         library.live?.stream = session.streaming?.stateDescription
-        if library.isLive, NSApp.mainWindow?.isVisible == true, let stream = session.streaming {
-            library.live?.segments = stream.liveSegments().map {
-                let ms = Int($0.start * 1000)
-                return Transcript.Segment(speaker: $0.speaker, start_ms: ms, end_ms: ms, text: $0.text)
-            }
-        }
+        refreshLiveTranscript()
     }
 
     func openFolder() {

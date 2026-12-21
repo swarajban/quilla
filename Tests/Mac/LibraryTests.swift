@@ -134,6 +134,7 @@ private struct Fixtures {
     #expect(library.transcriptVisible)
     library.query = "garden"
     library.query = "canopy"
+    library.openFirstResult()
     try await eventually { !library.searching }
     #expect(library.results.map(\.id) == [second])
     library.select(second, fromSearch: true)
@@ -147,6 +148,9 @@ private struct Fixtures {
     library.select(first)
     try await eventually { library.document != nil }
     #expect(library.find.isEmpty && library.document?.transcript == nil)
+    library.query = "canopy"
+    library.openFirstResult()
+    try await eventually { library.selection == second && library.find == "canopy" }
 }
 
 @MainActor @Test func nativeWindow() async throws {
@@ -156,6 +160,8 @@ private struct Fixtures {
     let output = URL(fileURLWithPath: destination, isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    #expect(app.activationPolicy() == .regular)
     let library = MeetingLibrary(root: fixture.root)
     let delegate = MacApplication(library: library, background: true)
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -163,16 +169,22 @@ private struct Fixtures {
     delegate.showLibrary()
     let window = try #require(delegate.window)
     let view = try #require(window.contentView)
-    func render(_ name: String, dark: Bool = false, small: Bool = false) async throws {
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.setContentSize(small ? NSSize(width: 800, height: 540) : NSSize(width: 1120, height: 800))
-        try await Task.sleep(for: .milliseconds(450))
+    func snapshot(_ view: NSView, name: String) throws {
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let data = try #require(bitmap.representation(using: .png, properties: [:]))
         try data.write(to: output.appendingPathComponent("\(name).png"))
+    }
+    func render(_ name: String, dark: Bool = false, small: Bool = false) async throws {
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.setContentSize(small ? NSSize(width: 800, height: 540) : NSSize(width: 1120, height: 800))
+        try await Task.sleep(for: .milliseconds(450))
+        try snapshot(view, name: name)
+        if !small, let frame = view.superview {
+            try snapshot(frame, name: "\(name)-window")
+        }
     }
     try await eventually { !library.loading }
     try await render("empty")
@@ -193,9 +205,7 @@ private struct Fixtures {
     panel.setContentSize(promptView.fittingSize)
     panel.orderFront(nil)
     try await Task.sleep(for: .milliseconds(300))
-    let image = try #require(promptView.bitmapImageRepForCachingDisplay(in: promptView.bounds))
-    promptView.cacheDisplay(in: promptView.bounds, to: image)
-    try image.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("record.png"))
+    try snapshot(promptView, name: "record")
     panel.orderOut(nil)
     let dir = try fixture.add("Courtyard cinema planning", meet: true)
     try fixture.save(turns, in: dir)
@@ -209,6 +219,11 @@ private struct Fixtures {
     _ = try fixture.add("Materials library", 73, 12)
     library.refresh()
     try await eventually { library.document?.summary == summary }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    library.copyContent(to: board)
+    #expect(board.string(forType: .string) == summary)
+    library.copied = false
     try await render("light")
     try await render("dark", dark: true)
     try await render("compact", small: true)
@@ -218,6 +233,8 @@ private struct Fixtures {
     #expect(library.transcriptVisible)
     library.find = "projector"
     try await render("find", dark: true)
+    library.copyContent(to: board)
+    #expect(board.string(forType: .string) == library.copyText)
     let live = try fixture.add("Courtyard production call", -1, meet: true)
     library.started(LocalMeeting(id: live, started: fixture.now, duration: 0, meet: true), stream: "live")
     library.live?.elapsed = "0:58"
@@ -230,5 +247,16 @@ private struct Fixtures {
     library.stopped(processing: true)
     try await eventually { library.selected?.id == live && library.document != nil }
     try await render("processing", small: true)
+    library.processing.removeAll()
+    try fixture.save(Array(repeating: turns, count: 1000).flatMap { $0 }, in: live)
+    library.outputChanged(live.lastPathComponent)
+    try await eventually { library.segments.count == 5000 }
+    try await render("long-transcript", dark: true, small: true)
+    library.find = "sight lines"
+    try await render("long-filtered", small: true)
+    delegate.prepareToQuit = { false }
+    #expect(delegate.applicationShouldTerminate(app) == .terminateLater)
+    delegate.prepareToQuit = { true }
+    #expect(delegate.applicationShouldTerminate(app) == .terminateNow)
     window.close()
 }
