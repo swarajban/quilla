@@ -52,6 +52,15 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     #expect(transcript.text == "[01:00:01] Hello.\n[01:00:05] Bye!")
 }
 
+@Test func finalPunctuationKeepsLaterTurnTimes() throws {
+    var transcript = Transcript(offset: 60_000)
+    try transcript.apply(event(#"{"type":"transcript.partial","start":0,"text":"Yes.","is_final":true,"speech_final":true}"#))
+    try transcript.apply(event(#"{"type":"transcript.partial","start":2,"text":"Next step.","is_final":true,"speech_final":true}"#))
+    try transcript.apply(event(#"{"type":"transcript.partial","start":5,"text":"Done.","is_final":true,"speech_final":true}"#))
+    try transcript.apply(event(#"{"type":"transcript.done","text":"Yes! Next, step? Done."}"#))
+    #expect(transcript.text == "[00:01:00] Yes!\n[00:01:02] Next, step?\n[00:01:05] Done.")
+}
+
 @Test func chunkFinalWithoutUtteranceBoundaryIsNotLost() throws {
     var transcript = Transcript(offset: 0)
     try transcript.apply(event(#"{"type":"transcript.partial","start":0,"text":"First","is_final":true,"speech_final":false}"#))
@@ -103,6 +112,8 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     var endCount = 0
     var autoComplete = true
     var failSend = false
+    var holdAt: Int?
+    var suspendedSend: CheckedContinuation<Void, Never>?
     var suspendedReceive: CheckedContinuation<Event, Never>?
     var pauseReceive = false
     init(ready: Bool = true) { if ready { channel.continuation.yield(created) } }
@@ -118,6 +129,10 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
         switch message {
         case .data(let bytes):
             #expect(endCount == 0)
+            if sent.count == holdAt {
+                await withCheckedContinuation { suspendedSend = $0 }
+                try Task.checkCancellation()
+            }
             if failSend { throw TranscriptionError.stream }
             sent.append(bytes)
         case .string(let text):
@@ -127,18 +142,140 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
         @unknown default: Issue.record("Unexpected frame type")
         }
     }
+    func releaseSend() {
+        holdAt = nil
+        suspendedSend?.resume()
+        suspendedSend = nil
+    }
     func close() {
         closed = true
+        releaseSend()
         channel.continuation.finish()
     }
 }
 
-@MainActor private func until(_ condition: () -> Bool) async throws {
-    let end = ContinuousClock.now.advanced(by: .seconds(4))
+@MainActor private func until(timeout: Duration = .seconds(4), _ condition: () -> Bool) async throws {
+    let end = ContinuousClock.now.advanced(by: timeout)
     while !condition() {
         guard ContinuousClock.now < end else { throw TranscriptionError.timeout }
         try await Task.sleep(for: .milliseconds(10))
     }
+}
+
+@Test(arguments: [false, true]) @MainActor func lateFinalCannotDiscardFailedSend(timed: Bool) async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let second = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .zero)
+    first.holdAt = 2
+    recorder.start { first.closed ? second : first }
+    try await until { recorder.phase == .live }
+    let frames = (1...3).map { Data(repeating: UInt8($0), count: 4800) }
+    for frame in frames { mic.continuation?.yield(frame) }
+    try await until { first.suspendedSend != nil }
+    first.channel.continuation.yield(Event(type: "transcript.partial", id: nil, text: "One.", start: 0,
+                                           duration: timed ? 0.3 : nil, is_final: true, speech_final: true))
+    try await until { recorder.meeting.transcript.hasSuffix("One.") }
+    first.failSend = true
+    first.releaseSend()
+    try await until { first.closed && recorder.link == .streaming }
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+    #expect(first.sent == Array(frames.prefix(2)))
+    #expect(second.sent == (timed ? [frames[2]] : frames))
+    #expect(second.endCount == 1 && mic.starts == 1)
+    #expect(try store.load().first?.transcript == "[00:00:00] One.")
+}
+
+@Test(arguments: [0, 1]) @MainActor func connectedStopDrainsBriefBacklog(heldFrame: Int) async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let stream = MockStream()
+    stream.holdAt = 0
+    stream.autoComplete = false
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    recorder.start { stream }
+    try await until { recorder.phase == .live }
+    let frames = (1...4).map { Data(repeating: UInt8($0), count: 4800) }
+    for frame in frames { mic.continuation?.yield(frame) }
+    try await until { stream.suspendedSend != nil && recorder.elapsed == 400 }
+    if heldFrame == 1 {
+        stream.releaseSend()
+        stream.holdAt = 1
+        try await until { stream.suspendedSend != nil }
+    }
+    recorder.stop()
+    #expect(mic.continuation == nil && stream.endCount == 0)
+    try #require(recorder.phase == .finishing)
+    stream.releaseSend()
+    try await until { stream.endCount == 1 }
+    #expect(stream.sent == frames)
+    stream.channel.continuation.yield(event(#"{"type":"transcript.done","text":"Last words."}"#))
+    try await until { recorder.phase == .idle }
+    #expect(recorder.notice == nil && !recorder.meeting.interrupted)
+    #expect(try store.load().first?.transcript == "[00:00:00] Last words.")
+}
+
+@Test(arguments: [false, true]) @MainActor func stopDuringRotationDrainsNextSession(duringHandshake: Bool) async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    first.autoComplete = false
+    let second = MockStream(ready: false)
+    second.autoComplete = false
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, rotateAfterMs: 1000)
+    recorder.start { first.closed ? second : first }
+    try await until { recorder.phase == .live }
+    mic.continuation?.yield(Data(count: 48_000))
+    try await until { first.sent.count == 1 }
+    let tail = Data(repeating: 7, count: 14_400)
+    mic.continuation?.yield(tail)
+    try await until { first.endCount == 1 }
+    if duringHandshake {
+        first.channel.continuation.yield(done)
+        try await until { first.closed }
+    }
+    recorder.stop()
+    #expect(mic.continuation == nil)
+    try #require(recorder.phase == .finishing)
+    if !duringHandshake { first.channel.continuation.yield(done) }
+    second.channel.continuation.yield(created)
+    try await until { second.endCount == 1 }
+    second.channel.continuation.yield(event(#"{"type":"transcript.done","text":"Across the boundary."}"#))
+    try await until { recorder.phase == .idle }
+    #expect(second.sent == [tail] && second.endCount == 1)
+    #expect(first.endCount == 1 && mic.starts == 1)
+    #expect(recorder.notice == nil && recorder.meeting.durationMs == 1300)
+    #expect(recorder.meeting.transcript == "[00:00:01] Across the boundary.")
+    #expect(try store.load() == [recorder.meeting])
+}
+
+@Test @MainActor func stoppedRenewalTimesOutWithCheckpoint() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let stalled = MockStream(ready: false)
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, rotateAfterMs: 1000)
+    recorder.start { first.closed ? stalled : first }
+    try await until { recorder.phase == .live }
+    mic.continuation?.yield(Data(count: 48_000))
+    try await until { first.sent.count == 1 }
+    first.channel.continuation.yield(final)
+    mic.continuation?.yield(Data(count: 4800))
+    try await until { first.closed }
+    recorder.stop()
+    try #require(recorder.phase == .finishing)
+    try await until(timeout: .seconds(8)) { recorder.phase == .idle }
+    #expect(stalled.closed && stalled.sent.isEmpty && mic.starts == 1)
+    #expect(recorder.notice?.contains("timed out") == true)
+    let saved = try #require(store.load().first)
+    #expect(saved.transcript == "[00:00:01] Hello.")
+    #expect(saved.interrupted && saved.mayHaveGaps == true)
 }
 
 @Test @MainActor func stopDrainsAudioAndFinalTextBeforeReview() async throws {

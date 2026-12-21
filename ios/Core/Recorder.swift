@@ -52,7 +52,7 @@ struct AudioWindow {
 @Observable @MainActor
 final class Recorder {
     enum Phase { case idle, connecting, live, finishing }
-    enum Link { case streaming, rotating, reconnecting, catchingUp }
+    enum Link { case streaming, buffering, rotating, reconnecting, catchingUp }
     private(set) var phase = Phase.idle
     private(set) var link = Link.streaming
     var meeting: Meeting
@@ -142,7 +142,7 @@ final class Recorder {
                 sessionStart = audio.sent
                 attempted = sessionStart
                 transcript = Transcript(offset: startOffset + sessionStart / AudioWindow.samplesPerMs)
-                link = audio.pendingMs > 250 ? .catchingUp : .streaming
+                updateLink()
                 opener = nil
                 listen(stream)
                 pump()
@@ -218,9 +218,9 @@ final class Recorder {
     private func receive(_ event: Event) throws {
         if event.type == "transcript.done" && !draining { throw TranscriptionError.stream }
         guard try transcript.apply(event) else { return }
-        if event.is_final == true {
+        if event.is_final == true, event.duration != nil {
             let through = sessionStart + transcript.confirmedThrough * AudioWindow.samplesPerMs
-            audio.discard(through: event.duration == nil ? attempted : min(through, attempted))
+            audio.discard(through: min(through, audio.sent))
         }
         let firstInterim = meeting.interim == nil && transcript.interimText != nil
         let text = transcript.text
@@ -229,8 +229,8 @@ final class Recorder {
             meeting.interim = transcript.interimText
             replay = transcript.interimStart.map {
                 let start = ($0 - startOffset) * AudioWindow.samplesPerMs
-                let end = transcript.interimEnd.map { ($0 - startOffset) * AudioWindow.samplesPerMs } ?? attempted
-                return (start, min(end, attempted), joined(transcript.confirmedText))
+                let end = transcript.interimEnd.map { ($0 - startOffset) * AudioWindow.samplesPerMs } ?? audio.sent
+                return (start, min(end, audio.sent), joined(transcript.confirmedText))
             }
         }
         if firstInterim || event.is_final == true || transcript.done || lastCheckpoint.duration(to: .now) >= .seconds(1) {
@@ -240,6 +240,14 @@ final class Recorder {
 
     private func joined(_ text: String) -> String {
         [prefix, text].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private func updateLink() {
+        if audio.pendingMs <= 250 {
+            link = .streaming
+        } else {
+            link = link == .reconnecting || link == .catchingUp ? .catchingUp : .buffering
+        }
     }
 
     private func pump() {
@@ -260,12 +268,10 @@ final class Recorder {
                     deadline = nil
                     audio.advance(past: frame)
                     if audio.sent - sessionStart >= 10_000 * AudioWindow.samplesPerMs { failures = 0 }
-                    if audio.pendingMs > 250 {
-                        link = .catchingUp
+                    updateLink()
+                    if link != .streaming {
                         let pace = (frame.end - frame.start) / (2 * AudioWindow.samplesPerMs)
                         try await Task.sleep(until: sending.advanced(by: .milliseconds(pace)), clock: .continuous)
-                    } else {
-                        link = .streaming
                     }
                 }
                 try Task.checkCancellation()
@@ -281,7 +287,7 @@ final class Recorder {
                     audio.discard(through: audio.sent)
                     replay = nil
                     disconnect()
-                    if phase == .finishing { finish(nil) } else { open() }
+                    if phase == .finishing && audio.next == nil { finish(nil) } else { open() }
                 } else {
                     sender = nil
                 }
@@ -325,7 +331,7 @@ final class Recorder {
         switch phase {
         case .connecting: finish(nil)
         case .live:
-            guard receiver != nil, link == .streaming, audio.pendingMs <= 250 else {
+            guard link != .reconnecting, link != .catchingUp else {
                 finish(TranscriptionError.stream)
                 return
             }

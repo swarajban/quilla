@@ -46,7 +46,7 @@ struct MeetingView: View {
                 switch recorder.link {
                 case .reconnecting:
                     Warning(text: "Offline or disconnected. Reconnecting… Only the last 30 seconds can be replayed. Stopping discards unsent audio.")
-                case .catchingUp:
+                case .buffering, .catchingUp:
                     Warning(text: "Catching up. Wait before stopping to include buffered speech.")
                 case .rotating:
                     ProgressView("Renewing transcription…")
