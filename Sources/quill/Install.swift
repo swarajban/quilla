@@ -2,10 +2,6 @@ import ArgumentParser
 import Foundation
 
 /// Manage quill's LaunchAgent so the daemon starts at login.
-///
-/// We deliberately do NOT use SMAppService.mainApp here — that requires a full
-/// .app bundle. Since quill ships as a single binary in /usr/local/bin, a
-/// plain LaunchAgent plist is the simpler, more honest mechanism.
 struct Install: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Install or remove the launch-at-login LaunchAgent."
@@ -25,72 +21,15 @@ struct Install: ParsableCommand {
             throw ExitCode(64)
         }
 
+        let agent = LaunchAgent(
+            home: FileManager.default.homeDirectoryForCurrentUser,
+            lock: FileManager.default.temporaryDirectory.appendingPathComponent("quill.lock"),
+            launchctl: URL(fileURLWithPath: "/bin/launchctl")
+        )
         if uninstall {
-            try removeAgent()
+            try agent.remove()
         } else {
-            try writeAgent()
-        }
-    }
-
-    // MARK: -
-
-    private static let label = "com.swarajban.quill"
-
-    private var plistURL: URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return home
-            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-            .appendingPathComponent("\(Self.label).plist")
-    }
-
-    private func writeAgent() throws {
-        let binary = try resolveBinaryPath()
-
-        let plist: [String: Any] = [
-            "Label": Self.label,
-            "ProgramArguments": [binary, "run", "--background"],
-            "RunAtLoad": true,
-            "KeepAlive": ["SuccessfulExit": false] as [String: Any],
-            "ProcessType": "Interactive",
-            "StandardOutPath": "/tmp/quill.out.log",
-            "StandardErrorPath": "/tmp/quill.err.log",
-        ]
-
-        let url = plistURL
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = try PropertyListSerialization.data(
-            fromPropertyList: plist,
-            format: .xml,
-            options: 0
-        )
-        try data.write(to: url, options: .atomic)
-
-        // Best-effort bootstrap; ignore failure if already loaded.
-        _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
-        let result = runLaunchctl(["bootstrap", "gui/\(uid())", url.path])
-        if result.status != 0 {
-            FileHandle.standardError.write(Data(
-                "warning: launchctl bootstrap exited \(result.status):\n\(result.stderr)\n".utf8
-            ))
-        }
-
-        print("✓ launch-at-login installed")
-        print("  plist:  \(url.path)")
-        print("  binary: \(binary)")
-        print("  logs:   /tmp/quill.out.log, /tmp/quill.err.log")
-    }
-
-    private func removeAgent() throws {
-        let url = plistURL
-        if FileManager.default.fileExists(atPath: url.path) {
-            _ = runLaunchctl(["bootout", "gui/\(uid())", url.path])
-            try FileManager.default.removeItem(at: url)
-            print("✓ launch-at-login removed")
-        } else {
-            print("nothing to remove (no agent at \(url.path))")
+            try agent.install(binary: resolveBinaryPath())
         }
     }
 
@@ -119,26 +58,99 @@ struct Install: ParsableCommand {
         ))
         throw ExitCode(1)
     }
+}
 
-    private func uid() -> uid_t { getuid() }
+struct LaunchAgent {
+    let home: URL
+    let lock: URL
+    let launchctl: URL
 
-    private func runLaunchctl(_ args: [String]) -> (status: Int32, stderr: String) {
+    private let label = "com.swarajban.quill"
+    private var domain: String { "gui/\(getuid())" }
+    private var service: String { "\(domain)/\(label)" }
+    var plistURL: URL { home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
+
+    func install(binary: String) throws {
+        let plist: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [binary, "run", "--background"],
+            "RunAtLoad": true,
+            "KeepAlive": ["SuccessfulExit": false] as [String: Any],
+            "ProcessType": "Interactive",
+            "StandardOutPath": "/tmp/quill.out.log",
+            "StandardErrorPath": "/tmp/quill.err.log",
+        ]
+        let url = plistURL
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let previous = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        if try isLoaded() {
+            guard previous == data else {
+                throw ValidationError("Different login job already loaded. Quit Quilla and uninstall it before changing the job.")
+            }
+            guard try RecorderLock(at: lock) != nil else {
+                print("Login job already registered; recorder busy, no restart requested.")
+                return
+            }
+            try runLaunchctl(["kickstart", service])
+        } else {
+            guard try RecorderLock(at: lock) != nil else {
+                throw ValidationError("Quit Quilla between meetings before installing the login job.")
+            }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            do {
+                try runLaunchctl(["bootstrap", domain, url.path])
+            } catch {
+                if let previous {
+                    try previous.write(to: url, options: .atomic)
+                } else {
+                    try FileManager.default.removeItem(at: url)
+                }
+                throw error
+            }
+        }
+        print("✓ launch-at-login registered; startup requested, process health not checked")
+        print("  plist:  \(url.path)")
+        print("  binary: \(binary)")
+        print("  logs:   /tmp/quill.out.log, /tmp/quill.err.log")
+    }
+
+    func remove() throws {
+        guard FileManager.default.fileExists(atPath: plistURL.path) else {
+            print("nothing to remove (no agent at \(plistURL.path))")
+            return
+        }
+        guard let recorder = try RecorderLock(at: lock) else {
+            throw ValidationError("Quit Quilla between meetings before removing the login job.")
+        }
+        defer { withExtendedLifetime(recorder) {} }
+        if try isLoaded() { try runLaunchctl(["bootout", service]) }
+        try FileManager.default.removeItem(at: plistURL)
+        print("✓ launch-at-login removed")
+    }
+
+    private func isLoaded() throws -> Bool {
+        try runLaunchctl(["print", service], allowMissing: true) == 0
+    }
+
+    @discardableResult
+    private func runLaunchctl(_ args: [String], allowMissing: Bool = false) throws -> Int32 {
         let task = Process()
-        task.launchPath = "/bin/launchctl"
+        task.executableURL = launchctl
         task.arguments = args
         let errPipe = Pipe()
         task.standardError = errPipe
-        task.standardOutput = Pipe()
-        do {
-            try task.run()
-        } catch {
-            return (-1, "\(error)")
-        }
-        task.waitUntilExit()
+        task.standardOutput = FileHandle.nullDevice
+        try task.run()
         let err = String(
             data: errPipe.fileHandleForReading.readDataToEndOfFile(),
             encoding: .utf8
         ) ?? ""
-        return (task.terminationStatus, err)
+        task.waitUntilExit()
+        let status = task.terminationStatus
+        guard status == 0 || (allowMissing && status == 113) else {
+            throw ValidationError("launchctl \(args[0]) exited \(status): \(err)")
+        }
+        return status
     }
 }

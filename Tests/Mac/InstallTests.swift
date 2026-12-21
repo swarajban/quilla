@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+@testable import quill
+
+private struct LoginFixture {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("Test home \(UUID())")
+    let agent: LaunchAgent
+    var binary: String { home.appendingPathComponent("Applications/quill.app/Contents/MacOS/quill").path }
+    var calls: [String] {
+        get throws { try String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)
+            .components(separatedBy: "\n").filter { !$0.isEmpty } }
+    }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        let fake = home.appendingPathComponent("fake launchctl")
+        agent = LaunchAgent(home: home, lock: home.appendingPathComponent("quill.lock"), launchctl: fake)
+        try """
+        #!/bin/sh
+        cd "$(dirname "$0")" || exit 1
+        printf '%s\\n' "$1" >> calls
+        if test -f "fail-$1"; then echo "simulated failure" >&2; exit 5; fi
+        case "$1" in
+          print) test -f loaded || exit 113 ;;
+          bootstrap) test "$#" -eq 3 && test -f "$3" || exit 7; touch loaded ;;
+          kickstart) test "$#" -eq 2 && test -f loaded || exit 7 ;;
+          bootout) rm loaded ;;
+          *) exit 8 ;;
+        esac
+        """.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+    }
+
+    func fail(_ command: String) throws {
+        try Data().write(to: home.appendingPathComponent("fail-\(command)"))
+    }
+
+    func clean() { try? FileManager.default.removeItem(at: home) }
+}
+
+@Test func loginBootstrapFailureRestoresPreviousState() throws {
+    let f = try LoginFixture()
+    defer { f.clean() }
+    try f.fail("bootstrap")
+    let url = f.agent.plistURL
+    #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let original = Data("previous job".utf8)
+    try original.write(to: url)
+    #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
+    #expect(try Data(contentsOf: url) == original)
+    #expect(try f.calls == ["print", "bootstrap", "print", "bootstrap"])
+    try FileManager.default.removeItem(at: f.home.appendingPathComponent("fail-bootstrap"))
+    try f.agent.install(binary: f.binary)
+    let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]
+    #expect(plist?["ProgramArguments"] as? [String] == [f.binary, "run", "--background"])
+    #expect(plist?["Label"] as? String == "com.swarajban.quill")
+    try f.agent.install(binary: f.binary)
+    #expect(try f.calls.suffix(2) == ["print", "kickstart"])
+    try f.agent.remove()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+}
+
+@Test func loginDoesNotInterruptARecorderOrHideLaunchctlErrors() throws {
+    let f = try LoginFixture()
+    defer { f.clean() }
+    try f.agent.install(binary: f.binary)
+    let original = try Data(contentsOf: f.agent.plistURL)
+    do {
+        let recorder = try #require(RecorderLock(at: f.agent.lock))
+        defer { withExtendedLifetime(recorder) {} }
+        try f.agent.install(binary: f.binary)
+        #expect(throws: (any Error).self) { try f.agent.remove() }
+        #expect(try f.calls == ["print", "bootstrap", "print"])
+    }
+    #expect(throws: (any Error).self) { try f.agent.install(binary: "/other/quill") }
+    try f.fail("kickstart")
+    #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
+    try f.fail("bootout")
+    #expect(throws: (any Error).self) { try f.agent.remove() }
+    try f.fail("print")
+    #expect(throws: (any Error).self) { try f.agent.remove() }
+    #expect(try f.calls.suffix(5) == ["print", "kickstart", "print", "bootout", "print"])
+    #expect(try Data(contentsOf: f.agent.plistURL) == original)
+}
