@@ -28,15 +28,21 @@ jobs:
           project=macos/Quilla.xcodeproj
           lock="$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
           cmp Package.resolved "$lock"
+          team=$(plutil -extract teamID raw macos/ExportOptions.plist)
+          bundle=com.swarajban.quilla.ios
           xcodebuild -project "$project" -onlyUsePackageVersionsFromResolvedFile \
             -describeAllArchivableProducts -json | tee "$RUNNER_TEMP/products.json"
-          grep -F 'com.swarajban.quilla.ios' "$RUNNER_TEMP/products.json"
-          team=$(plutil -extract teamID raw macos/ExportOptions.plist)
+          jq -e --arg team "$team" 'any(.[]; .productType == "app" and
+            .destination.platformName == "macOS" and .team == $team and
+            (.containingSchemes | index("QuillaMac")) != null)' "$RUNNER_TEMP/products.json"
           xcodebuild -project "$project" -scheme QuillaMac -configuration Release \
             -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
-            -showBuildSettings -json | jq -e --arg team "$team" '
+            -showBuildSettings -json | jq -e '
               .[] | select(.target == "QuillaMac") | .buildSettings |
-              .DEVELOPMENT_TEAM == $team and .CODE_SIGN_STYLE == "Automatic"'
+              {DEVELOPMENT_TEAM, CODE_SIGN_STYLE, PRODUCT_BUNDLE_IDENTIFIER}' | tee "$RUNNER_TEMP/settings.json"
+          jq -e --arg team "$team" --arg bundle "$bundle" '
+            .DEVELOPMENT_TEAM == $team and .CODE_SIGN_STYLE == "Automatic" and
+            .PRODUCT_BUNDLE_IDENTIFIER == $bundle' "$RUNNER_TEMP/settings.json"
           archive="$RUNNER_TEMP/Direct.xcarchive"
           xcodebuild -quiet -project "$project" -scheme QuillaMac \
             -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
@@ -44,7 +50,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO archive
           git diff --exit-code HEAD -- Package.resolved "$lock"
           app="$archive/Products/Applications/Quilla.app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.swarajban.quilla.ios
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$bundle"
           test "$(plutil -extract DTPlatformName raw "$app/Contents/Info.plist")" = macosx
           [[ ! -e "$app/Contents/embedded.provisionprofile" && ! -e "$app/Contents/_CodeSignature" ]]
           lipo "$app/Contents/MacOS/Quilla" -verify_arch arm64
