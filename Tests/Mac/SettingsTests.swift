@@ -250,21 +250,22 @@ private final class SettingsFixture {
 
     @Test func recordOnlySurvivesResumeAndRelaunch() throws {
         let fixture = try SettingsFixture()
-        let session = try RecordingSession(root: fixture.root, policy: .recordOnly,
+        let session = try RecordingSession(root: fixture.root, policy: .recordOnly, summary: .xai,
             sync: .enabled(baseURL: URL(string: "https://library.invalid")!, token: UUID().uuidString))
         session.stop()
         let dir = session.dir
-        let resumed = try RecordingSession(resumeInto: dir, policy: .recordOnly, sync: .disabled)
+        let resumed = try RecordingSession(resumeInto: dir, policy: .recordOnly, summary: .disabled, sync: .disabled)
         resumed.stop()
         let meta = try SessionMeta.read(from: dir)
         #expect(meta.policy == .recordOnly && meta.tracks.count == 4)
+        #expect(meta.allowedSummary(current: .xai) == nil)
         let json = try JSONSerialization.jsonObject(with: meta.snapshot) as? [String: Any]
         #expect(json?["library"] == nil)
         for policy in [TranscriptionPolicy.xai, .parakeet] {
             #expect(TranscriptionCoordinator.pending([dir], policy: policy).isEmpty)
             #expect(!policy.permits(meta.policy))
             #expect(throws: RecordingSession.ResumeError.incompatiblePolicy) {
-                _ = try RecordingSession(resumeInto: dir, policy: policy, sync: .disabled)
+                _ = try RecordingSession(resumeInto: dir, policy: policy, summary: .disabled, sync: .disabled)
             }
         }
         #expect(meta.isCurrent(in: dir))
@@ -272,7 +273,7 @@ private final class SettingsFixture {
 
     @Test func mixedResumePreservesExistingFiles() throws {
         let fixture = try SettingsFixture()
-        let session = try RecordingSession(root: fixture.root, policy: .xai, sync: .disabled)
+        let session = try RecordingSession(root: fixture.root, policy: .xai, summary: .disabled, sync: .disabled)
         session.stop()
         let dir = session.dir
         let meta = try SessionMeta.read(from: dir)
@@ -280,7 +281,7 @@ private final class SettingsFixture {
         for file in artifacts { try Data(file.utf8).write(to: dir.appendingPathComponent(file)) }
         for policy in [TranscriptionPolicy.recordOnly, .parakeet] {
             #expect(throws: RecordingSession.ResumeError.incompatiblePolicy) {
-                _ = try RecordingSession(resumeInto: dir, policy: policy, sync: .disabled)
+                _ = try RecordingSession(resumeInto: dir, policy: policy, summary: .disabled, sync: .disabled)
             }
         }
         #expect(meta.isCurrent(in: dir))
@@ -289,8 +290,8 @@ private final class SettingsFixture {
 
     @Test func recoveryRespectsOriginalEngineAndLegacyFolders() throws {
         let fixture = try SettingsFixture()
-        let local = try RecordingSession(root: fixture.root, policy: .parakeet, sync: .disabled)
-        let cloud = try RecordingSession(root: fixture.root, policy: .xai, sync: .disabled)
+        let local = try RecordingSession(root: fixture.root, policy: .parakeet, summary: .disabled, sync: .disabled)
+        let cloud = try RecordingSession(root: fixture.root, policy: .xai, summary: .disabled, sync: .disabled)
         local.stop()
         cloud.stop()
         let entries = [local.dir, cloud.dir]
@@ -300,8 +301,37 @@ private final class SettingsFixture {
         let metadata = local.dir.appendingPathComponent("meta.json")
         try Data(#"{"files":{"mic":"mic.caf"}}"#.utf8).write(to: metadata)
         #expect(TranscriptionCoordinator.pending([local.dir], policy: .xai) == [local.dir])
+        #expect(try SessionMeta.read(from: local.dir).allowedSummary(current: .anthropic) == nil)
         try Data(#"{"files":{},"transcription_policy":"unknown"}"#.utf8).write(to: metadata)
         #expect(TranscriptionCoordinator.pending([local.dir], policy: .xai).isEmpty)
+    }
+
+    @Test func summaryRecipientCannotChangeOnResumeOrRecovery() throws {
+        let fixture = try SettingsFixture()
+        let destinations: [SummaryDestination] = [.disabled, .xai, .anthropic]
+        for original in destinations {
+            let session = try RecordingSession(root: fixture.root, policy: .parakeet, summary: original, sync: .disabled)
+            session.stop()
+            let dir = session.dir
+            #expect(TranscriptionCoordinator.pending([dir], policy: .parakeet) == [dir])
+            let meta = try SessionMeta.read(from: dir)
+            #expect(meta.summary == original)
+            let prior = dir.appendingPathComponent("transcript.json")
+            try Data("local".utf8).write(to: prior)
+            for current in destinations {
+                let allowed = current == original && current != .disabled
+                #expect(meta.allowedSummary(current: current) == (allowed ? original : nil))
+                if current != original {
+                    #expect(throws: RecordingSession.ResumeError.incompatiblePolicy) {
+                        _ = try RecordingSession(resumeInto: dir, policy: .parakeet, summary: current, sync: .disabled)
+                    }
+                }
+            }
+            #expect(meta.isCurrent(in: dir))
+            #expect(try Data(contentsOf: prior) == Data("local".utf8))
+            let resumed = try RecordingSession(resumeInto: dir, policy: .parakeet, summary: original, sync: .disabled)
+            #expect(resumed.summary == original)
+        }
     }
 
     @MainActor @Test func nativeSettings() async throws {

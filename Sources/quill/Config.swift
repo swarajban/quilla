@@ -1,6 +1,10 @@
 import Foundation
 import CoreFoundation
 
+enum SummaryDestination: String, Sendable {
+    case disabled, xai, anthropic
+}
+
 enum LibraryConfig: Sendable {
     case disabled
     case invalid
@@ -156,23 +160,22 @@ enum Config {
         summary?["provider"] as? String ?? "xai"
     }
 
+    static func summaryDestination() -> SummaryDestination {
+        let settings = summary
+        guard settings?["enabled"] as? Bool != false else { return .disabled }
+        return SummaryDestination(rawValue: settings?["provider"] as? String ?? "xai") ?? .disabled
+    }
+
     /// Optional per-provider model override. Defaults: grok-4.5 (xai),
     /// claude-sonnet-5 (anthropic).
     static func summaryModel() -> String? {
         summary?["model"] as? String
     }
 
-    private static func summarizeDefaultModel() -> String {
-        switch summaryProvider() {
-        case "anthropic": return "claude-sonnet-5"
-        default: return "grok-4.5"
-        }
-    }
-
     /// The model actually used for summarization: configured model or the
     /// provider default.
-    static func summaryModelResolved() -> String {
-        summaryModel() ?? summarizeDefaultModel()
+    static func summaryModelResolved(for destination: SummaryDestination) -> String {
+        summaryModel() ?? (destination == .anthropic ? "claude-sonnet-5" : "grok-4.5")
     }
 
     /// Optional system-prompt override for the summarizer. The safety clause

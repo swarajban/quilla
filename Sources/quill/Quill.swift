@@ -296,8 +296,8 @@ final class AppController {
                 ?? RecordingSession(root: root, name: name, meet: meet)
         } catch RecordingSession.ResumeError.incompatiblePolicy {
             let alert = NSAlert()
-            alert.messageText = "This meeting uses different transcription settings."
-            alert.informativeText = "Restore the original transcription switch and engine, or start a new meeting. The previous recording and notes are unchanged."
+            alert.messageText = "This meeting uses different processing settings."
+            alert.informativeText = "Restore the original transcription and summary settings, or start a new meeting. The previous recording and notes are unchanged."
             alert.runModal()
             return
         } catch {

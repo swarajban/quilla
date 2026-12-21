@@ -257,7 +257,7 @@ struct SettingsView: View {
         Group {
             group("After transcription") {
                 toggle("Generate a summary", $editor.draft.summarize)
-                hint("Sends the transcript to your provider. This requires a key and may incur charges.")
+                hint("Sends the transcript to your provider. Usage may incur charges. Resume requires the original provider and summary setting.")
                 Picker("Provider", selection: $editor.draft.provider) {
                     Text("xAI").tag("xai")
                     Text("Anthropic").tag("anthropic")

@@ -22,6 +22,7 @@ final class RecordingSession: @unchecked Sendable {
     let startedAt = Date()
     let meet: Bool
     let policy: TranscriptionPolicy
+    let summary: SummaryDestination
     enum ResumeError: Error { case incompatiblePolicy }
 
     private let mic = MicRecorder()
@@ -53,9 +54,11 @@ final class RecordingSession: @unchecked Sendable {
     /// `2026-08-06-1430-team-sync` when named, suffixed on collision) without
     /// starting capture yet.
     init(root: URL, name: String? = nil, meet: Bool = false, policy: TranscriptionPolicy = .current,
+         summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
         self.meet = meet
         self.policy = policy
+        self.summary = policy == .recordOnly ? .disabled : summary
         let base = Self.folderBase(for: name, at: startedAt)
         var candidate = root.appendingPathComponent(base, isDirectory: true)
         var n = 2
@@ -76,13 +79,16 @@ final class RecordingSession: @unchecked Sendable {
     /// gains track entries on stop, and the transcript/summary artifacts are
     /// cleared so the post-stop pipeline reprocesses the whole meeting.
     init(resumeInto existing: URL, policy: TranscriptionPolicy = .current,
+         summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
         dir = existing
         self.policy = policy
+        self.summary = policy == .recordOnly ? .disabled : summary
         let data = try Data(contentsOf: existing.appendingPathComponent("meta.json"))
         guard let meta = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let started = meta["started"] as? String, let origin = ISO8601DateFormatter().date(from: started),
-              meta["transcription_policy"] as? String == policy.rawValue
+              meta["transcription_policy"] as? String == policy.rawValue,
+              meta["summary_destination"] as? String == self.summary.rawValue
         else { throw ResumeError.incompatiblePolicy }
         meet = meta["google_meet"] as? Bool == true
         resumeOriginStart = origin
@@ -244,6 +250,7 @@ final class RecordingSession: @unchecked Sendable {
             ]
         }
         meta["transcription_policy"] = policy.rawValue
+        meta["summary_destination"] = summary.rawValue
         if meet { meta["google_meet"] = true }
         if let library, library.destination == Config.library().destination {
             meta["library"] = library.metadata

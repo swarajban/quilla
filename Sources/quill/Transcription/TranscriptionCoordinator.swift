@@ -299,11 +299,13 @@ actor TranscriptionCoordinator {
     /// and finish are logged so a slow/billed request time is visible in
     /// transcribe.log.
     private func summarize(transcript: Transcript, meta: SessionMeta, to dir: URL) async {
-        guard Config.summaryEnabled() else { return }
-        log(dir, "summarizing with \(Config.summaryProvider())/\(Config.summaryModelResolved())")
+        guard let destination = meta.allowedSummary(current: Config.summaryDestination()),
+              meta.isCurrent(in: dir) else { return }
+        let model = Config.summaryModelResolved(for: destination)
+        log(dir, "summarizing with \(destination.rawValue)/\(model)")
         let start = Date()
         do {
-            let output = try await Summarizer.summarize(transcript.summaryText)
+            let output = try await Summarizer.summarize(transcript.summaryText, destination: destination, model: model)
             guard meta.isCurrent(in: dir) else { return }
             try SummaryDocument.write(output, to: dir)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
@@ -420,6 +422,11 @@ struct SessionMeta {
     let snapshot: Data
     let meet: Bool
     let policy: TranscriptionPolicy?
+    let summary: SummaryDestination
+
+    func allowedSummary(current: SummaryDestination) -> SummaryDestination? {
+        policy != .recordOnly && summary != .disabled && current == summary ? summary : nil
+    }
 
     func isCurrent(in dir: URL) -> Bool {
         (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
@@ -467,6 +474,8 @@ struct SessionMeta {
         }
         let policy = (json["transcription_policy"] as? String).flatMap(TranscriptionPolicy.init(rawValue:))
         guard json["transcription_policy"] == nil || policy != nil else { throw MetaError.unreadable(url) }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true, policy: policy)
+        let summary = (json["summary_destination"] as? String).flatMap(SummaryDestination.init(rawValue:))
+        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true,
+                           policy: policy, summary: summary ?? .disabled)
     }
 }
