@@ -161,7 +161,6 @@ private struct Fixtures {
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    app.finishLaunching()
     #expect(app.activationPolicy() == .regular)
     let library = MeetingLibrary(root: fixture.root)
     let delegate = MacApplication(library: library, background: true)
@@ -285,36 +284,31 @@ private struct Fixtures {
     let view = try #require(window.contentView)
     let screen = try #require(NSScreen.screens.first)
     let original = NSEvent.mouseLocation
-    let pointerEvents: NSEvent.EventTypeMask = [.mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate]
     func warp(_ p: NSPoint) {
         CGWarpMouseCursorPosition(CGPoint(x: p.x, y: screen.frame.maxY - p.y))
     }
     defer { warp(original) }
-    func settle() async throws {
-        for _ in 0..<6 {
-            while let event = app.nextEvent(matching: pointerEvents, until: .distantPast, inMode: .default, dequeue: true) {
-                app.sendEvent(event)
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
+    func settle() async throws { try await Task.sleep(for: .milliseconds(160)) }
     func check(_ control: String, hand: Bool) {
         let cursor = NSCursor.current
-        print("Pointer at \(control): \(cursor), active=\(app.isActive), key=\(window.isKeyWindow)")
+        print("Pointer at \(control): \(cursor), active=\(app.isActive), key=\(window.isKeyWindow), location=\(window.mouseLocationOutsideOfEventStream)")
         #expect((cursor == NSCursor.pointingHand) == hand, "\(control)")
     }
     func move(_ control: String, _ x: CGFloat, _ y: CGFloat, hand: Bool = true) async throws {
         let location = NSPoint(x: x, y: view.bounds.height - y)
+        FileHandle.standardError.write(Data("Positioning pointer: \(control) \(location)\n".utf8))
         warp(window.convertPoint(toScreen: location))
         let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
                                                   timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: window.windowNumber, context: nil,
                                                   eventNumber: 0, clickCount: 0, pressure: 0))
+        FileHandle.standardError.write(Data("Dispatching move: \(control)\n".utf8))
         window.sendEvent(event)
         try await settle()
         check(control, hand: hand)
     }
     window.makeKeyAndOrderFront(nil)
+    window.acceptsMouseMovedEvents = true
     try await settle()
     for dark in [false, true] {
         let mode = dark ? "dark" : "light"
