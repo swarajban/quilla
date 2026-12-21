@@ -6,23 +6,31 @@ Use TestFlight for genuine pre-release testing and evaluation, not permanent pri
 
 ## Rehearse without an Apple account
 
-On a Mac with Xcode 26 or newer selected, from a reviewed commit:
+On a disposable hosted Mac with Xcode 26 or newer selected, from a reviewed commit:
 
 ```sh
 work=$(mktemp -d)
 bash macos/archive.sh "$work/preflight" 1
 ```
 
-The output directory must **not** exist. Only committed sources are staged. The build uses the root `Package.resolved`, a private derived-data folder and disabled signing. The script ad hoc signs **a copy**, verifies its recorder imports and sandbox entitlements, and round-trips an unsigned installer package through `productbuild` and `pkgutil`. `/Applications` is a package destination, not an install action. Nothing runs the app, installs software, changes login items, accesses a signing identity or uploads anything. The PR job additionally invokes `run --help` on a disposable Mac. Neither the rehearsal `.pkg` nor the unsigned `.xcarchive` is a release artifact.
+The output directory must **not** exist. Only committed sources are staged. The build uses a private derived-data folder and disabled signing. The script ad hoc signs **a copy**, verifies its recorder imports and sandbox entitlements, and round-trips an unsigned installer package through `productbuild` and `pkgutil`. `/Applications` is a package destination, not an install action. Nothing runs the app, installs software, changes login items, accesses a signing identity or uploads anything. The PR job additionally invokes `run --help` on a disposable Mac. Neither the rehearsal `.pkg` nor the unsigned `.xcarchive` is a release artifact.
+
+Update `Package.resolved` and `macos/Quilla.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` together. [Xcode Cloud uses the committed workspace lock](https://developer.apple.com/documentation/xcode/making-dependencies-available-to-xcode-cloud), not the root Swift package lock. The rehearsal compares them before and after archiving instead of generating one. PR CI also runs Xcode’s product discovery and archives the project directly with its default identity, then rehearses a staged archive with a synthetic bundle override.
 
 The signed target explicitly names only the app’s own default Keychain group. This [prompts Xcode to provision Mac builds](https://developer.apple.com/forums/thread/730398) without sharing access with another app. Ad hoc signing cannot authorize this restricted entitlement, so the temporary rehearsal copy must omit both the group and the profile.
 
 Run `python3 -B -m unittest -v macos.test_verify` from the repository root on Linux or macOS for the same synthetic profile checks as CI. They mock Apple tools and need no credentials. Neither these tests nor the rehearsal prove that a signed export is valid or that the app can use the Keychain.
 
+## First Xcode Cloud setup (after approval only)
+
+Check the record, team, access and approvals in gates 1–2 first. If the product isn’t already configured for this project, use **authorized hosted Xcode** to open `macos/Quilla.xcodeproj` → [Report navigator → Cloud → Get Started](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow). Choose the existing product (`com.swarajban.quilla.ios`, team `8G7N7547R6`), not a new app. Authorize only this repository.
+
+Use **Manual Start** only, no push or PR triggers. Select macOS → `QuillaMac` → Archive, distribution **None**, no tester post-action. Review any generated changes. Check the [next increasing Mac build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds) in App Store Connect before distribution. Discovery and a Cloud archive do not run the signed-export checks below. Keep distribution off: a distributing workflow can upload as part of the build. Use the approved hosted export and verification path below before any separately authorized upload.
+
 ## Release gates
 
 1. **Choose the record before signing.** Default: [add macOS as a platform](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-platforms/) on the existing iOS record. Apple requires the same bundle ID (`com.swarajban.quilla.ios`), even for a separate native Mac target. Check for an iOS-on-Mac installation with that ID first; don’t replace it inadvertently. A separate Mac product needs a new explicit ID and record instead; pass the ID as argument 3 to `archive.sh` and use the same `QUILLA_BUNDLE_ID` below. Apple doesn’t merge records later. Never use the legacy `com.swarajban.quill`.
-2. **Wait for approval** before any account changes, signing, credential setup, device tests, compliance answers, upload or distribution. Confirm team, exact merged commit, selected Mac platform and next unused Mac build number. Check the internal group’s membership and manual distribution before upload. Don’t enable iOS builds on Mac as a substitute. Keep all signed work on the authorized Mac, outside GitHub.
+2. **Wait for approval** before any account changes, signing, credential setup, device tests, compliance answers, upload or distribution. Confirm team, exact merged commit, selected Mac platform and next unused Mac build number. Check the internal group’s membership and manual distribution before upload. Don’t enable iOS builds on Mac as a substitute. Keep all signed work on an authorized hosted Mac, outside GitHub.
 3. **Prove the signed sandbox build on a test Mac/user before upload.** Use the checklist below. Do not switch the main recorder on the strength of this packaging check. In particular, require working Settings, folder restoration and credential setup for parity with a configured local install.
 4. **Archive again with signing.** Use the staged source from the exact rehearsal, not an arbitrary working tree. Have Xcode set up the approved Mac profiles and signing certificates locally first. Example after approval, with `build` set to the rehearsed number and `bundle` to the approved ID:
 

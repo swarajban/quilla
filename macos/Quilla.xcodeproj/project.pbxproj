@@ -95,8 +95,28 @@
 			};
 			name = Release;
 		};
-		832E9B2D2FA112B1001A4014 = {isa = XCBuildConfiguration; baseConfigurationReference = 832E9B2D2FA112B1001A4016; buildSettings = {}; name = Debug; };
-		832E9B2D2FA112B1001A4015 = {isa = XCBuildConfiguration; baseConfigurationReference = 832E9B2D2FA112B1001A4016; buildSettings = {}; name = Release; };
+		832E9B2D2FA112B1001A4014 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 832E9B2D2FA112B1001A4016;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8G7N7547R6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.swarajban.quilla.ios;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(QUILLA_BUNDLE_ID:default=$(inherited))";
+			};
+			name = Debug;
+		};
+		832E9B2D2FA112B1001A4015 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 832E9B2D2FA112B1001A4016;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8G7N7547R6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.swarajban.quilla.ios;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(QUILLA_BUNDLE_ID:default=$(inherited))";
+			};
+			name = Release;
+		};
 		832E9B2D2FA112B1001A4016 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Quilla.xcconfig; sourceTree = SOURCE_ROOT; };
 	};
 	rootObject = 832E9B2D2FA112B1001A4001;
