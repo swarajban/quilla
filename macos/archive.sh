@@ -24,9 +24,8 @@ git archive "$sha" -- 'Sources/quill/*.swift' Sources/quill/Info.plist bin/Quill
   Package.resolved macos | tar -x -C "$out/source"
 cd "$out/source"
 project=macos/Quilla.xcodeproj
-lockdir=$project/project.xcworkspace/xcshareddata/swiftpm
-mkdir -p "$lockdir"
-cp Package.resolved "$lockdir/"
+lock=$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+cmp Package.resolved "$lock"
 archive="$out/Quilla.xcarchive"
 
 xcodebuild -version
@@ -34,7 +33,7 @@ xcodebuild -quiet -project "$project" -scheme QuillaMac -configuration Release \
   -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
   -derivedDataPath "$out/DerivedData" -archivePath "$archive" \
   CODE_SIGNING_ALLOWED=NO QUILLA_BUNDLE_ID="$bundle" CURRENT_PROJECT_VERSION="$build" archive
-cmp Package.resolved "$lockdir/Package.resolved"
+cmp Package.resolved "$lock"
 app="$archive/Products/Applications/Quilla.app"
 [[ ! -e "$app/Contents/embedded.provisionprofile" && ! -e "$app/Contents/_CodeSignature" ]]
 
