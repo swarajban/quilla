@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { searchTerms } from "../assets/search.js";
 
 export const meetingId = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
 const text = z.string().refine(value => !value.includes("\0") && value.isWellFormed());
@@ -52,21 +53,29 @@ export function openLibrary(path) {
   `);
   const read = db.prepare("SELECT * FROM meetings WHERE id=?");
   const fields = "m.id, m.title, m.startedAt, m.durationMs, m.source";
-  const order = "ORDER BY m.startedAt DESC, m.id LIMIT ? OFFSET ?";
-  const recent = db.prepare(`SELECT ${fields} FROM meetings m ${order}`);
+  const order = "ORDER BY m.startedAt DESC, m.id";
+  const recent = db.prepare(`SELECT ${fields} FROM meetings m ${order} LIMIT ? OFFSET ?`);
   const matches = db.prepare(`
-    SELECT ${fields}, substr(snippet(search,-1,'','','…',20),1,500) AS excerpt
-    FROM search JOIN meetings m ON m.rowid=search.rowid WHERE search MATCH ? ${order}
+    WITH hits AS MATERIALIZED (
+      SELECT m.rowid AS rid, ${fields}
+      FROM search JOIN meetings m ON m.rowid=search.rowid
+      WHERE search MATCH $expression ${order} LIMIT $limit + 1 OFFSET $offset
+    )
+    SELECT ${fields},
+      CASE WHEN m.rid IN (SELECT rid FROM hits m ${order} LIMIT $limit)
+        THEN substr(snippet(search,-1,'','','…',20),1,500)
+      END AS excerpt
+    FROM search JOIN hits m ON m.rid=search.rowid
+    WHERE search MATCH $expression ${order}
   `);
 
   return {
     save: (id, data) => upsert.run({ id, ...data }),
     get: id => read.get(id),
     list({ query = "", limit, offset }) {
-      const terms = query.match(/[\p{L}\p{N}]+/gu) ?? [];
-      const expression = terms.map(term => `"${term}"*`).join(" AND ");
+      const expression = searchTerms(query).map(term => `"${term}"*`).join(" AND ");
       const rows = !query ? recent.all(limit + 1, offset)
-        : expression ? matches.all(expression, limit + 1, offset) : [];
+        : expression ? matches.all({ expression, limit, offset }) : [];
       return {
         meetings: rows.slice(0, limit),
         nextOffset: rows.length > limit ? offset + limit : null,

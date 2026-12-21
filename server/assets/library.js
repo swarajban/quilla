@@ -1,3 +1,5 @@
+import { matchingWords, opensTranscript, prefixes } from "./search.js";
+
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
 const reader = $("#reader");
@@ -30,14 +32,9 @@ function duration(ms) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 }
 
-function searchPattern() {
-  const terms = input.value.match(/[\p{L}\p{N}]+/gu);
-  return terms && new RegExp(`(${terms.join("|")})`, "giu");
-}
-
 function highlight(node) {
-  const pattern = searchPattern();
-  if (!pattern) return;
+  const terms = prefixes(input.value);
+  if (!terms.length) return;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -46,9 +43,9 @@ function highlight(node) {
     if (!remaining) break;
     let end = 0;
     const fragment = document.createDocumentFragment();
-    for (const match of text.data.matchAll(pattern)) {
-      fragment.append(text.data.slice(end, match.index), element("mark", match[0]));
-      end = match.index + match[0].length;
+    for (const { index, word } of matchingWords(text.data, terms)) {
+      fragment.append(text.data.slice(end, index), element("mark", word));
+      end = index + word.length;
       if (!--remaining) break;
     }
     if (!end) continue;
@@ -171,9 +168,7 @@ async function select() {
     $("#summary").title = hasSummary ? "" : "No summary uploaded";
     $("#notice").textContent = "";
     $("article").hidden = false;
-    const pattern = searchPattern();
-    const transcriptOnly = pattern && !$("#notes mark") && !pattern.test(current.title) && pattern.test(current.transcript);
-    switchView(!hasSummary || !!transcriptOnly);
+    switchView(opensTranscript(current, prefixes(input.value)));
     if (selected && !wide.matches) reader.focus();
   } catch (error) {
     if (error.name !== "AbortError") $("#notice").textContent = "Can’t open this meeting. Try another or refresh.";
