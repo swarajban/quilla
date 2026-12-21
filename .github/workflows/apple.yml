@@ -36,7 +36,12 @@ jobs:
       - name: Test Meet speakers and the native Mac library
         env:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
-        run: swift test --only-use-versions-from-resolved-file
+          QUILL_POINTER_RUNNER: ${{ runner.environment }}
+        run: |
+          swift test --only-use-versions-from-resolved-file
+          test -s "$QUILL_RENDER_DIR/hover-transcript-light.png"
+          test -s "$QUILL_RENDER_DIR/hover-summary-dark.png"
+          test -s "$QUILL_RENDER_DIR/interrupted.png"
       - name: Test Settings in an isolated AppKit process
         env:
           QUILL_SETTINGS_RENDER_DIR: ${{ runner.temp }}/mac-library
