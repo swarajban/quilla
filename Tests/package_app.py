@@ -96,6 +96,35 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(list(self.app.parent.iterdir()), [self.app])
                 self.assertFalse((self.home / "registrations").exists())
 
+    @unittest.skipUnless(MAC, "requires Apple codesign")
+    def test_codesign_requires_the_local_identifier(self):
+        self.tool(self.mock / "swift", """
+            if [ "$1" != build ]; then exec /usr/bin/swift "$@"; fi
+            mkdir -p .build/release
+            echo 'int main(void) { return 0; }' | /usr/bin/clang -x c - -o .build/release/quill
+        """)
+        self.tool(self.mock / "codesign", """
+            if [ "$1" = --verify ]; then exec /usr/bin/codesign "$@"; fi
+            test "$1" = --force && test "$3" = quill-local || exit 6
+            id=$5
+            if [ "$FAIL" = identifier ]; then id=com.example.other; fi
+            /usr/bin/codesign --force --sign - --timestamp=none --identifier "$id" "$6"
+            /usr/bin/codesign --verify --deep --strict "$6"
+            echo "$id" > "$HOME/valid-signature"
+        """)
+        self.tool(self.home / "register", 'touch "$HOME/registrations"')
+        self.original()
+        result = self.package("identifier")
+        self.assertEqual((self.home / "valid-signature").read_text(), "com.example.other\n")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.binary.read_bytes(), b"original\n")
+        self.assertFalse((self.home / "registrations").exists())
+        self.assertEqual(list(self.app.parent.iterdir()), [self.app])
+
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / "registrations").exists())
+
     @unittest.skipUnless(MAC, "requires Darwin renamex_np")
     def test_clean_install_and_upgrade(self):
         result = self.package()
