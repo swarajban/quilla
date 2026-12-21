@@ -59,15 +59,21 @@ def verify(app, build, bundle, rehearsal):
         team = "8G7N7547R6"
         identifier = f"{team}.{bundle}"
         output("codesign", "--verify", "-R", f'anchor apple generic and certificate leaf[subject.OU] = "{team}"', app)
-        check(rights.get("keychain-access-groups") == [identifier], "Expected only the private app Keychain group")
         check(profile.is_file(), "Mac TestFlight requires an embedded provisioning profile")
         decoded = plistlib.loads(output("security", "cms", "-D", "-i", profile))
         check(decoded.get("TeamIdentifier") == [team], "Wrong provisioning team")
+        check(decoded.get("ApplicationIdentifierPrefix") == [team], "Mac app ID prefix must match the team")
         check(decoded["ExpirationDate"] > datetime.utcnow(), "Expired provisioning profile")
         for entitlements in (rights, decoded["Entitlements"]):
             check(entitlements.get("com.apple.application-identifier") == identifier, "Wrong Mac app ID")
             check(entitlements.get("com.apple.developer.team-identifier") == team, "Wrong team")
             check(not entitlements.get("com.apple.security.get-task-allow"), "Debuggable build")
+        check("*" not in identifier and rights.get("keychain-access-groups") == [identifier],
+              "Expected only the private app Keychain group")
+        grants = decoded["Entitlements"].get("keychain-access-groups")
+        check(isinstance(grants, list) and all(isinstance(grant, str) for grant in grants)
+              and any(grant == identifier or (grant.endswith(".*") and identifier.startswith(grant[:-1]))
+                      for grant in grants), "Provisioning profile does not authorize the private Keychain group")
         check("ProvisionedDevices" not in decoded and not decoded.get("ProvisionsAllDevices"),
               "Not an App Store distribution profile")
     print(f"Verified {bundle} 1.0 ({build}): native arm64, microphone, Core Audio taps and sandbox rights.")
