@@ -102,7 +102,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 8G7N7547R6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.swarajban.quilla.ios;
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(QUILLA_BUNDLE_ID:default=$(inherited))";
 			};
 			name = Debug;
 		};
@@ -113,7 +112,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 8G7N7547R6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.swarajban.quilla.ios;
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]" = "$(QUILLA_BUNDLE_ID:default=$(inherited))";
 			};
 			name = Release;
 		};
