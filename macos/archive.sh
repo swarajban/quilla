@@ -41,8 +41,9 @@ app="$archive/Products/Applications/Quilla.app"
 mkdir "$out/rehearsal"
 copy="$out/rehearsal/Quilla.app"
 ditto "$app" "$copy"
+plutil -remove keychain-access-groups -o "$out/rehearsal/AdHoc.entitlements" macos/Quilla.entitlements
 codesign --force --sign - --timestamp=none --options runtime \
-  --entitlements macos/Quilla.entitlements "$copy"
+  --entitlements "$out/rehearsal/AdHoc.entitlements" "$copy"
 python3 macos/verify.py "$copy" "$build" "$bundle" --rehearsal
 pkg="$out/rehearsal/Unsigned.pkg"
 productbuild --component "$copy" /Applications "$pkg"

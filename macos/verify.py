@@ -1,6 +1,7 @@
 import argparse
 import plistlib
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 
@@ -41,7 +42,8 @@ def verify(app, build, bundle, rehearsal):
     for symbol in (b"AVAudioEngine", b"AudioHardwareCreateProcessTap", b"AudioHardwareCreateAggregateDevice"):
         check(symbol in imports, f"Missing recorder dependency: {symbol.decode()}")
     output("codesign", "--verify", "--deep", "--strict", app)
-    rights = plistlib.loads(output("codesign", "--display", "--entitlements", "-", app))
+    rights = plistlib.loads(output("codesign", "--display", "--entitlements", "-", "--xml", app),
+                            fmt=plistlib.FMT_XML)
     required = {
         "com.apple.security." + name for name in (
             "app-sandbox", "device.microphone", "device.audio-input", "network.client",
@@ -56,9 +58,12 @@ def verify(app, build, bundle, rehearsal):
     else:
         team = "8G7N7547R6"
         identifier = f"{team}.{bundle}"
+        output("codesign", "--verify", "-R", f'anchor apple generic and certificate leaf[subject.OU] = "{team}"', app)
+        check(rights.get("keychain-access-groups") == [identifier], "Expected only the private app Keychain group")
         check(profile.is_file(), "Mac TestFlight requires an embedded provisioning profile")
         decoded = plistlib.loads(output("security", "cms", "-D", "-i", profile))
         check(decoded.get("TeamIdentifier") == [team], "Wrong provisioning team")
+        check(decoded["ExpirationDate"] > datetime.utcnow(), "Expired provisioning profile")
         for entitlements in (rights, decoded["Entitlements"]):
             check(entitlements.get("com.apple.application-identifier") == identifier, "Wrong Mac app ID")
             check(entitlements.get("com.apple.developer.team-identifier") == team, "Wrong team")
