@@ -36,12 +36,23 @@ jobs:
       - name: Test Meet speakers and the native Mac library
         env:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
-          QUILL_POINTER_RUNNER: ${{ runner.environment }}
         run: |
           swift test --only-use-versions-from-resolved-file
+          test -s "$QUILL_RENDER_DIR/interrupted.png"
+      - name: Exercise native pointer tracking in an active Mac window
+        timeout-minutes: 2
+        env:
+          QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
+          QUILL_POINTER_RUNNER: ${{ runner.environment }}
+        run: |
+          swiftc -swift-version 6 -target "$(uname -m)-apple-macosx15.0" -parse-as-library \
+            -I .build/debug/Modules -I .build/debug/FastClusterWrapper.build -I .build/debug/MachTaskSelfWrapper.build \
+            Tests/Mac/LibraryFixtures.swift Tests/MacPointerChecks.swift \
+            -Xlinker -filelist -Xlinker .build/debug/quill.product/Objects.LinkFileList -lc++ \
+            -o "$RUNNER_TEMP/quill-pointer-check"
+          "$RUNNER_TEMP/quill-pointer-check"
           test -s "$QUILL_RENDER_DIR/hover-transcript-light.png"
           test -s "$QUILL_RENDER_DIR/hover-summary-dark.png"
-          test -s "$QUILL_RENDER_DIR/interrupted.png"
       - name: Test Settings in an isolated AppKit process
         env:
           QUILL_SETTINGS_RENDER_DIR: ${{ runner.temp }}/mac-library
