@@ -224,6 +224,7 @@ struct SettingsView: View {
         Group {
             group("Speech to text") {
                 toggle("Transcribe meetings", $editor.draft.transcribe)
+                hint("New record-only meetings stay untranscribed. Older unfinished recordings without a policy can be processed at launch.")
                 Picker("Engine", selection: $editor.draft.engine) {
                     Text("xAI · Cloud").tag("xai")
                     Text("Parakeet · On device").tag("parakeet")

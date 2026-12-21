@@ -6,6 +6,8 @@ enum SettingsError: String, Error {
     case conflict = "Settings changed elsewhere. Close and reopen this window before saving."
     case busy = "Wait for recording, processing, sync or dictation to finish before saving."
     case credential = "Enter a key or token without spaces or control characters."
+    case credentialRole = "Use a different credential for each provider and a separate device token for the library."
+    case unavailable = "Can’t verify a saved Keychain credential. Check access before using another key or token."
     case keychain = "Keychain couldn’t save the credential. Check access and try again."
     case endpoint = "Use an HTTPS library URL without credentials, query or fragment."
     case token = "Add a valid device token before enabling sync."
@@ -193,6 +195,7 @@ struct SettingsDocument {
             guard !draft.hook.value.contains(where: { $0.isNewline || $0 == "\0" }) else { throw SettingsError.hook }
             put(nil, "on_stop", draft.hook.clear ? nil : draft.hook.value)
         }
+        try validateCredentials(draft)
         try validateSync(draft)
         update("library", "enabled", \.sync)
         update("library", "base_url", \.endpoint)
@@ -206,7 +209,6 @@ struct SettingsDocument {
                     put("mac_keychain", key.rawValue, nil)
                 }
                 if !edit.clear {
-                    guard Self.valid(edit.value) else { throw SettingsError.credential }
                     let id = UUID()
                     do { try vault.add(edit.value, id: id, for: key.rawValue) }
                     catch { throw SettingsError.keychain }
@@ -229,6 +231,34 @@ struct SettingsDocument {
 
     private static func valid(_ string: String) -> Bool {
         string.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    private func validateCredentials(_ draft: SettingsValues) throws {
+        var candidates = draft.credentials.compactMapValues { $0.clear || $0.value.isEmpty ? nil : $0.value }
+        let token = Credential.device_token
+        if draft.sync && (!initial.sync || draft.endpoint != initial.endpoint || candidates[token] != nil) {
+            if let override = token.override(in: environment), !override.isEmpty {
+                try validateRole(override, for: token, draft: draft)
+            }
+            if draft.credentials[token]?.changed != true {
+                candidates[token] = token.resolve(in: file.json, environment: [:], store: vault)
+            }
+        }
+        for (key, value) in candidates {
+            guard Self.valid(value) else { throw SettingsError.credential }
+            try validateRole(value, for: key, draft: draft)
+        }
+    }
+
+    private func validateRole(_ value: String, for key: Credential, draft: SettingsValues) throws {
+        guard key.accepts(value) else { throw SettingsError.credentialRole }
+        for other in Credential.allCases where other != key {
+            let stored = other.resolve(in: file.json, environment: [:], store: vault)
+            if has(other) && stored == nil { throw SettingsError.unavailable }
+            if value == stored || value == other.override(in: environment) || value == draft.credentials[other]?.value {
+                throw SettingsError.credentialRole
+            }
+        }
     }
 
     private func validateSync(_ draft: SettingsValues) throws {

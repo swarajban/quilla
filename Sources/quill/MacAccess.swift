@@ -52,6 +52,13 @@ enum Credential: String, CaseIterable {
     var group: String { self == .device_token ? "library" : "api_keys" }
     var variable: String { self == .device_token ? "QUILL_LIBRARY_TOKEN" : rawValue.uppercased() + "_API_KEY" }
 
+    func accepts(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        if lower.hasPrefix("xai-") { return self == .xai }
+        if lower.hasPrefix("sk-ant-") { return self == .anthropic }
+        return true
+    }
+
     func override(in environment: [String: String]) -> String? {
         guard let value = environment[variable], self == .device_token || !value.isEmpty else { return nil }
         return value

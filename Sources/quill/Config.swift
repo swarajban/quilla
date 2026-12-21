@@ -15,6 +15,7 @@ enum LibraryConfig: Sendable {
         guard let raw = settings["base_url"] as? String,
               let url = Self.validURL(raw),
               let token = tokenOverride ?? settings["device_token"] as? String,
+              Credential.device_token.accepts(token),
               !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) })
         else {
             self = .invalid
@@ -77,11 +78,21 @@ enum Config {
     }
 
     static func library() -> LibraryConfig {
-        let json = load() ?? [:]
+        library(json: load() ?? [:], environment: ProcessInfo.processInfo.environment, store: MacKeychain())
+    }
+
+    static func library(json: [String: Any], environment: [String: String], store: any CredentialStore) -> LibraryConfig {
         let library = json["library"] as? [String: Any]
         guard library?["enabled"] as? Bool == true else { return .disabled }
-        return LibraryConfig(library, tokenOverride: Credential.device_token.resolve(
-            in: json, environment: ProcessInfo.processInfo.environment, store: MacKeychain()))
+        let config = LibraryConfig(library, tokenOverride: Credential.device_token.resolve(
+            in: json, environment: environment, store: store))
+        if case .enabled(_, let token) = config {
+            for provider in [Credential.xai, .anthropic] {
+                if token == provider.override(in: environment)
+                    || token == provider.resolve(in: json, environment: [:], store: store) { return .invalid }
+            }
+        }
+        return config
     }
 
     /// Shell command to spawn after each session's transcript is written (or

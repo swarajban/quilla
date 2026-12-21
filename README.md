@@ -47,6 +47,15 @@ download a model, run a hook or move meetings.
   including cloud transcription, sync retries and missing summary mirrors.
 - **Transcription** and **Summaries** — choose engines, language, key terms,
   streaming, provider, model and instructions. Apply on the next recording.
+  New sessions remember whether they were record-only, on-device or cloud.
+  Turning transcription back on won't send record-only meetings for processing.
+  Resume requires the same transcription mode; start a new meeting instead
+  to switch. Pending transcription waits for the original mode at launch.
+  Older unmarked sessions can't distinguish an intentional opt-out from an
+  interrupted job. As before, those without a transcript may be processed
+  on launch when transcription is enabled. Keep transcription off or use a
+  separate root if that history should stay private. User-configured shell
+  hooks still run after recording, even with transcription off.
 - **Library Sync** — set an HTTPS destination and a distinct device token.
   To change destinations, replace the token or disable sync and clear it.
   Remove any `QUILL_LIBRARY_TOKEN` override first. See [sync](docs/mac-library-sync.md).

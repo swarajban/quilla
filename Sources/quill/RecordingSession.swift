@@ -1,5 +1,18 @@
 import Foundation
 
+enum TranscriptionPolicy: String, Sendable {
+    case recordOnly, xai, parakeet
+
+    static var current: Self {
+        guard Config.transcriptionEnabled() else { return .recordOnly }
+        return Config.transcriptionEngine() == "xai" ? .xai : .parakeet
+    }
+
+    func permits(_ recorded: Self?) -> Bool {
+        self != .recordOnly && (recorded == nil || recorded == self)
+    }
+}
+
 /// One meeting recording: a timestamped folder holding two independent tracks
 /// (mic = you, system = them) plus a meta.json written on clean stop. Tracks
 /// are separate on purpose — whisper does better on clean single-source audio,
@@ -8,6 +21,8 @@ final class RecordingSession: @unchecked Sendable {
     let dir: URL
     let startedAt = Date()
     let meet: Bool
+    let policy: TranscriptionPolicy
+    enum ResumeError: Error { case incompatiblePolicy }
 
     private let mic = MicRecorder()
     private let system = SystemAudioRecorder()
@@ -37,8 +52,10 @@ final class RecordingSession: @unchecked Sendable {
     /// Create the session folder under `root` (e.g. `2026-08-06-1430` or
     /// `2026-08-06-1430-team-sync` when named, suffixed on collision) without
     /// starting capture yet.
-    init(root: URL, name: String? = nil, meet: Bool = false) throws {
+    init(root: URL, name: String? = nil, meet: Bool = false, policy: TranscriptionPolicy = .current,
+         sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
         self.meet = meet
+        self.policy = policy
         let base = Self.folderBase(for: name, at: startedAt)
         var candidate = root.appendingPathComponent(base, isDirectory: true)
         var n = 2
@@ -49,7 +66,7 @@ final class RecordingSession: @unchecked Sendable {
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         dir = candidate
         resumeOriginStart = nil
-        library = Config.library().destination.map {
+        library = policy == .recordOnly ? nil : sync().destination.map {
             LibraryMeeting(id: UUID(), destination: $0, title: Self.name(from: base) ?? "Meeting")
         }
     }
@@ -58,20 +75,18 @@ final class RecordingSession: @unchecked Sendable {
     /// as `mic.r1.caf`/`system.r1.caf` (suffix bumps per resume), meta.json
     /// gains track entries on stop, and the transcript/summary artifacts are
     /// cleared so the post-stop pipeline reprocesses the whole meeting.
-    init(resumeInto existing: URL) throws {
+    init(resumeInto existing: URL, policy: TranscriptionPolicy = .current,
+         sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
         dir = existing
-        // The original session clock anchors the resumed tracks' offsets.
-        var origin: Date?
-        var isMeet = false
-        if let data = try? Data(contentsOf: existing.appendingPathComponent("meta.json")),
-           let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let started = meta["started"] as? String {
-            origin = ISO8601DateFormatter().date(from: started)
-            isMeet = meta["google_meet"] as? Bool == true
-        }
-        meet = isMeet
+        self.policy = policy
+        let data = try Data(contentsOf: existing.appendingPathComponent("meta.json"))
+        guard let meta = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let started = meta["started"] as? String, let origin = ISO8601DateFormatter().date(from: started),
+              meta["transcription_policy"] as? String == policy.rawValue
+        else { throw ResumeError.incompatiblePolicy }
+        meet = meta["google_meet"] as? Bool == true
         resumeOriginStart = origin
-        library = LibraryMeeting.resuming(in: existing, config: Config.library())
+        library = policy == .recordOnly ? nil : LibraryMeeting.resuming(in: existing, config: sync())
 
         var n = 1
         while FileManager.default.fileExists(
@@ -145,7 +160,7 @@ final class RecordingSession: @unchecked Sendable {
         // Sinks attach before start so the recorders set up their converter
         // chains; the streaming client itself connects lazily on first audio
         // (the track's sample rate doesn't exist before engine start).
-        if Config.transcriptionEnabled(), Config.transcriptionStreaming(), Config.transcriptionEngine() == "xai" {
+        if policy == .xai, Config.transcriptionStreaming() {
             let previous = meet && resumeOriginStart != nil ? try? Transcript.read(dir) : nil
             let stream = StreamingSession(dir: dir, meet: meet, previousVoices: previous?.voiceCount ?? 0)
             mic.pcm16Sink = stream.attach(track: micFile) { [weak mic] in
@@ -228,6 +243,7 @@ final class RecordingSession: @unchecked Sendable {
                 ],
             ]
         }
+        meta["transcription_policy"] = policy.rawValue
         if meet { meta["google_meet"] = true }
         if let library, library.destination == Config.library().destination {
             meta["library"] = library.metadata
@@ -237,13 +253,13 @@ final class RecordingSession: @unchecked Sendable {
             options: [.prettyPrinted, .sortedKeys]
         ) {
             do {
-                if meet, resumeOriginStart != nil,
+                if policy != .recordOnly, meet, resumeOriginStart != nil,
                    let previous = try? Transcript.read(dir), previous.meetTrackCount != nil {
                     try JSONEncoder().encode(previous).write(
                         to: dir.appendingPathComponent("transcript.previous.json"), options: .atomic)
                 }
                 try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
-                if resumeOriginStart != nil {
+                if resumeOriginStart != nil, policy != .recordOnly {
                     for artifact in ["transcript.json", "transcript.md", "summary.md"] {
                         try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
                     }

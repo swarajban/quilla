@@ -294,6 +294,12 @@ final class AppController {
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
                 ?? RecordingSession(root: root, name: name, meet: meet)
+        } catch RecordingSession.ResumeError.incompatiblePolicy {
+            let alert = NSAlert()
+            alert.messageText = "This meeting uses different transcription settings."
+            alert.informativeText = "Restore the original transcription switch and engine, or start a new meeting. The previous recording and notes are unchanged."
+            alert.runModal()
+            return
         } catch {
             startFailed(error)
             return
@@ -509,7 +515,7 @@ final class AppController {
         liveRead?.cancel()
         liveRead = nil
         resumable = (dir: session.dir, stoppedAt: Date())
-        library.stopped(processing: Config.transcriptionEnabled())
+        library.stopped(processing: session.policy != .recordOnly)
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.resumeLabelText() == nil { self?.library.resumable = nil }
@@ -522,7 +528,7 @@ final class AppController {
         Task { [transcription] in
             defer { pendingTasks -= 1 }
             await session.finishStreaming()
-            await transcription.enqueue(dir)
+            await transcription.enqueue(dir, policy: session.policy)
         }
     }
 

@@ -146,6 +146,62 @@ private final class SettingsFixture {
         #expect(changed)
     }
 
+    @Test func credentialRoles() throws {
+        let fixture = try SettingsFixture()
+        let doc = try fixture.open()
+        let shared = UUID().uuidString
+        for provider in [Credential.xai, .anthropic] {
+            var draft = doc.initial
+            draft.credentials[.device_token] = SecretEdit(value: shared)
+            draft.credentials[provider] = SecretEdit(value: shared)
+            #expect(throws: SettingsError.credentialRole) { try fixture.save(doc, draft) }
+            draft.credentials[provider] = nil
+            let overridden = try fixture.open([provider.variable: shared])
+            #expect(throws: SettingsError.credentialRole) { try fixture.save(overridden, draft) }
+            draft.credentials = [provider: SecretEdit(value: shared)]
+            let tokenOverride = try fixture.open(["QUILL_LIBRARY_TOKEN": shared])
+            #expect(throws: SettingsError.credentialRole) { try fixture.save(tokenOverride, draft) }
+        }
+        for prefix in ["XAI-", "sk-ant-"] {
+            var draft = doc.initial
+            draft.credentials[.device_token] = SecretEdit(value: prefix + UUID().uuidString)
+            #expect(throws: SettingsError.credentialRole) { try fixture.save(doc, draft) }
+        }
+        #expect(fixture.vault.items.withLock { $0.isEmpty })
+        #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
+
+        var provider = doc.initial
+        provider.credentials[.xai] = SecretEdit(value: shared)
+        try fixture.save(doc, provider)
+        let saved = try fixture.open(["XAI_API_KEY": UUID().uuidString])
+        var token = saved.initial
+        token.credentials[.device_token] = SecretEdit(value: shared)
+        #expect(throws: SettingsError.credentialRole) { try fixture.save(saved, token) }
+        #expect(fixture.vault.items.withLock { $0.count } == 1)
+        #expect(try Data(contentsOf: fixture.url) == saved.file.original)
+    }
+
+    @Test func legacyCollisionCannotEnableSyncButAllowsUnrelatedChanges() throws {
+        let shared = UUID().uuidString
+        let fixture = try SettingsFixture(["api_keys": ["anthropic": shared],
+            "library": ["device_token": shared, "base_url": "https://library.invalid"]])
+        let doc = try fixture.open()
+        var draft = doc.initial
+        draft.sync = true
+        #expect(throws: SettingsError.credentialRole) { try fixture.save(doc, draft) }
+        draft.sync = false
+        draft.voice = true
+        try fixture.save(doc, draft)
+        var json = try fixture.open().file.json
+        var library = try #require(json["library"] as? [String: Any])
+        library["enabled"] = true
+        json["library"] = library
+        #expect(Config.library(json: json, environment: [:], store: fixture.vault).destination == nil)
+        json["api_keys"] = nil
+        #expect(Config.library(json: json, environment: ["XAI_API_KEY": shared], store: fixture.vault).destination == nil)
+        #expect(Config.library(json: json, environment: [:], store: fixture.vault).destination != nil)
+    }
+
     @Test func invalidAndConflictingEdits() throws {
         let fixture = try SettingsFixture()
         let doc = try fixture.open()
@@ -190,6 +246,62 @@ private final class SettingsFixture {
         #expect(access.recordings?.lastPathComponent == "R" && access.notes?.lastPathComponent == "N")
         let denied = FolderAccess(json: json) { _, _ in throw SettingsError.bookmark }
         #expect(denied.failed && denied.recordings == nil && denied.notes == nil)
+    }
+
+    @Test func recordOnlySurvivesResumeAndRelaunch() throws {
+        let fixture = try SettingsFixture()
+        let session = try RecordingSession(root: fixture.root, policy: .recordOnly,
+            sync: .enabled(baseURL: URL(string: "https://library.invalid")!, token: UUID().uuidString))
+        session.stop()
+        let dir = session.dir
+        let resumed = try RecordingSession(resumeInto: dir, policy: .recordOnly, sync: .disabled)
+        resumed.stop()
+        let meta = try SessionMeta.read(from: dir)
+        #expect(meta.policy == .recordOnly && meta.tracks.count == 4)
+        let json = try JSONSerialization.jsonObject(with: meta.snapshot) as? [String: Any]
+        #expect(json?["library"] == nil)
+        for policy in [TranscriptionPolicy.xai, .parakeet] {
+            #expect(TranscriptionCoordinator.pending([dir], policy: policy).isEmpty)
+            #expect(!policy.permits(meta.policy))
+            #expect(throws: RecordingSession.ResumeError.incompatiblePolicy) {
+                _ = try RecordingSession(resumeInto: dir, policy: policy, sync: .disabled)
+            }
+        }
+        #expect(meta.isCurrent(in: dir))
+    }
+
+    @Test func mixedResumePreservesExistingFiles() throws {
+        let fixture = try SettingsFixture()
+        let session = try RecordingSession(root: fixture.root, policy: .xai, sync: .disabled)
+        session.stop()
+        let dir = session.dir
+        let meta = try SessionMeta.read(from: dir)
+        let artifacts = ["transcript.json", "transcript.md", "summary.md", "mic.caf", "system.caf"]
+        for file in artifacts { try Data(file.utf8).write(to: dir.appendingPathComponent(file)) }
+        for policy in [TranscriptionPolicy.recordOnly, .parakeet] {
+            #expect(throws: RecordingSession.ResumeError.incompatiblePolicy) {
+                _ = try RecordingSession(resumeInto: dir, policy: policy, sync: .disabled)
+            }
+        }
+        #expect(meta.isCurrent(in: dir))
+        for file in artifacts { #expect(try Data(contentsOf: dir.appendingPathComponent(file)) == Data(file.utf8)) }
+    }
+
+    @Test func recoveryRespectsOriginalEngineAndLegacyFolders() throws {
+        let fixture = try SettingsFixture()
+        let local = try RecordingSession(root: fixture.root, policy: .parakeet, sync: .disabled)
+        let cloud = try RecordingSession(root: fixture.root, policy: .xai, sync: .disabled)
+        local.stop()
+        cloud.stop()
+        let entries = [local.dir, cloud.dir]
+        #expect(TranscriptionCoordinator.pending(entries, policy: .parakeet) == [local.dir])
+        #expect(TranscriptionCoordinator.pending(entries, policy: .xai) == [cloud.dir])
+        #expect(TranscriptionCoordinator.pending(entries, policy: .recordOnly).isEmpty)
+        let metadata = local.dir.appendingPathComponent("meta.json")
+        try Data(#"{"files":{"mic":"mic.caf"}}"#.utf8).write(to: metadata)
+        #expect(TranscriptionCoordinator.pending([local.dir], policy: .xai) == [local.dir])
+        try Data(#"{"files":{},"transcription_policy":"unknown"}"#.utf8).write(to: metadata)
+        #expect(TranscriptionCoordinator.pending([local.dir], policy: .xai).isEmpty)
     }
 
     @MainActor @Test func nativeSettings() async throws {

@@ -39,8 +39,8 @@ actor TranscriptionCoordinator {
 
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
-    func enqueue(_ sessionDir: URL) {
-        guard Config.transcriptionEnabled() else {
+    func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
+        guard policy != .recordOnly else {
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
             runHook(for: sessionDir)
             return
@@ -53,21 +53,15 @@ actor TranscriptionCoordinator {
     /// but were never transcribed. Folder names sort chronologically, so
     /// oldest-first is a name sort.
     func resumePending(root: URL) async {
-        let transcribe = Config.transcriptionEnabled()
-        guard transcribe || Config.library().destination != nil else { return }
+        let policy = TranscriptionPolicy.current
+        guard policy != .recordOnly || Config.library().destination != nil else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil
         ) else { return }
         await library.resumePending(entries)
-        guard transcribe else { return }
+        guard policy != .recordOnly else { return }
 
-        let fm = FileManager.default
-        let pending = entries
-            .filter {
-                fm.fileExists(atPath: $0.appendingPathComponent("meta.json").path)
-                    && !fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
-            }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let pending = Self.pending(entries, policy: policy)
         for dir in pending where !queue.contains(dir) {
             queue.append(dir)
         }
@@ -78,6 +72,14 @@ actor TranscriptionCoordinator {
         }
         backfillNotes(in: root, entries: entries)
         drainIfIdle()
+    }
+
+    static func pending(_ entries: [URL], policy: TranscriptionPolicy) -> [URL] {
+        entries.filter {
+            guard !FileManager.default.fileExists(atPath: $0.appendingPathComponent("transcript.json").path),
+                  let meta = try? SessionMeta.read(from: $0) else { return false }
+            return policy.permits(meta.policy)
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     /// Notes mirroring only ever runs inside `transcribe()`, which skips
@@ -149,7 +151,9 @@ actor TranscriptionCoordinator {
         }
 
         let meta = try SessionMeta.read(from: dir)
-        let engine = try await preparedEngine()
+        let policy = TranscriptionPolicy.current
+        guard policy.permits(meta.policy) else { return false }
+        let engine = try await preparedEngine(policy)
         let transcript = await assemble(dir, meta: meta, engine: engine)
         guard meta.isCurrent(in: dir) else { return false }
         await library.prepare(dir)
@@ -266,24 +270,23 @@ actor TranscriptionCoordinator {
         }
     }
 
-    private func preparedEngine() async throws -> TranscriptionEngine {
-        if let engine { return engine }
+    private func preparedEngine(_ policy: TranscriptionPolicy) async throws -> TranscriptionEngine {
+        if let engine, engine.name == policy.rawValue { return engine }
+        await engine?.release()
+        self.engine = nil
         let engine: TranscriptionEngine
-        switch Config.transcriptionEngine() {
-        case "xai":
+        switch policy {
+        case .xai:
             engine = XAISttEngine()
-        case "parakeet":
+        case .parakeet:
             if !Config.transcriptionKeyTerms().isEmpty {
                 FileHandle.standardError.write(Data(
                     "note: transcription.key_terms ignored — Parakeet cannot accept vocabulary hints\n".utf8
                 ))
             }
             engine = ParakeetEngine()
-        default:
-            FileHandle.standardError.write(Data(
-                "warning: unknown transcription engine \"\(Config.transcriptionEngine())\" — using parakeet\n".utf8
-            ))
-            engine = ParakeetEngine()
+        case .recordOnly:
+            throw CancellationError()
         }
         try await engine.prepare()
         self.engine = engine
@@ -416,6 +419,7 @@ struct SessionMeta {
     let tracks: [Track]
     let snapshot: Data
     let meet: Bool
+    let policy: TranscriptionPolicy?
 
     func isCurrent(in dir: URL) -> Bool {
         (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
@@ -461,6 +465,8 @@ struct SessionMeta {
                 ))
             }
         }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true)
+        let policy = (json["transcription_policy"] as? String).flatMap(TranscriptionPolicy.init(rawValue:))
+        guard json["transcription_policy"] == nil || policy != nil else { throw MetaError.unreadable(url) }
+        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true, policy: policy)
     }
 }
