@@ -35,7 +35,7 @@ struct MeetSpeakerEditor: View {
             Text("Check the quotes before naming a voice. Separate turns that don’t belong. Leave a name blank to keep it anonymous.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Import Meet .txt…", action: importTranscript)
+                Button("Import Meet .txt…", action: importTranscript).pointingHand()
                 Text(status).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -55,7 +55,7 @@ struct MeetSpeakerEditor: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.pointingHand().keyboardShortcut(.cancelAction)
                 Button("Save names") {
                     do {
                         _ = try review.edits.edited()
@@ -63,7 +63,7 @@ struct MeetSpeakerEditor: View {
                     } catch {
                         status = error.localizedDescription
                     }
-                }.keyboardShortcut(.defaultAction).disabled(review.edits.groups.isEmpty)
+                }.pointingHand().keyboardShortcut(.defaultAction).disabled(review.edits.groups.isEmpty)
             }
         }.padding(20)
     }
@@ -87,7 +87,7 @@ struct MeetSpeakerEditor: View {
             Button(count == 1 ? "Review 1 turn" : "Review \(count) turns",
                    systemImage: open ? "chevron.down" : "chevron.right") {
                 if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
-            }.buttonStyle(.link)
+            }.buttonStyle(.link).pointingHand()
             if open {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(group.turns, id: \.self) { i in
@@ -96,10 +96,10 @@ struct MeetSpeakerEditor: View {
                             if review.edits.exceptions[i] != nil {
                                 nameField(.turn(i))
                                 if group.id != 0 {
-                                    Button("Rejoin voice") { review.edits.exceptions[i] = nil }
+                                    Button("Rejoin voice") { review.edits.exceptions[i] = nil }.pointingHand()
                                 }
                             } else {
-                                Button("Separate this turn") { review.edits.exceptions[i] = "" }
+                                Button("Separate this turn") { review.edits.exceptions[i] = "" }.pointingHand()
                             }
                         }
                     }
@@ -128,7 +128,7 @@ struct MeetSpeakerEditor: View {
         })
         TextField("Name", text: name).textFieldStyle(.roundedBorder)
         if let suggestion = suggestions[target], suggestion.name != name.wrappedValue {
-            Button("Use \(suggestion.name)") { name.wrappedValue = suggestion.name }.lineLimit(1)
+            Button("Use \(suggestion.name)") { name.wrappedValue = suggestion.name }.pointingHand().lineLimit(1)
         }
     }
 

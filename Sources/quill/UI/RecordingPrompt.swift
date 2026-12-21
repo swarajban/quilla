@@ -53,7 +53,7 @@ struct RecordingPrompt: View {
                 if !names.isEmpty {
                     Menu("Recent") {
                         ForEach(names, id: \.self) { name in Button(name) { options.name = name } }
-                    }.fixedSize()
+                    }.fixedSize().pointingHand()
                 }
             }
             Picker("Microphone", selection: $options.mic) {
@@ -62,18 +62,18 @@ struct RecordingPrompt: View {
                     Text("Selected mic offline · use default").tag(Optional(mic))
                 }
                 ForEach(inputs, id: \.uid) { input in Text(input.name).tag(Optional(input.uid)) }
-            }
+            }.pointingHand()
             if canSeparate {
                 Toggle("Google Meet — separate remote speakers", isOn: $options.meet)
-                    .toggleStyle(.switch).controlSize(.small)
+                    .toggleStyle(.switch).controlSize(.small).pointingHand()
             }
             Text("Quilla records your microphone and all Mac audio. Make sure everyone agrees before you start. \(processing)")
                 .foregroundStyle(Color.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.pointingHand().keyboardShortcut(.cancelAction)
                 Button("Start recording") { NSApp.stopModal(withCode: .OK) }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent).pointingHand().keyboardShortcut(.defaultAction)
             }.controlSize(.large)
         }
         .padding([.horizontal, .bottom], 26).padding(.top, 8).frame(width: 440).background(Color.paper.ignoresSafeArea())

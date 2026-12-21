@@ -226,6 +226,9 @@ private struct Fixtures {
     library.copied = false
     try await render("light")
     try await render("dark", dark: true)
+    if ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+        try await checkPointers(window, library: library) { try snapshot(view, name: $0) }
+    }
     try await render("compact", small: true)
     let find = try #require(app.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Find in Transcript"))
     let action = try #require(find.action)
@@ -273,4 +276,74 @@ private struct Fixtures {
     delegate.prepareToQuit = { true }
     #expect(delegate.applicationShouldTerminate(app) == .terminateNow)
     window.close()
+}
+
+@MainActor private func checkPointers(_ window: NSWindow, library: MeetingLibrary,
+                                     snapshot: (String) throws -> Void) async throws {
+    let app = NSApplication.shared
+    let view = try #require(window.contentView)
+    let screen = try #require(NSScreen.screens.first)
+    let original = NSEvent.mouseLocation
+    func warp(_ p: NSPoint) {
+        CGWarpMouseCursorPosition(CGPoint(x: p.x, y: screen.frame.maxY - p.y))
+    }
+    defer { warp(original) }
+    func settle() async throws {
+        for _ in 0..<6 {
+            while let event = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+                app.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    func check(_ control: String, hand: Bool) {
+        let cursor = NSCursor.current
+        print("Pointer at \(control): \(cursor), active=\(app.isActive), key=\(window.isKeyWindow)")
+        #expect((cursor == NSCursor.pointingHand) == hand, "\(control)")
+    }
+    func move(_ control: String, _ x: CGFloat, _ y: CGFloat, hand: Bool = true) async throws {
+        let location = NSPoint(x: x, y: view.bounds.height - y)
+        warp(window.convertPoint(toScreen: location))
+        let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 0, pressure: 0))
+        app.sendEvent(event)
+        try await settle()
+        check(control, hand: hand)
+    }
+    try await settle()
+    for dark in [false, true] {
+        let mode = dark ? "dark" : "light"
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        try await move("Summary icon", 369, 204)
+        try snapshot("hover-summary-selected-\(mode)")
+        try await move("Transcript padding", 514, 187)
+        try snapshot("hover-transcript-\(mode)")
+        try await move("Transcript label", 525, 204)
+        library.showTranscript = true
+        try await settle()
+        check("Transcript selected", hand: true)
+        try await move("Summary label", 411, 204)
+        try snapshot("hover-summary-\(mode)")
+        library.showTranscript = false
+        try await move("Space between tabs", 459, 204, hand: false)
+    }
+    try await move("Copy", 1028, 204)
+    try await move("Meeting title", 462, 106, hand: false)
+    try await move("Record", 110, 116)
+    library.readOnly = true
+    try await settle()
+    check("Disabled Record", hand: false)
+    library.readOnly = false
+    try await settle()
+    check("Enabled Record", hand: true)
+    try await move("Search", 110, 166, hand: false)
+    try await move("Meeting row", 115, 310)
+    library.select(library.results.last?.id)
+    try await settle()
+    try await move("Scrolled meeting row", 120, 560)
+    library.select(library.results.first?.id)
+    try await move("Outside window", -10, 300, hand: false)
+    try await eventually { library.document?.summary == summary }
 }

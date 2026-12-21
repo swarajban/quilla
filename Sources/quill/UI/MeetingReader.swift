@@ -26,7 +26,7 @@ struct MeetingReader: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Show local files in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting(meeting.recoveryFiles)
-                        }.buttonStyle(.link)
+                        }.buttonStyle(.link).pointingHand()
                     }
                     .foregroundStyle(Color.rust).padding(.vertical, 12)
                 } else if live == nil, document?.previousRevision == true {
@@ -68,13 +68,13 @@ struct MeetingReader: View {
                 Spacer()
                 if !meeting.interrupted && library.resumable == meeting.id && !library.starting {
                     Button("Resume", systemImage: "play.fill", action: library.resume)
-                        .help("Continue this meeting in the same folder")
+                        .pointingHand().help("Continue this meeting in the same folder")
                 }
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
                 } label: {
                     Image(systemName: "folder").font(.system(size: 14))
-                }.foregroundStyle(Color.muted).accessibilityLabel("Show in Finder").help("Show in Finder")
+                }.pointingHand().foregroundStyle(Color.muted).accessibilityLabel("Show in Finder").help("Show in Finder")
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.rust)
             .buttonStyle(.plain)
@@ -96,8 +96,12 @@ struct MeetingReader: View {
     private var actions: some View {
         HStack(spacing: 22) {
             if live == nil {
-                tab("Summary", "text.alignleft", transcript: false)
-                tab("Transcript", "waveform", transcript: true)
+                ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript) {
+                    library.showTranscript = false
+                }
+                ReaderTab(name: "Transcript", symbol: "waveform", current: transcript) {
+                    library.showTranscript = true
+                }
             } else {
                 Label("Live transcript", systemImage: "waveform")
                     .foregroundStyle(Color.rust).fontWeight(.semibold)
@@ -107,6 +111,7 @@ struct MeetingReader: View {
                         follow.toggle()
                     }
                     .foregroundStyle(follow ? Color.sage : Color.muted)
+                    .pointingHand()
                     .help("Scroll to the latest words as they arrive")
                 }
             }
@@ -114,7 +119,7 @@ struct MeetingReader: View {
             if !meeting.interrupted && document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
-                    .help("Review Google Meet speaker names")
+                    .pointingHand().help("Review Google Meet speaker names")
             }
             Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
                 library.copyContent()
@@ -124,25 +129,10 @@ struct MeetingReader: View {
                 try? await Task.sleep(for: .seconds(1.6))
                 library.copied = false
             }
-            .disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
+            .pointingHand().disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
             .help(transcript ? "Copy full transcript (⇧⌘C)" : "Copy summary (⇧⌘C)")
         }
         .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).frame(height: 44)
-    }
-
-    private func tab(_ name: String, _ symbol: String, transcript: Bool) -> some View {
-        let current = self.transcript == transcript
-        return Button {
-            library.showTranscript = transcript
-        } label: {
-            Label(name, systemImage: symbol)
-                .fontWeight(current ? .semibold : .medium)
-                .frame(height: 44)
-                .foregroundStyle(current ? Color.rust : Color.muted)
-                .overlay(alignment: .bottom) { if current { Color.rust.frame(height: 2) } }
-                .contentShape(Rectangle())
-        }
-        .accessibilityAddTraits(current ? .isSelected : [])
     }
 
     private var transcriptView: some View {
@@ -183,9 +173,37 @@ struct MeetingReader: View {
             if live == nil && !processing && !meeting.interrupted {
                 Button("Show recording in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
-                }.buttonStyle(.link)
+                }.buttonStyle(.link).pointingHand()
             }
         }.foregroundStyle(Color.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ReaderTab: View {
+    let name: String
+    let symbol: String
+    let current: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Label(name, systemImage: symbol)
+                .fontWeight(current ? .semibold : .medium)
+                .frame(height: 44)
+                .foregroundStyle(current ? Color.rust : hovered ? Color.type : Color.muted)
+                .overlay(alignment: .bottom) { if current { Color.rust.frame(height: 2) } }
+                .padding(.horizontal, 7)
+                .background {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill((current ? Color.rust : Color.muted).opacity(hovered ? 0.16 : 0))
+                        .padding(.vertical, 6)
+                }
+                .contentShape(Rectangle())
+        }
+        .pointingHand().onHover { hovered = $0 }
+        .padding(.horizontal, -7)
+        .accessibilityAddTraits(current ? .isSelected : [])
     }
 }
 
