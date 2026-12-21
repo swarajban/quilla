@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+
+out=${1:?Expected an absolute path for a new output directory}
+build=${2:?Expected a positive build number}
+bundle=${3-com.swarajban.quilla.ios}
+if [[ $# -gt 3 || $out != /* || ! $build =~ ^[1-9][0-9]{0,3}$ ||
+      ! $bundle =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$ ||
+      $(printf %s "$bundle" | tr '[:upper:]' '[:lower:]') == com.swarajban.quill ]]; then
+  echo "Expected a new absolute directory, build 1–9999 and a non-legacy bundle ID." >&2
+  exit 1
+fi
+git diff --quiet HEAD -- macos Sources/quill bin/Quilla.icns Package.resolved Package.swift || {
+  echo "Commit Mac source and packaging changes first. Only tracked HEAD files are built." >&2
+  exit 1
+}
+mkdir "$out"
+sha=$(git rev-parse HEAD)
+echo "$sha" > "$out/commit"
+mkdir "$out/source"
+git archive "$sha" -- 'Sources/quill/*.swift' Sources/quill/Info.plist bin/Quilla.icns \
+  Package.resolved macos | tar -x -C "$out/source"
+cd "$out/source"
+project=macos/Quilla.xcodeproj
+lockdir=$project/project.xcworkspace/xcshareddata/swiftpm
+mkdir -p "$lockdir"
+cp Package.resolved "$lockdir/"
+archive="$out/Quilla.xcarchive"
+
+xcodebuild -version
+xcodebuild -quiet -project "$project" -scheme QuillaMac -configuration Release \
+  -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
+  -derivedDataPath "$out/DerivedData" -archivePath "$archive" \
+  CODE_SIGNING_ALLOWED=NO QUILLA_BUNDLE_ID="$bundle" CURRENT_PROJECT_VERSION="$build" archive
+cmp Package.resolved "$lockdir/Package.resolved"
+app="$archive/Products/Applications/Quilla.app"
+[[ ! -e "$app/Contents/embedded.provisionprofile" && ! -e "$app/Contents/_CodeSignature" ]]
+
+mkdir "$out/rehearsal"
+copy="$out/rehearsal/Quilla.app"
+ditto "$app" "$copy"
+codesign --force --sign - --timestamp=none --options runtime \
+  --entitlements macos/Quilla.entitlements "$copy"
+python3 macos/verify.py "$copy" "$build" "$bundle" --rehearsal
+pkg="$out/rehearsal/Unsigned.pkg"
+productbuild --component "$copy" /Applications "$pkg"
+pkgutil --expand-full "$pkg" "$out/rehearsal/expanded"
+payload=$(find "$out/rehearsal/expanded" -name Quilla.app -type d)
+cmp "$copy/Contents/MacOS/Quilla" "$payload/Contents/MacOS/Quilla"
+codesign --verify --deep --strict "$payload"
+echo "Rehearsed $sha, $bundle ($build): unsigned archive and local package only."

@@ -1,0 +1,34 @@
+name: Mac distribution preflight
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mac-archive.yml
+      - macos/**
+      - Sources/quill/**
+      - Package.swift
+      - Package.resolved
+      - bin/Quilla.icns
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Rehearse unsigned native Mac archive and installer layout
+        run: |
+          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER"
+          app="$RUNNER_TEMP/QuillaMac/rehearsal/Quilla.app"
+          "$app/Contents/MacOS/Quilla" run --help | grep -F -- --background
+          iconutil -c iconset "$app/Contents/Resources/Quilla.icns" -o "$RUNNER_TEMP/Quilla.iconset"
+          test -s "$RUNNER_TEMP/Quilla.iconset/icon_512x512@2x.png"
+          plutil -lint macos/ExportOptions.plist
+          test "$(plutil -extract destination raw macos/ExportOptions.plist)" = export
+          test "$(plutil -extract testFlightInternalTestingOnly raw macos/ExportOptions.plist)" = true
+          test "$(plutil -extract manageAppVersionAndBuildNumber raw macos/ExportOptions.plist)" = false
