@@ -45,17 +45,32 @@ final class DictationController {
     /// parakeet's model load is far too expensive to repeat per utterance.
     private var engine: (any TranscriptionEngine)?
 
+    private let paste: (String) -> Bool
+    private let notify: (String, String) -> Void
+    private let diagnostics: FileHandle
+
+    init(
+        paste: @escaping (String) -> Bool = Paster.paste,
+        notify: @escaping (String, String) -> Void = notifyUser,
+        diagnostics: FileHandle = .standardError
+    ) {
+        self.paste = paste
+        self.notify = notify
+        self.diagnostics = diagnostics
+    }
+
+    private func log(_ message: StaticString) {
+        diagnostics.write(Data("\(message)\n".utf8))
+    }
+
     /// Install the hotkey, retrying while permissions are pending. First
     /// launch typically fails (Input Monitoring not yet granted); the user
     /// grants it in System Settings minutes later, and the poll picks that up
     /// without a daemon restart. If macOS kills the process on grant instead,
     /// the LaunchAgent's KeepAlive brings us right back.
     func start() {
-        let hotkeyName = Config.dictationHotkey()
-        if hotkeyName != "right_option" {
-            FileHandle.standardError.write(Data(
-                "dictation: hotkey \"\(hotkeyName)\" is not supported — using right-option hold\n".utf8
-            ))
+        if Config.dictationHotkey() != "right_option" {
+            log("dictation: unsupported hotkey — using right-option hold")
         }
         hotkey.onDown = { [weak self] in
             MainActor.assumeIsolated { self?.startCapture() }
@@ -97,10 +112,7 @@ final class DictationController {
     }
 
     private func hotkeyWaiting() {
-        FileHandle.standardError.write(Data((
-            "dictation: waiting for Input Monitoring permission "
-                + "(System Settings → Privacy & Security) — retrying every 10s, no restart needed\n"
-        ).utf8))
+        log("dictation: waiting for Input Monitoring permission (System Settings → Privacy & Security) — retrying every 10s, no restart needed")
         onStatus?("dictation: waiting for Input Monitoring permission…")
         retryTimer?.invalidate()
         retryTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -115,7 +127,7 @@ final class DictationController {
     private func hotkeyReady() {
         retryTimer?.invalidate()
         retryTimer = nil
-        FileHandle.standardError.write(Data("dictation: right-option hold active\n".utf8))
+        log("dictation: right-option hold active")
         onStatus?("dictation ready — hold right option to talk")
         // Flash the hint, then hide it if dictation sits idle.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
@@ -154,8 +166,8 @@ final class DictationController {
             // MicRecorder may have already created the file before failing —
             // don't strand a partial capture.
             try? FileManager.default.removeItem(at: url)
-            FileHandle.standardError.write(Data("dictation mic start failed: \(error)\n".utf8))
-            notifyUser(title: "quill — dictation failed", body: "\(error)")
+            log("dictation: microphone start failed")
+            notify("quill — dictation failed", "Couldn’t start recording. Check microphone access and the selected input.")
             return
         }
         self.mic = mic
@@ -216,18 +228,7 @@ final class DictationController {
                     .joined(separator: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
-                    if Paster.paste(text) {
-                        FileHandle.standardError.write(Data(
-                            "dictation pasted (streamed): \(text)\n".utf8))
-                    } else {
-                        FileHandle.standardError.write(Data(
-                            "dictation: paste needs Accessibility permission — prompt shown\n".utf8
-                        ))
-                        notifyUser(
-                            title: "quill — grant Accessibility to paste",
-                            body: "Privacy & Security → Accessibility → enable quill, then dictate again"
-                        )
-                    }
+                    deliver(text, streamed: true)
                     return
                 }
                 // Streamed nothing (silence or connection trouble) — fall
@@ -240,32 +241,47 @@ final class DictationController {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else {
                 statusShown = true
-                FileHandle.standardError.write(Data("dictation: no speech detected\n".utf8))
+                log("dictation: no speech detected")
                 flash("no speech detected")
                 return
             }
-            if Paster.paste(text) {
-                FileHandle.standardError.write(Data("dictation pasted: \(text)\n".utf8))
-            } else {
-                FileHandle.standardError.write(Data(
-                    "dictation: paste needs Accessibility permission — prompt shown\n".utf8
-                ))
-                notifyUser(
-                    title: "quill — grant Accessibility to paste",
-                    body: "Privacy & Security → Accessibility → enable quill, then dictate again"
-                )
-            }
+            deliver(text, streamed: false)
         } catch {
             if Self.isNoSpeech(error) {
                 // Silence isn't a failure — the user just didn't say anything.
                 statusShown = true
-                FileHandle.standardError.write(Data("dictation: no speech (\(error))\n".utf8))
+                log("dictation: no speech detected")
                 flash("no speech detected")
             } else {
-                FileHandle.standardError.write(Data("dictation failed: \(error)\n".utf8))
-                notifyUser(title: "quill — dictation failed", body: "\(error)")
+                reportTranscriptionFailure(error)
             }
         }
+    }
+
+    func deliver(_ text: String, streamed: Bool) {
+        if paste(text) {
+            log(streamed ? "dictation pasted (streamed)" : "dictation pasted (batch)")
+        } else {
+            log("dictation: paste needs Accessibility permission — prompt shown")
+            notify(
+                "quill — grant Accessibility to paste",
+                "Privacy & Security → Accessibility → enable quill, then dictate again"
+            )
+        }
+    }
+
+    func reportTranscriptionFailure(_ error: Error) {
+        log("dictation: transcription failed")
+        let message: String
+        switch error {
+        case XAISttEngine.EngineError.missingKey:
+            message = "Add an xAI API key in Settings, then dictate again."
+        case XAISttEngine.EngineError.requestFailed(let status, _) where status > 0:
+            message = "xAI transcription failed (HTTP \(status)). Check your Settings and try again."
+        default:
+            message = "Couldn’t transcribe dictation. Check your transcription settings and try again."
+        }
+        notify("quill — dictation failed", message)
     }
 
     /// Empty/inaudible audio reaches us as these engine errors.
