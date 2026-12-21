@@ -67,11 +67,18 @@ private struct LoginFixture {
     try f.agent.install(binary: f.binary)
     let original = try Data(contentsOf: f.agent.plistURL)
     do {
+        let change = try #require(RecorderLock(at: f.agent.lock.appendingPathExtension("install")))
+        defer { withExtendedLifetime(change) {} }
+        #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
+        #expect(throws: (any Error).self) { try f.agent.remove() }
+        #expect(try f.calls == ["print", "bootstrap"])
+    }
+    do {
         let recorder = try #require(RecorderLock(at: f.agent.lock))
         defer { withExtendedLifetime(recorder) {} }
         try f.agent.install(binary: f.binary)
         #expect(throws: (any Error).self) { try f.agent.remove() }
-        #expect(try f.calls == ["print", "bootstrap", "print"])
+        #expect(try f.calls == ["print", "bootstrap", "print", "print"])
     }
     #expect(throws: (any Error).self) { try f.agent.install(binary: "/other/quill") }
     try f.fail("kickstart")
@@ -82,4 +89,15 @@ private struct LoginFixture {
     #expect(throws: (any Error).self) { try f.agent.remove() }
     #expect(try f.calls.suffix(5) == ["print", "kickstart", "print", "bootout", "print"])
     #expect(try Data(contentsOf: f.agent.plistURL) == original)
+}
+
+@Test func loginCanRecoverFromLoadedJobWithoutAPlist() throws {
+    let f = try LoginFixture()
+    defer { f.clean() }
+    try f.agent.install(binary: f.binary)
+    try FileManager.default.removeItem(at: f.agent.plistURL)
+    #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
+    try f.agent.remove()
+    try f.agent.install(binary: f.binary)
+    #expect(try f.calls.suffix(4) == ["print", "bootout", "print", "bootstrap"])
 }

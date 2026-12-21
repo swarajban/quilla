@@ -70,7 +70,16 @@ struct LaunchAgent {
     private var service: String { "\(domain)/\(label)" }
     var plistURL: URL { home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
 
+    private func lockLoginJob() throws -> RecorderLock {
+        guard let change = try RecorderLock(at: lock.appendingPathExtension("install")) else {
+            throw ValidationError("Another login job change is in progress.")
+        }
+        return change
+    }
+
     func install(binary: String) throws {
+        let change = try lockLoginJob()
+        defer { withExtendedLifetime(change) {} }
         let plist: [String: Any] = [
             "Label": label,
             "ProgramArguments": [binary, "run", "--background"],
@@ -116,7 +125,11 @@ struct LaunchAgent {
     }
 
     func remove() throws {
-        guard FileManager.default.fileExists(atPath: plistURL.path) else {
+        let change = try lockLoginJob()
+        defer { withExtendedLifetime(change) {} }
+        let hasPlist = FileManager.default.fileExists(atPath: plistURL.path)
+        let loaded = try isLoaded()
+        guard hasPlist || loaded else {
             print("nothing to remove (no agent at \(plistURL.path))")
             return
         }
@@ -124,8 +137,8 @@ struct LaunchAgent {
             throw ValidationError("Quit Quilla between meetings before removing the login job.")
         }
         defer { withExtendedLifetime(recorder) {} }
-        if try isLoaded() { try runLaunchctl(["bootout", service]) }
-        try FileManager.default.removeItem(at: plistURL)
+        if loaded { try runLaunchctl(["bootout", service]) }
+        if hasPlist { try FileManager.default.removeItem(at: plistURL) }
         print("✓ launch-at-login removed")
     }
 

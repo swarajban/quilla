@@ -24,9 +24,20 @@ class PackageTests(unittest.TestCase):
         self.mock = self.root / "mock tools"
         self.mock.mkdir()
         self.home.mkdir()
-        for path in ("bin/Quilla.icns", "bin/replace-app.swift", "Sources/quill/Info.plist"):
+        self.env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.home) + "/",
+                        PATH=f"{self.mock}:/usr/bin:/bin")
+        for path in ("bin/Quilla.icns", "Sources/quill/Info.plist"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, self.root / path)
+        if MAC:
+            directory = subprocess.check_output([
+                "/usr/bin/swift", "-e", "import Foundation; print(FileManager.default.temporaryDirectory.path)"
+            ], env=self.env, text=True, timeout=90).strip()
+            self.lock = Path(directory) / f"{self.root.name}.lock"
+            self.addCleanup(self.lock.unlink, missing_ok=True)
+            helper = (ROOT / "bin/replace-app.swift").read_text()
+            self.assertIn('temporaryDirectory.appendingPathComponent("quill.lock")', helper)
+            (self.root / "bin/replace-app.swift").write_text(helper.replace("quill.lock", self.lock.name))
         script = (ROOT / "bin/package-app.sh").read_text()
         self.assertIn(REGISTER, script)
         (self.root / "bin/package-app.sh").write_text(script.replace(REGISTER, '"$HOME/register"'))
@@ -55,6 +66,7 @@ class PackageTests(unittest.TestCase):
             test "$1" = -f && test "$2" = "$HOME/Applications/quill.app" || exit 10
             head -1 "$2/Contents/MacOS/quill" >> "$HOME/registrations"
             if [ "$FAIL" = register ]; then grep -q original "$2/Contents/MacOS/quill"; fi
+            if [ "$FAIL" = rollback ]; then mv "$2" "$HOME/interference"; exit 11; fi
         """)
 
     def tool(self, path, body):
@@ -62,9 +74,7 @@ class PackageTests(unittest.TestCase):
         path.chmod(0o700)
 
     def package(self, failure=""):
-        env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.home) + "/",
-                   PATH=f"{self.mock}:/usr/bin:/bin", FAIL=failure)
-        return subprocess.run(["sh", "bin/package-app.sh"], cwd=self.root, env=env,
+        return subprocess.run(["sh", "bin/package-app.sh"], cwd=self.root, env=dict(self.env, FAIL=failure),
                               capture_output=True, text=True, timeout=90)
 
     def original(self):
@@ -114,13 +124,22 @@ class PackageTests(unittest.TestCase):
     @unittest.skipUnless(MAC, "requires Darwin recorder lock")
     def test_running_recorder_blocks_swap(self):
         self.original()
-        with (self.home / "quill.lock").open("w") as lock:
+        with self.lock.open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             result = self.package()
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Recorder busy", result.stderr)
         self.assertEqual(self.binary.read_bytes(), b"original\n")
         self.assertEqual(list(self.app.parent.iterdir()), [self.app])
+
+    @unittest.skipUnless(MAC, "requires Darwin renamex_np")
+    def test_interrupted_rollback_keeps_recovery_copy(self):
+        self.original()
+        result = self.package("rollback")
+        self.assertNotEqual(result.returncode, 0)
+        backup, = self.app.parent.glob(".quill.*/quill.app")
+        self.assertIn(str(backup.parent), result.stderr)
+        self.assertEqual((backup / "Contents/MacOS/quill").read_bytes(), b"original\n")
 
 
 if __name__ == "__main__":

@@ -201,7 +201,8 @@ without killing a running recorder. To change a loaded job, quit while idle,
 run `quill install --uninstall`, then install it again.
 Registration is **not** a startup health check. After launch, check that
 `launchctl print gui/$(id -u)/com.swarajban.quill` shows the same running PID
-across several seconds and `lsof "$TMPDIR/quill.lock"` shows only that recorder.
+across several seconds and `lsof "$(getconf DARWIN_USER_TEMP_DIR)quill.lock"`
+shows only that recorder.
 Check **Show Quilla** under the feather before relying on it for a meeting.
 
 Alternatively, use the standalone binary:
