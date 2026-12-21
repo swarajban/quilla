@@ -23,7 +23,7 @@ if ! codesign --force --sign "quill-local" --identifier com.swarajban.quill "$AP
   echo "codesign failed: unlock the quill-signing keychain and retry" >&2
   exit 1
 fi
-codesign --verify --deep --strict -R 'identifier "com.swarajban.quill"' "$APP"
+codesign --verify --deep --strict -R '=identifier "com.swarajban.quill"' "$APP"
 
 exec swift bin/replace-app.swift "$stage" "$HOME/Applications/quill.app" \
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
