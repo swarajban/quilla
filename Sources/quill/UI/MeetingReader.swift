@@ -7,7 +7,7 @@ struct MeetingReader: View {
 
     private var live: MeetingLibrary.Live? { library.isLive ? library.live : nil }
     private var document: LocalMeeting.Document? { library.document }
-    private var processing: Bool { library.processing.contains(meeting.id.lastPathComponent) }
+    private var processing: Bool { !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) }
     private var transcript: Bool { library.transcriptVisible }
     private var segments: [Transcript.Segment] { library.segments }
 
@@ -19,7 +19,17 @@ struct MeetingReader: View {
                     .padding(.top, geometry.size.height < 620 ? 10 : 27)
                 actions.padding(.top, geometry.size.height < 620 ? 14 : 26)
                 Divider()
-                if live == nil, document?.previousRevision == true {
+                if meeting.interrupted {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("Recording interrupted", systemImage: "exclamationmark.triangle").fontWeight(.semibold)
+                        Text("Audio may be incomplete. Any notes or transcript shown here are from before the interruption.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Show local files in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(meeting.recoveryFiles)
+                        }.buttonStyle(.link)
+                    }
+                    .foregroundStyle(Color.rust).padding(.vertical, 12)
+                } else if live == nil, document?.previousRevision == true {
                     Text("Showing the previous version. The resumed recording hasn’t finished processing.")
                         .foregroundStyle(Color.rust).padding(.top, 12)
                 }
@@ -56,7 +66,7 @@ struct MeetingReader: View {
                         .tracking(1.15)
                 }
                 Spacer()
-                if library.resumable == meeting.id && !library.starting {
+                if !meeting.interrupted && library.resumable == meeting.id && !library.starting {
                     Button("Resume", systemImage: "play.fill", action: library.resume)
                         .help("Continue this meeting in the same folder")
                 }
@@ -73,7 +83,7 @@ struct MeetingReader: View {
                 .lineLimit(2).minimumScaleFactor(0.7).textSelection(.enabled)
             HStack(spacing: 17) {
                 Text(meeting.time)
-                if live == nil { Label(meeting.length, systemImage: "clock") }
+                if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
                 if meeting.meet { Label("Google Meet", systemImage: "video") }
                 if live != nil { Label("Mic + system audio", systemImage: "waveform") }
                 if processing {
@@ -101,7 +111,7 @@ struct MeetingReader: View {
                 }
             }
             Spacer(minLength: 0)
-            if document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
+            if !meeting.interrupted && document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .help("Review Google Meet speaker names")
@@ -170,7 +180,7 @@ struct MeetingReader: View {
                 Image(systemName: transcript ? "waveform" : "text.alignleft").font(.title)
             }
             Text(message).font(.system(size: 20, weight: .medium, design: .serif))
-            if live == nil && !processing {
+            if live == nil && !processing && !meeting.interrupted {
                 Button("Show recording in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
                 }.buttonStyle(.link)

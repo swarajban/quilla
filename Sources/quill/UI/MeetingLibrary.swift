@@ -6,6 +6,18 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     let started: Date
     let duration: Int
     let meet: Bool
+    var capture: CaptureMarker.State = .clear
+
+    var interrupted: Bool { capture != .clear }
+
+    var recoveryFiles: [URL] {
+        guard case .interrupted(let marker) = capture else { return [id] }
+        let files = [marker.mic, marker.system].map { id.appendingPathComponent($0) }.filter {
+            guard let info = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return info.isRegularFile == true && info.isSymbolicLink != true
+        }
+        return files.isEmpty ? [id] : files
+    }
 
     var title: String {
         guard let name = RecordingSession.name(from: id.lastPathComponent) else {
@@ -16,6 +28,7 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
 
     var time: String { started.formatted(date: .omitted, time: .shortened) }
     var length: String {
+        if interrupted { return "Interrupted" }
         let minutes = duration / 60
         if minutes == 0 { return "<1 min" }
         if minutes < 60 { return "\(minutes) min" }
@@ -38,12 +51,15 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
         for dir in dirs {
             try Task.checkCancellation()
             guard let info = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  info.isDirectory == true, info.isSymbolicLink != true,
-                  let data = read(dir, "meta.json"),
-                  let meta = try? decoder.decode(Metadata.self, from: data) else { continue }
+                  info.isDirectory == true, info.isSymbolicLink != true else { continue }
             let session = root.appendingPathComponent(dir.lastPathComponent, isDirectory: true)
-            result.append(Self(id: session, started: meta.started, duration: meta.duration_seconds,
-                               meet: meta.google_meet == true))
+            let capture = CaptureMarker.state(in: dir)
+            if let data = read(dir, "meta.json"), let meta = try? decoder.decode(Metadata.self, from: data) {
+                result.append(Self(id: session, started: meta.started, duration: meta.duration_seconds,
+                                   meet: meta.google_meet == true, capture: capture))
+            } else if case .interrupted(let marker) = capture {
+                result.append(Self(id: session, started: marker.started, duration: 0, meet: marker.meet, capture: capture))
+            }
         }
         return result.sorted {
             $0.started == $1.started ? $0.id.path > $1.id.path : $0.started > $1.started
@@ -130,7 +146,8 @@ final class MeetingLibrary {
     var openFolder: () -> Void = {}
     var resumable: URL?
     var readOnly = false
-    var starting = false
+    var startingDir: URL?
+    var starting: Bool { startingDir != nil }
     var failure: String?
     var live: Live?
     var processing = Set<String>()
@@ -192,10 +209,10 @@ final class MeetingLibrary {
             do {
                 let list = try await LocalMeeting.scan(root)
                 guard !Task.isCancelled else { return }
-                meetings = list
+                meetings = list.filter { $0.id != startingDir && $0.id != live?.meeting.id }
                 unreadable = false
-                if !isLive, !list.contains(where: { $0.id == selection }) {
-                    select(live?.meeting.id ?? list.first?.id)
+                if !isLive, !meetings.contains(where: { $0.id == selection }) {
+                    select(live?.meeting.id ?? meetings.first?.id)
                 } else {
                     read()
                 }
@@ -261,7 +278,7 @@ final class MeetingLibrary {
     }
 
     func started(_ meeting: LocalMeeting, stream: String?) {
-        starting = false
+        startingDir = nil
         query = ""
         resumable = nil
         live = Live(meeting: meeting, stream: stream)

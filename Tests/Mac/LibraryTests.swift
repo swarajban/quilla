@@ -254,6 +254,20 @@ private struct Fixtures {
     try await render("long-transcript", dark: true, small: true)
     library.find = "sight lines"
     try await render("long-filtered", small: true)
+    let interruption = CaptureMarker(revision: UUID(), started: Date(), leg: 1, meet: true)
+    try interruption.begin(in: dir)
+    try Data("partial".utf8).write(to: dir.appendingPathComponent(interruption.mic))
+    library.select(dir)
+    library.refresh()
+    try await eventually { library.selected?.interrupted == true && library.document?.summary == summary }
+    try await render("interrupted-resume", small: true)
+    let first = try RecordingSession(root: fixture.root, name: "Sound check", policy: .recordOnly, summary: .disabled)
+    try Data("partial".utf8).write(to: first.dir.appendingPathComponent("system.caf"))
+    library.refresh()
+    try await eventually { library.results.contains { $0.id == first.dir } }
+    library.select(first.dir)
+    try await eventually { library.document != nil }
+    try await render("interrupted", dark: true)
     delegate.prepareToQuit = { false }
     #expect(delegate.applicationShouldTerminate(app) == .terminateLater)
     delegate.prepareToQuit = { true }

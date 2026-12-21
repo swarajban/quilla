@@ -21,6 +21,7 @@ final class StreamingSession: @unchecked Sendable {
     private let dir: URL
     private let meet: Bool
     private let previousVoices: Int
+    private let canStream: @Sendable () -> Bool
     private let queue = DispatchQueue(label: "com.swarajban.quill.streaming")
     private let lock = NSLock()
     private var clients: [String: StreamingSttClient] = [:]
@@ -32,10 +33,11 @@ final class StreamingSession: @unchecked Sendable {
     /// reads this; the JSONL stays the durable record.
     private var words: [String: [TimedWord]] = [:]
 
-    init(dir: URL, meet: Bool, previousVoices: Int) {
+    init(dir: URL, meet: Bool, previousVoices: Int, canStream: @escaping @Sendable () -> Bool) {
         self.dir = dir
         self.meet = meet
         self.previousVoices = previousVoices
+        self.canStream = canStream
     }
 
     /// Open the JSONL for appending (created on first use). Called once per
@@ -70,7 +72,7 @@ final class StreamingSession: @unchecked Sendable {
         lock.unlock()
         return { [weak self] data in
             self?.queue.async {
-                guard let self else { return }
+                guard let self, self.canStream() else { return }
                 self.noteEnergy(data, track: track)
                 self.client(for: track)?.send(data)
             }
@@ -80,6 +82,7 @@ final class StreamingSession: @unchecked Sendable {
     /// Client lookup/creation — always called on `queue`.
     private func client(for track: String) -> StreamingSttClient? {
         lock.lock()
+        if closed { lock.unlock(); return nil }
         if let existing = clients[track] { lock.unlock(); return existing }
         let rate = rateSources[track]?() ?? 0
         lock.unlock()
@@ -102,6 +105,7 @@ final class StreamingSession: @unchecked Sendable {
             self?.append(try? JSONEncoder().encode(StreamRecord(track: track, finished: true)))
         }
         lock.lock()
+        if closed { lock.unlock(); return nil }
         clients[track] = client
         lock.unlock()
         client.start()
@@ -188,6 +192,11 @@ final class StreamingSession: @unchecked Sendable {
             }
         }
         closeLog()
+    }
+
+    func cancel() {
+        closeLog()
+        for client in allClients() { client.cancel() }
     }
 
     private func allClients() -> [StreamingSttClient] {
@@ -308,6 +317,17 @@ final class StreamingSttClient: @unchecked Sendable {
     }
 
     func start() { connect() }
+
+    func cancel() {
+        lock.lock()
+        finishing = true
+        state = .closed
+        pingTimer?.cancel()
+        let current = task
+        lock.unlock()
+        current?.cancel()
+        clearDoneContinuation()
+    }
 
     /// Feed pcm16le audio. Counts toward the position even while disconnected
     /// (the recorder keeps writing the track file either way). While the

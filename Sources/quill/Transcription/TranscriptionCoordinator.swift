@@ -53,6 +53,7 @@ actor TranscriptionCoordinator {
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
+        guard CaptureMarker.state(in: sessionDir) == .clear else { return }
         guard policy != .recordOnly else {
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
             runHook(for: sessionDir)
@@ -90,7 +91,8 @@ actor TranscriptionCoordinator {
 
     static func pending(_ entries: [URL], policy: TranscriptionPolicy) -> [URL] {
         entries.filter {
-            guard let meta = try? SessionMeta.read(from: $0), policy.permits(meta.policy) else { return false }
+            guard CaptureMarker.state(in: $0) == .clear,
+                  let meta = try? SessionMeta.read(from: $0), policy.permits(meta.policy) else { return false }
             return !meta.isPublished(in: $0)
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
@@ -107,6 +109,7 @@ actor TranscriptionCoordinator {
         for dir in entries {
             let session = dir.lastPathComponent
             guard fm.fileExists(atPath: dir.appendingPathComponent("summary.md").path),
+                  CaptureMarker.state(in: dir) == .clear,
                   let meta = try? SessionMeta.read(from: dir), meta.isPublished(in: dir) else {
                 continue
             }
@@ -156,6 +159,7 @@ actor TranscriptionCoordinator {
 
     func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
+        guard CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         guard policy.permits(meta.policy), !meta.isPublished(in: dir) else { return false }
         let engine: TranscriptionEngine
@@ -403,7 +407,7 @@ actor TranscriptionCoordinator {
     /// as its sole argument, after the transcript exists (or immediately after
     /// recording when transcription is disabled).
     private func runHook(for dir: URL) {
-        guard let cmd = Config.onStop() else { return }
+        guard CaptureMarker.state(in: dir) == .clear, let cmd = Config.onStop() else { return }
         let task = Process()
         task.launchPath = "/bin/sh"
         task.arguments = ["-c", "\(cmd) \"$0\"", dir.path]
@@ -518,7 +522,7 @@ struct SessionMeta {
     }
 
     func isCurrent(in dir: URL) -> Bool {
-        (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
+        CaptureMarker.state(in: dir) == .clear && (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))) == snapshot
     }
 
     enum MetaError: Error, CustomStringConvertible {
