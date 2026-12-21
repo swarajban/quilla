@@ -73,7 +73,7 @@ struct SettingsView: View {
                         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
                         .background(Color.rust.opacity(selected ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 8))
                         .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(.plain).pointingHand().accessibilityAddTraits(selected ? .isSelected : [])
                 }
                 Spacer()
                 Label("Quilla for Mac", systemImage: "desktopcomputer")
@@ -106,8 +106,8 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     hint("Save between meetings.")
                     Spacer()
-                    Button("Cancel", action: editor.close).keyboardShortcut(.cancelAction)
-                    Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent)
+                    Button("Cancel", action: editor.close).pointingHand().keyboardShortcut(.cancelAction)
+                    Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent).pointingHand()
                         .tint(Color.clay).keyboardShortcut("s").disabled(editor.draft == doc.initial)
                 }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
             }.background(Color.paper.ignoresSafeArea())
@@ -123,7 +123,7 @@ struct SettingsView: View {
 
     private func toggle(_ label: String, _ value: Binding<Bool>) -> some View {
         LabeledContent(label) {
-            Toggle(label, isOn: value).labelsHidden()
+            Toggle(label, isOn: value).labelsHidden().pointingHand()
         }
     }
 
@@ -172,7 +172,7 @@ struct SettingsView: View {
                 if saved {
                     Button(edit.wrappedValue.clear ? "Undo" : "Clear") {
                         edit.wrappedValue = SecretEdit(clear: !edit.wrappedValue.clear)
-                    }.accessibilityLabel((edit.wrappedValue.clear ? "Undo clear " : "Clear ") + label)
+                    }.pointingHand().accessibilityLabel((edit.wrappedValue.clear ? "Undo clear " : "Clear ") + label)
                 }
             }
         }
@@ -183,9 +183,9 @@ struct SettingsView: View {
             Text(title)
             HStack {
                 TextField(placeholder, text: path).accessibilityLabel(title).disabled(doc.sandboxed)
-                Button("Choose…") { editor.choose(key) }.accessibilityLabel("Choose " + title)
+                Button("Choose…") { editor.choose(key) }.pointingHand().accessibilityLabel("Choose " + title)
                 if !path.wrappedValue.isEmpty {
-                    Button("Reset") { path.wrappedValue = ""; editor.draft.bookmarks[key] = nil }
+                    Button("Reset") { path.wrappedValue = ""; editor.draft.bookmarks[key] = nil }.pointingHand()
                 }
             }
         }
@@ -202,7 +202,7 @@ struct SettingsView: View {
                     ForEach(editor.inputs, id: \.uid) { input in
                         Text(input.name).tag(Optional(input.uid))
                     }
-                }
+                }.pointingHand()
                 toggle("Reduce speaker echo", $editor.draft.voice)
                 hint("Apple voice processing can lower playback volume. Leave it off for headphones.")
                 Divider()
@@ -231,7 +231,7 @@ struct SettingsView: View {
                     if !["xai", "parakeet"].contains(editor.draft.engine) {
                         Text("Unknown · Using Parakeet").tag(editor.draft.engine)
                     }
-                }
+                }.pointingHand()
                 if editor.draft.engine == "xai" {
                     hint("xAI receives audio for transcription. Usage may incur charges.")
                 } else {
@@ -264,7 +264,7 @@ struct SettingsView: View {
                     if !["xai", "anthropic"].contains(editor.draft.provider) {
                         Text("Unsupported provider").tag(editor.draft.provider)
                     }
-                }.onChange(of: editor.draft.provider) {
+                }.pointingHand().onChange(of: editor.draft.provider) {
                     editor.draft.model = editor.draft.provider == doc.initial.provider ? doc.initial.model : ""
                 }
                 LabeledContent("Model") {
@@ -314,7 +314,7 @@ struct SettingsView: View {
                         if editor.draft.hotkey != "right_option" {
                             Text("Unsupported shortcut").tag(editor.draft.hotkey)
                         }
-                    }
+                    }.pointingHand()
                     hint("Release to paste. Requires Input Monitoring and Accessibility in System Settings. Restart Quilla after changing dictation.")
                 }
                 group("After recording") {

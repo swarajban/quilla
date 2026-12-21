@@ -1,5 +1,19 @@
 import SwiftUI
 
+private struct PointingHand: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content.pointerStyle(enabled ? .link : nil)
+    }
+}
+
+extension View {
+    func pointingHand() -> some View {
+        modifier(PointingHand())
+    }
+}
+
 extension Color {
     private static func ink(_ light: Int, _ dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -53,7 +67,8 @@ struct RecordButton: View {
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(library.starting || library.readOnly).help("Start or stop recording (⌘R)")
+        .buttonStyle(.plain).pointingHand()
+        .disabled(library.starting || library.readOnly).help("Start or stop recording (⌘R)")
     }
 }
 
@@ -74,7 +89,7 @@ struct SearchBox: View {
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color.muted)
-                }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                }.buttonStyle(.plain).pointingHand().accessibilityLabel("Clear search")
             } else if !focused {
                 Text(shortcut).font(.system(size: 11)).foregroundStyle(Color.muted)
             }
@@ -104,7 +119,7 @@ struct LibraryView: View {
                             Image(systemName: "exclamationmark.triangle")
                             Text(message)
                             Spacer()
-                            Button("Dismiss") { library.failure = nil }
+                            Button("Dismiss") { library.failure = nil }.pointingHand()
                         }.padding().background(Color.rust.opacity(0.1))
                     }
                     if let meeting = library.selected {
@@ -134,7 +149,7 @@ struct LibraryView: View {
                 .font(.system(size: 15)).lineSpacing(5).foregroundStyle(Color.muted)
                 .frame(maxWidth: 330)
             if library.unreadable {
-                Button("Try again") { library.refresh() }
+                Button("Try again") { library.refresh() }.pointingHand()
             } else {
                 HStack(spacing: 5) {
                     Text("Press")
@@ -168,7 +183,7 @@ private struct Sidebar: View {
                             Text(live.elapsed).monospacedDigit()
                             Image(systemName: "chevron.right").font(.caption)
                         }.foregroundStyle(Color.rust).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("Show recording")
+                    }.buttonStyle(.plain).pointingHand().help("Show recording")
                 }
                 SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch) {
                     library.openFirstResult()
@@ -179,10 +194,10 @@ private struct Sidebar: View {
             Divider()
             HStack {
                 Button(action: library.openFolder) { Label("Recordings", systemImage: "folder") }
-                    .help("Open recordings folder")
+                    .pointingHand().help("Open recordings folder")
                 Spacer()
                 Button { library.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .help("Refresh meetings").accessibilityLabel("Refresh meetings")
+                    .pointingHand().help("Refresh meetings").accessibilityLabel("Refresh meetings")
             }.buttonStyle(.plain).foregroundStyle(Color.muted)
                 .padding(.horizontal, 20).frame(height: 46)
         }
@@ -260,7 +275,7 @@ private struct MeetingRow: View {
             .background(selected ? Color.rust.opacity(0.11) : Color.muted.opacity(hovered ? 0.08 : 0),
                         in: RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }
+        .buttonStyle(.plain).pointingHand().onHover { hovered = $0 }
         .help(meeting.title).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
