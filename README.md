@@ -1,21 +1,21 @@
-# quill
+# Quilla for Mac
 
-A minimal macOS meeting recorder + transcriber + push-to-talk dictator — a
-combined **Granola and Whispr Flow replacement** that runs entirely on your
-own Mac. One menu-bar click records your mic and all system audio as two
-separate tracks; when you stop, quill transcribes both into a speaker-tagged
-transcript, then has an LLM summarize it. And anywhere else on the Mac, hold **right option** to dictate
-straight into whatever you're typing in. No subscription and no packaged app to install — but you do need an
-**xAI API key** for transcription (and optionally an **Anthropic** key if
-you switch summaries to Claude). Set both up in Config before recording.
+Open Quilla to find a meeting, read its summary or search by speaker and
+phrase. The window reads existing recording folders on your Mac. No import,
+login, cloud reader or extra index. The feather in the menu bar controls the
+same recorder even with the window closed.
+
+Record your microphone and all Mac audio as separate tracks. Transcription
+and summaries use cloud providers by default; see [Config](#config) before
+recording. Reading local meetings requires no key. The existing background
+queue, optional sync and notes mirror still run as configured.
 
 **Push-to-talk dictation (the Whispr Flow half).** Hold **right option**
 anywhere on the Mac, speak, release — the transcript pastes itself
 wherever your cursor is. See [Dictation](#dictation).
 
-Forked from [digimata/quill](https://github.com/digimata/quill) — named for
-the feather, single Swift binary, menu-bar tray, no app bundle (sibling of
-[parrot](https://github.com/digimata/parrot)).
+Forked from [digimata/quill](https://github.com/digimata/quill). The single
+Swift executable remains `quill`.
 
 **Engines:** transcription uses **xAI** speech-to-text by default — the true,
 full experience. A local on-device engine (`parakeet`) is available as a
@@ -134,6 +134,15 @@ For fully-local operation set `"transcription": { "engine": "parakeet" }` and
 
 ## Install
 
+For Finder and the Dock, run `bin/package-app.sh` with the `quill-local`
+signing identity described below. Open `~/Applications/quill.app`. The
+executable name, bundle ID (`com.swarajban.quill`) and login agent stay the
+same. Quit the old recorder **between meetings** before replacing the app.
+For login launch, run `~/Applications/quill.app/Contents/MacOS/quill install --launch-at-login`.
+It starts quietly; click the Dock icon or **Show Quilla** under the feather.
+
+Alternatively, use the standalone binary:
+
 ```sh
 cd quill
 swift build -c release
@@ -160,13 +169,18 @@ transcription speed.
 
 ## How to use
 
-1. **Run it** (`quill` in a terminal, or the LaunchAgent).
-2. **Click the feather in the menu bar → Start recording.** A small dialog
+1. Open Quilla or run `quill`. **⌘K** searches titles, dates, summaries and
+   transcripts. Return opens the first result. **⌘F** finds words or speakers in
+   the selected transcript. Select text to copy, or use **Copy** for the full
+   tab. **⌘W** closes the window, not the recording. **⌘1** brings it back.
+   **⌘Q** stops recording and quits. Starting a second copy reopens the
+   existing one; quit before switching `--out` directories.
+2. **Choose Record meeting (⌘R)** or **Start recording** under the feather. A small dialog
    offers an optional name (with your previously used names as suggestions —
    handy for recurring meetings); it lands in the session folder name.
    First use prompts for microphone and System Audio Recording permissions.
-   While recording, the icon turns red with a running elapsed counter, and
-   macOS shows the purple recording indicator.
+   Follow the live transcript in the window when streaming is enabled. The
+   feather turns red and its menu shows elapsed time.
    If you forget: when another app (Zoom, Meet in a browser, Teams…) holds
    the mic for 30s while quill is idle, the feather blinks a red record dot
    (and the menu item reads "Start recording — meeting detected?") until you
@@ -174,7 +188,7 @@ transcription speed.
    access needed (quill watches CoreAudio's process-input list). Disable
    with `"meeting_detect": false`. Note: some apps release the mic while
    you're muted — if you join muted, the blink starts when you first unmute.
-3. **Click → Stop recording** when the meeting ends. Transcription starts
+3. **Click Stop recording** when the meeting ends. Transcription starts
    automatically — a **"…" badge** appears next to the feather while the
    transcript and summary generate (the menu shows progress detail), then
    disappears; a notification fires when the transcript is ready.
@@ -256,7 +270,8 @@ the transcript/summary are rebuilt over the whole timeline.
    become `Speaker 1`, `Speaker 2`, etc. Missing IDs stay `Remote`. A new
    connection, resumed leg or batch repair starts fresh; a person may have
    several numbers. Numbers are not identities. No additional audio upload.
-3. After stop, open **Name Meet speakers → [recording]**. Type a name next
+3. After stop, choose **Speakers** in the meeting or **Name Meet speakers →
+   [recording]** under the feather. Type a name next
    to a quote, expand **Review** to separate a mistaken turn, or leave names
    blank. Unidentified turns are editable individually. Reopen to correct,
    clear or rejoin turns. **Save names** updates `transcript.json`, `transcript.md`
@@ -312,7 +327,8 @@ beat after the paste lands (rich content isn't preserved).
 ## CLI
 
 ```sh
-quill                        # run the menu-bar daemon (^C to quit)
+quill                        # open the Mac window (^C to quit)
+quill run --background       # start without opening the window
 quill run --out <dir>        # custom recordings root (default ~/Recordings)
 quill doctor                 # check permissions, recordings folder, keys, models
 quill install --launch-at-login

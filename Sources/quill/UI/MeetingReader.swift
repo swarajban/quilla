@@ -3,14 +3,13 @@ import SwiftUI
 struct MeetingReader: View {
     @Bindable var library: MeetingLibrary
     let meeting: LocalMeeting
-    @State private var copied = false
     @State private var follow = true
 
     private var live: MeetingLibrary.Live? { library.isLive ? library.live : nil }
     private var document: LocalMeeting.Document? { library.document }
     private var processing: Bool { library.processing.contains(meeting.id.lastPathComponent) }
     private var transcript: Bool { library.transcriptVisible }
-    private var segments: [Transcript.Segment] { live?.segments ?? document?.transcript?.segments ?? [] }
+    private var segments: [Transcript.Segment] { library.segments }
 
     var body: some View {
         GeometryReader { geometry in
@@ -37,8 +36,8 @@ struct MeetingReader: View {
             .frame(maxWidth: 822, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity)
         }
-        .onChange(of: transcript) { copied = false }
-        .onChange(of: library.isLive) { follow = true; copied = false }
+        .onChange(of: transcript) { library.copied = false }
+        .onChange(of: library.isLive) { follow = true; library.copied = false }
     }
 
     private var heading: some View {
@@ -97,21 +96,16 @@ struct MeetingReader: View {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .help("Review Google Meet speaker names")
             }
-            Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                let text = transcript ? segments.map {
-                    "[\(Transcript.clock($0.start_ms))] \($0.speaker): \($0.text)"
-                }.joined(separator: "\n") : document?.summary ?? ""
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(text, forType: .string)
+            Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
+                library.copyContent()
             }
-            .task(id: copied) {
-                guard copied else { return }
+            .task(id: library.copied) {
+                guard library.copied else { return }
                 try? await Task.sleep(for: .seconds(1.6))
-                copied = false
+                library.copied = false
             }
             .disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
             .help(transcript ? "Copy full transcript (⇧⌘C)" : "Copy summary (⇧⌘C)")
-            .keyboardShortcut("c", modifiers: [.shift, .command])
         }
         .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).frame(height: 44)
     }
@@ -138,7 +132,7 @@ struct MeetingReader: View {
                     : live.stream.map { "Live transcription: \($0)" } ?? "Live transcription is off for this recording."
                 Text(status).foregroundStyle(Color.rust).padding(.top, 14)
             }
-            SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: library.focusFind)
+            SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: $library.focusFind)
                 .padding(.vertical, 16)
             if segments.isEmpty {
                 missing

@@ -214,7 +214,7 @@ final class AppController {
     }
 
     private func toggle() {
-        guard !starting else { return }
+        guard !starting, NSApp.modalWindow == nil else { return }
         if session == nil {
             promptForName()
         } else {
@@ -222,40 +222,11 @@ final class AppController {
         }
     }
 
-    /// Optional-name prompt on the way into a recording. The combo box is
-    /// editable and preloaded with names used by previous sessions so recurring
-    /// meetings are a pick, not a retype. Cancelling aborts the start.
     private func promptForName() {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Record meeting"
-        alert.informativeText = "Quilla records your microphone and all Mac audio. Make sure everyone agrees before you start."
-
-        let combo = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 25))
-        combo.placeholderString = "Meeting name (optional)"
-        combo.isEditable = true
-        combo.completes = true
-        combo.numberOfVisibleItems = 8
-        combo.addItems(withObjectValues: Array(RecentNames.list(from: root).prefix(20)))
-        let meet = NSButton(checkboxWithTitle: "Google Meet — separate remote speakers", target: nil, action: nil)
-        if Config.transcriptionEnabled(), Config.transcriptionEngine() == "xai" {
-            let stack = NSStackView(views: [combo, meet])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 10
-            stack.frame.size = NSSize(width: 320, height: 56)
-            combo.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            alert.accessoryView = stack
-        } else {
-            alert.accessoryView = combo
-        }
-        alert.addButton(withTitle: "Start recording")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = combo
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let raw = combo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        startSession(name: raw.isEmpty ? nil : raw, meet: meet.state == .on)
+        guard let options = RecordingPrompt.ask(in: root) else { return }
+        let raw = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        InputDevices.selectedUID = options.mic
+        startSession(name: raw.isEmpty ? nil : raw, meet: options.meet)
     }
 
     private func editMeet(_ selected: URL?) {

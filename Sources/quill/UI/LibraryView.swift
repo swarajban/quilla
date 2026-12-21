@@ -61,7 +61,7 @@ struct SearchBox: View {
     let prompt: String
     @Binding var text: String
     let shortcut: String
-    let focus: Int
+    @Binding var focus: Bool
     var submit: () -> Void = {}
     @FocusState private var focused: Bool
 
@@ -82,7 +82,9 @@ struct SearchBox: View {
         .padding(.horizontal, 10).frame(height: 33)
         .background(Color.paper, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Color.rust : Color.muted.opacity(0.28)))
-        .onChange(of: focus) { focused = true }
+        .onChange(of: focus, initial: true) {
+            if focus { focused = true; focus = false }
+        }
     }
 }
 
@@ -163,7 +165,7 @@ private struct Sidebar: View {
                         }.foregroundStyle(Color.rust).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("Show recording")
                 }
-                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: library.focusSearch) {
+                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch) {
                     if let first = library.results.first { library.select(first.id, fromSearch: true) }
                 }
             }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import quill
 
@@ -137,6 +138,12 @@ private struct Fixtures {
     #expect(library.results.map(\.id) == [second])
     library.select(second, fromSearch: true)
     #expect(library.find == "canopy" && library.transcriptVisible)
+    #expect(library.copyText.contains("[0:31] Speaker 2:") && library.copyText.contains("[0:09] me:"))
+    library.query = ""
+    library.move(1)
+    #expect(library.selection == first)
+    library.move(-1)
+    #expect(library.selection == second)
     library.select(first)
     try await eventually { library.document != nil }
     #expect(library.find.isEmpty && library.document?.transcript == nil)
@@ -169,6 +176,27 @@ private struct Fixtures {
     }
     try await eventually { !library.loading }
     try await render("empty")
+    var recordRequests = 0
+    library.record = { recordRequests += 1 }
+    let item = try #require(app.mainMenu?.item(withTitle: "File")?.submenu?.item(withTitle: "Start or Stop Recording"))
+    let command = try #require(item.action)
+    #expect(app.sendAction(command, to: item.target, from: item))
+    #expect(recordRequests == 1)
+    let options = RecordingPrompt.Options()
+    options.name = "Courtyard production call"
+    options.meet = true
+    let prompt = RecordingPrompt(options: options, names: ["Studio sync"], inputs: [], canSeparate: true,
+                                 processing: "Audio goes to xAI for transcription. xAI receives the transcript for a summary.")
+    let promptView = NSHostingView(rootView: prompt)
+    let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    panel.contentView = promptView
+    panel.setContentSize(promptView.fittingSize)
+    panel.orderFront(nil)
+    try await Task.sleep(for: .milliseconds(300))
+    let image = try #require(promptView.bitmapImageRepForCachingDisplay(in: promptView.bounds))
+    promptView.cacheDisplay(in: promptView.bounds, to: image)
+    try image.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("record.png"))
+    panel.orderOut(nil)
     let dir = try fixture.add("Courtyard cinema planning", meet: true)
     try fixture.save(turns, in: dir)
     try summary.write(to: dir.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)

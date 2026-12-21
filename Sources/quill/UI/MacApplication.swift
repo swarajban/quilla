@@ -1,5 +1,14 @@
 import SwiftUI
 
+extension MeetingLibrary {
+    func copyContent() {
+        let text = copyText
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        copied = NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
 final class RecorderLock {
     private let fd: Int32
 
@@ -78,14 +87,17 @@ final class MacApplication: NSObject, NSApplicationDelegate {
 
     @objc private func toggle() { library.record() }
     @objc private func recordings() { library.openFolder() }
+    @objc private func copyContent() { library.copyContent() }
+    @objc private func previous() { library.move(-1) }
+    @objc private func nextMeeting() { library.move(1) }
     @objc private func search() {
         if window?.isKeyWindow != true { showLibrary() }
-        library.focusSearch += 1
+        library.focusSearch = true
     }
     @objc private func find() {
         if window?.isKeyWindow != true { showLibrary() }
         library.showTranscript = true
-        library.focusFind += 1
+        library.focusFind = true
     }
 
     func installMenus() {
@@ -116,12 +128,18 @@ final class MacApplication: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let copy = edit.addItem(withTitle: "Copy Summary or Transcript", action: #selector(copyContent), keyEquivalent: "c")
+        copy.keyEquivalentModifierMask = [.command, .shift]
+        copy.target = self
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
         edit.addItem(withTitle: "Search Meetings", action: #selector(search), keyEquivalent: "k").target = self
         edit.addItem(withTitle: "Find in Transcript", action: #selector(find), keyEquivalent: "f").target = self
         let windows = section("Window")
+        windows.addItem(withTitle: "Previous Meeting", action: #selector(previous), keyEquivalent: "[").target = self
+        windows.addItem(withTitle: "Next Meeting", action: #selector(nextMeeting), keyEquivalent: "]").target = self
+        windows.addItem(.separator())
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         NSApp.mainMenu = bar

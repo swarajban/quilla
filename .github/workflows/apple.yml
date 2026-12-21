@@ -33,6 +33,7 @@ jobs:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
         run: swift test --only-use-versions-from-resolved-file
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
         with:
           name: mac-library
           path: ${{ runner.temp }}/mac-library/*.png

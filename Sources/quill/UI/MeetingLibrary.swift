@@ -41,7 +41,8 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
                   info.isDirectory == true, info.isSymbolicLink != true,
                   let data = read(dir, "meta.json"),
                   let meta = try? decoder.decode(Metadata.self, from: data) else { continue }
-            result.append(Self(id: dir, started: meta.started, duration: meta.duration_seconds,
+            let session = root.appendingPathComponent(dir.lastPathComponent, isDirectory: true)
+            result.append(Self(id: session, started: meta.started, duration: meta.duration_seconds,
                                meet: meta.google_meet == true))
         }
         return result.sorted {
@@ -107,12 +108,17 @@ extension Transcript.Segment {
 
 @MainActor @Observable
 final class MeetingLibrary {
-    struct Live {
+    @Observable final class Live {
         let meeting: LocalMeeting
         var elapsed = "0:00"
         var stream: String?
         var quiet = false
         var segments = [Transcript.Segment]()
+
+        init(meeting: LocalMeeting, stream: String?) {
+            self.meeting = meeting
+            self.stream = stream
+        }
     }
 
     let root: URL
@@ -136,8 +142,9 @@ final class MeetingLibrary {
     var query = "" { didSet { if query != oldValue { search() } } }
     var find = ""
     var showTranscript: Bool?
-    var focusSearch = 0
-    var focusFind = 0
+    var focusSearch = false
+    var focusFind = false
+    var copied = false
 
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
@@ -154,9 +161,18 @@ final class MeetingLibrary {
     var transcriptVisible: Bool {
         isLive || (showTranscript ?? (document?.summary.isEmpty == true && document?.hasTranscript == true))
     }
+    var segments: [Transcript.Segment] {
+        if isLive { return live?.segments ?? [] }
+        return document?.transcript?.segments ?? []
+    }
+    var copyText: String {
+        guard transcriptVisible else { return document?.summary ?? "" }
+        return segments.map { "[\(Transcript.clock($0.start_ms))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+    }
     var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var results: [LocalMeeting] {
-        meetings.filter { $0.id != live?.meeting.id && (term.isEmpty || matches[$0.id] != nil) }
+        let all = term.isEmpty
+        return meetings.filter { $0.id != live?.meeting.id && (all || matches[$0.id] != nil) }
     }
 
     func refresh() {
@@ -182,6 +198,8 @@ final class MeetingLibrary {
     }
 
     func select(_ dir: URL?, fromSearch: Bool = false) {
+        copied = false
+        focusFind = false
         let match = fromSearch ? dir.flatMap { matches[$0] } : nil
         showTranscript = match == .transcript ? true : nil
         find = match == .transcript ? term : ""
@@ -190,6 +208,13 @@ final class MeetingLibrary {
             selection = dir
             read()
         }
+    }
+
+    func move(_ delta: Int) {
+        let entries = results
+        let index = entries.firstIndex { $0.id == selection }.map { $0 + delta } ?? 0
+        guard entries.indices.contains(index) else { return }
+        select(entries[index].id, fromSearch: true)
     }
 
     func read() {
