@@ -32,9 +32,10 @@ xcodebuild -version
 xcodebuild -quiet -project "$project" -scheme QuillaMac -configuration Release \
   -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
   -derivedDataPath "$out/DerivedData" -archivePath "$archive" \
-  CODE_SIGNING_ALLOWED=NO QUILLA_BUNDLE_ID="$bundle" CURRENT_PROJECT_VERSION="$build" archive
+  CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER="$bundle" CURRENT_PROJECT_VERSION="$build" archive
 cmp Package.resolved "$lock"
 app="$archive/Products/Applications/Quilla.app"
+[[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == "$bundle" ]]
 [[ ! -e "$app/Contents/embedded.provisionprofile" && ! -e "$app/Contents/_CodeSignature" ]]
 
 mkdir "$out/rehearsal"

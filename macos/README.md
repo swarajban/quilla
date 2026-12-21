@@ -29,7 +29,7 @@ Use **Manual Start** only, no push or PR triggers. Select macOS → `QuillaMac` 
 
 ## Release gates
 
-1. **Choose the record before signing.** Default: [add macOS as a platform](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-platforms/) on the existing iOS record. Apple requires the same bundle ID (`com.swarajban.quilla.ios`), even for a separate native Mac target. Check for an iOS-on-Mac installation with that ID first; don’t replace it inadvertently. A separate Mac product needs a new explicit ID and record instead; pass the ID as argument 3 to `archive.sh` and use the same `QUILLA_BUNDLE_ID` below. Apple doesn’t merge records later. Never use the legacy `com.swarajban.quill`.
+1. **Choose the record before signing.** Default: [add macOS as a platform](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-platforms/) on the existing iOS record. Apple requires the same bundle ID (`com.swarajban.quilla.ios`), even for a separate native Mac target. Check for an iOS-on-Mac installation with that ID first; don’t replace it inadvertently. A separate Mac product needs a new explicit ID and record instead; pass the ID as argument 3 to `archive.sh` and use the same `bundle` below. Override `PRODUCT_BUNDLE_IDENTIFIER` only on the archive command: Xcode product discovery omits the ID when the target has an SDK-conditional override. Apple doesn’t merge records later. Never use the legacy `com.swarajban.quill`.
 2. **Wait for approval** before any account changes, signing, credential setup, device tests, compliance answers, upload or distribution. Confirm team, exact merged commit, selected Mac platform and next unused Mac build number. Check the internal group’s membership and manual distribution before upload. Don’t enable iOS builds on Mac as a substitute. Keep all signed work on an authorized hosted Mac, outside GitHub.
 3. **Prove the signed sandbox build on a test Mac/user before upload.** Use the checklist below. Do not switch the main recorder on the strength of this packaging check. In particular, require working Settings, folder restoration and credential setup for parity with a configured local install.
 4. **Archive again with signing.** Use the staged source from the exact rehearsal, not an arbitrary working tree. Have Xcode set up the approved Mac profiles and signing certificates locally first. Example after approval, with `build` set to the rehearsed number and `bundle` to the approved ID:
@@ -40,7 +40,7 @@ Use **Manual Start** only, no push or PR triggers. Select macOS → `QuillaMac` 
      -configuration Release -destination 'generic/platform=macOS' \
      -onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$work/SignedDerivedData" \
      -archivePath "$work/Release.xcarchive" DEVELOPMENT_TEAM=8G7N7547R6 \
-     QUILLA_BUNDLE_ID="$bundle" CURRENT_PROJECT_VERSION="$build" archive
+     PRODUCT_BUNDLE_IDENTIFIER="$bundle" CURRENT_PROJECT_VERSION="$build" archive
    xcodebuild -exportArchive -archivePath "$work/Release.xcarchive" \
      -exportOptionsPlist macos/ExportOptions.plist -exportPath "$work/export"
    ```
