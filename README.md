@@ -184,12 +184,26 @@ For fully-local operation set `"transcription": { "engine": "parakeet" }` and
 
 ## Install
 
-For Finder and the Dock, run `bin/package-app.sh` with the `quill-local`
-signing identity described below. Open `~/Applications/quill.app`. The
-executable name, bundle ID (`com.swarajban.quill`) and login agent stay the
-same. Quit the old recorder **between meetings** before replacing the app.
-For login launch, run `~/Applications/quill.app/Contents/MacOS/quill install --launch-at-login`.
-It starts quietly; click the Dock icon or **Show Quilla** under the feather.
+For Finder and the Dock, wait for recording and processing to finish, quit
+Quilla **between meetings**, then run `bin/package-app.sh` with the `quill-local`
+signing identity described below. The script signs and verifies a staged app,
+checks the local recorder lock, then atomically replaces `~/Applications/quill.app`
+(`com.swarajban.quill`). It rolls back if LaunchServices registration fails.
+It doesn't launch Quilla or change your login job. On upgrade, keep the printed
+backup until you check startup; remove that hidden backup folder when satisfied.
+To revert, quit Quilla while idle, move the new bundle aside and move the saved
+`quill.app` back to `~/Applications/` before reopening. Don't run the backup in place.
+
+Open `~/Applications/quill.app` manually **or** run
+`~/Applications/quill.app/Contents/MacOS/quill install --launch-at-login`
+to request a quiet start now and at login. Repeating this requests a start
+without killing a running recorder. To change a loaded job, quit while idle,
+run `quill install --uninstall`, then install it again.
+Registration is **not** a startup health check. After launch, check that
+`launchctl print gui/$(id -u)/com.swarajban.quill` shows the same running PID
+across several seconds and `lsof "$(getconf DARWIN_USER_TEMP_DIR)quill.lock"`
+shows only that recorder.
+Check **Show Quilla** under the feather before relying on it for a meeting.
 
 Alternatively, use the standalone binary:
 
