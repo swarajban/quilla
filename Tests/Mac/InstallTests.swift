@@ -67,14 +67,14 @@ private struct LoginFixture {
     try f.agent.install(binary: f.binary)
     let original = try Data(contentsOf: f.agent.plistURL)
     do {
-        let change = try #require(RecorderLock(at: f.agent.lock.appendingPathExtension("install")))
+        let change = try #require(try RecorderLock(at: f.agent.lock.appendingPathExtension("install")))
         defer { withExtendedLifetime(change) {} }
         #expect(throws: (any Error).self) { try f.agent.install(binary: f.binary) }
         #expect(throws: (any Error).self) { try f.agent.remove() }
         #expect(try f.calls == ["print", "bootstrap"])
     }
     do {
-        let recorder = try #require(RecorderLock(at: f.agent.lock))
+        let recorder = try #require(try RecorderLock(at: f.agent.lock))
         defer { withExtendedLifetime(recorder) {} }
         try f.agent.install(binary: f.binary)
         #expect(throws: (any Error).self) { try f.agent.remove() }
