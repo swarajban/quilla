@@ -27,6 +27,11 @@ enum DoctorReport {
         if let notes = checkNotes() {
             checks.append(notes)
         }
+        if let folders = Config.folders, folders.failed || folders.stale {
+            checks.append(Check(name: "folder access",
+                                status: folders.failed ? .fail("folder access lost") : .warn("folder access needs renewal"),
+                                remediation: "choose your folders again in Settings → Recording, then restart Quilla"))
+        }
         if let dictation = checkDictation() {
             checks.append(dictation)
         }

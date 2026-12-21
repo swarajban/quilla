@@ -67,7 +67,7 @@ From the repository root with Swift 6 (Linux or Mac), run the synthetic,
 mock-transport checks without launching quill or contacting a service:
 
 ```sh
-swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/LibrarySync.swift \
+swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/MacAccess.swift Sources/quill/LibrarySync.swift \
   Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
   -o /tmp/quill-library-tests && /tmp/quill-library-tests
 ```

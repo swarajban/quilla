@@ -1,0 +1,242 @@
+import AppKit
+import Synchronization
+import Testing
+@testable import quill
+
+private final class MemoryStore: CredentialStore {
+    let items = Mutex<[UUID: String]>([:])
+    let fail = Mutex(false)
+
+    func read(_ id: UUID, for name: String) -> String? {
+        items.withLock { $0[id] }
+    }
+
+    func add(_ value: String, id: UUID, for name: String) throws {
+        if fail.withLock({ $0 }) { throw SettingsError.keychain }
+        items.withLock { $0[id] = value }
+    }
+
+    func remove(_ id: UUID, for name: String) {
+        items.withLock { $0[id] = nil }
+    }
+}
+
+private final class SettingsFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let vault = MemoryStore()
+    var url: URL { root.appendingPathComponent("config.json") }
+    var mic: String?
+
+    init(_ object: [String: Any]? = nil) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let object { try JSONSerialization.data(withJSONObject: object).write(to: url) }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    func open(_ env: [String: String] = [:], sandbox: Bool = false) throws -> SettingsDocument {
+        try SettingsDocument(url: url, mic: mic, environment: env, vault: vault, sandboxed: sandbox)
+    }
+
+    func save(_ doc: SettingsDocument, _ draft: SettingsValues, idle: Bool = true) throws {
+        let failed = try doc.save(draft, currentMic: mic, idle: idle) { mic = $0 }
+        #expect(!failed)
+    }
+}
+
+@Suite struct SettingsTests {
+    @Test func roundTrip() throws {
+        let original = UUID().uuidString
+        let fixture = try SettingsFixture(["recordings_dir": "~/Old", "api_keys": ["xai": original],
+            "transcription": ["unknown": [1, 2, 3]], "future": ["untouched": true]])
+        let doc = try fixture.open()
+        try fixture.save(doc, doc.initial)
+        #expect(try Data(contentsOf: fixture.url) == doc.file.original)
+        var draft = doc.initial
+        draft.recordings = "~/Meetings"
+        draft.notes = "/Volumes/Notes"
+        draft.mic = "usb"
+        draft.voice = true
+        draft.detection = false
+        draft.transcribe = false
+        draft.engine = "parakeet"
+        draft.stream = false
+        draft.terms = "éclair\nQuilla"
+        draft.language = "fr"
+        draft.summarize = false
+        draft.provider = "anthropic"
+        draft.model = "custom"
+        draft.prompt = "Write decisions first."
+        draft.dictate = true
+        draft.hook.value = "example-hook"
+        try fixture.save(doc, draft)
+        let result = try fixture.open()
+        let json = result.file.json
+        #expect(result.hasHook)
+        draft.hook = SecretEdit()
+        #expect(result.initial == draft)
+        let preserved = Credential.xai.fileValue(in: json) == original
+        #expect(preserved)
+        #expect((json["transcription"] as? [String: Any])?["unknown"] as? [Int] == [1, 2, 3])
+        #expect((json["future"] as? [String: Bool])?["untouched"] == true)
+        #expect(try FileManager.default.attributesOfItem(atPath: fixture.url.path)[.posixPermissions] as? Int == 0o600)
+        #expect(fixture.vault.items.withLock { $0.isEmpty })
+    }
+
+    @Test func credentials() throws {
+        let fixture = try SettingsFixture(["api_keys": ["xai": UUID().uuidString]])
+        let value = UUID().uuidString
+        let env = UUID().uuidString
+        let doc = try fixture.open(["XAI_API_KEY": env])
+        #expect(doc.status(.xai).contains("XAI_API_KEY"))
+        #expect(doc.initial.credentials.isEmpty)
+        var draft = doc.initial
+        draft.credentials[.xai] = SecretEdit(value: value)
+        draft.credentials[.anthropic] = SecretEdit(value: UUID().uuidString)
+        try fixture.save(doc, draft)
+        let saved = try fixture.open()
+        let json = saved.file.json
+        #expect(Credential.xai.fileValue(in: json) == nil)
+        let clean = try Data(contentsOf: fixture.url).range(of: Data(value.utf8)) == nil
+        #expect(clean)
+        for (environment, expected) in [(["XAI_API_KEY": env], env), (["XAI_API_KEY": ""], value), ([:], value)] {
+            let correct = Credential.xai.resolve(in: json, environment: environment, store: fixture.vault) == expected
+            #expect(correct)
+        }
+        var replace = saved.initial
+        replace.credentials[.xai] = SecretEdit(value: UUID().uuidString)
+        replace.credentials[.anthropic] = SecretEdit(clear: true)
+        fixture.vault.fail.withLock { $0 = true }
+        #expect(throws: SettingsError.keychain) { try fixture.save(saved, replace) }
+        #expect(try Data(contentsOf: fixture.url) == saved.file.original)
+        fixture.vault.fail.withLock { $0 = false }
+        try fixture.save(saved, replace)
+        #expect(fixture.vault.items.withLock { $0.count } == 1)
+        let final = try fixture.open()
+        #expect(!final.has(.anthropic) && final.has(.xai))
+        #expect(Credential.xai.reference(in: json) != Credential.xai.reference(in: final.file.json))
+    }
+
+    @Test func syncBoundaries() throws {
+        let token = UUID().uuidString
+        let fixture = try SettingsFixture(["library": ["base_url": "https://one.invalid", "device_token": token]])
+        let doc = try fixture.open()
+        var draft = doc.initial
+        draft.endpoint = "https://two.invalid"
+        #expect(throws: SettingsError.destination) { try fixture.save(doc, draft) }
+        draft.credentials[.device_token] = SecretEdit(value: token)
+        #expect(throws: SettingsError.destination) { try fixture.save(doc, draft) }
+        draft.credentials[.device_token] = SecretEdit(value: UUID().uuidString)
+        for override in ["", UUID().uuidString] {
+            let other = try fixture.open(["QUILL_LIBRARY_TOKEN": override])
+            #expect(throws: SettingsError.override) { try fixture.save(other, draft) }
+        }
+        draft.sync = true
+        for invalid in ["http://two.invalid", "https://two.invalid?x=1", "https://u@two.invalid"] {
+            draft.endpoint = invalid
+            #expect(throws: SettingsError.endpoint) { try fixture.save(doc, draft) }
+        }
+        draft.endpoint = "https://two.invalid"
+        try fixture.save(doc, draft)
+        let json = try fixture.open().file.json
+        let saved = Credential.device_token.resolve(in: json, environment: [:], store: fixture.vault)
+        let config = LibraryConfig(json["library"] as? [String: Any], tokenOverride: saved)
+        #expect(config.destination?.host == "two.invalid")
+        let changed = saved != nil && saved != token
+        #expect(changed)
+    }
+
+    @Test func invalidAndConflictingEdits() throws {
+        let fixture = try SettingsFixture()
+        let doc = try fixture.open()
+        var draft = doc.initial
+        draft.recordings = "relative"
+        #expect(throws: SettingsError.folder) { try fixture.save(doc, draft) }
+        draft.recordings = "~/Archive"
+        draft.terms = String(repeating: "x", count: 51)
+        #expect(throws: SettingsError.terms) { try fixture.save(doc, draft) }
+        draft.terms = ""
+        draft.credentials[.xai] = SecretEdit(value: UUID().uuidString)
+        #expect(throws: SettingsError.busy) { try fixture.save(doc, draft, idle: false) }
+        #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
+        try fixture.save(doc, draft)
+        #expect(throws: SettingsError.conflict) { try fixture.save(doc, draft) }
+        let reopened = try fixture.open()
+        for malformed in ["{", "[]", #"{"summary":false}"#, #"{"library":{"enabled":1}}"#] {
+            try Data(malformed.utf8).write(to: fixture.url)
+            #expect(throws: SettingsError.malformed) { _ = try fixture.open() }
+            #expect(throws: SettingsError.conflict) { try fixture.save(reopened, draft) }
+            #expect(try Data(contentsOf: fixture.url) == Data(malformed.utf8))
+        }
+        #expect(fixture.vault.items.withLock { $0.count } == 1)
+    }
+
+    @Test func sandboxFolders() throws {
+        let fixture = try SettingsFixture()
+        let doc = try fixture.open(sandbox: true)
+        var draft = doc.initial
+        draft.recordings = "/Recordings"
+        draft.notes = "/Notes"
+        #expect(throws: SettingsError.bookmark) { try fixture.save(doc, draft) }
+        draft.bookmarks = ["recordings_dir": Data("R".utf8).base64EncodedString(),
+                           "notes_dir": Data("N".utf8).base64EncodedString()]
+        try fixture.save(doc, draft)
+        let json = try fixture.open(sandbox: true).file.json
+        let access = FolderAccess(json: json) { data, stale in
+            stale = data == Data("N".utf8)
+            return fixture.root.appendingPathComponent(String(decoding: data, as: UTF8.self))
+        }
+        #expect(!access.failed && access.stale)
+        #expect(access.recordings?.lastPathComponent == "R" && access.notes?.lastPathComponent == "N")
+        let denied = FolderAccess(json: json) { _, _ in throw SettingsError.bookmark }
+        #expect(denied.failed && denied.recordings == nil && denied.notes == nil)
+    }
+
+    @MainActor @Test func nativeSettings() async throws {
+        guard let path = ProcessInfo.processInfo.environment["QUILL_SETTINGS_RENDER_DIR"] else { return }
+        let directory = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try SettingsFixture(["api_keys": ["xai": UUID().uuidString], "notes_dir": "~/Documents/Notes",
+                                           "library": ["base_url": "https://library.example.com"]])
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let library = MeetingLibrary(root: fixture.root)
+        library.readOnly = true
+        let delegate = MacApplication(library: library, background: true)
+        delegate.installMenus()
+        let editor = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
+        let settings = SettingsWindow(rootOverride: false)
+        settings.readMic = { nil }
+        settings.setMic = { _ in Issue.record("Unexpected microphone write") }
+        delegate.openSettings = { settings.prepare(editor) }
+        let item = try #require(app.mainMenu?.item(withTitle: "Quilla")?.submenu?.item(withTitle: "Settings…"))
+        #expect(item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command)
+        #expect(app.sendAction(try #require(item.action), to: item.target, from: item))
+        let window = try #require(settings.window)
+        let view = try #require(window.contentView)
+        for pane in SettingsPane.allCases {
+            editor.pane = pane
+            window.appearance = NSAppearance(named: [.recording, .summary, .sync].contains(pane) ? .darkAqua : .aqua)
+            try await Task.sleep(for: .milliseconds(200))
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: directory.appendingPathComponent("\(pane).png"))
+        }
+        editor.draft.voice = true
+        editor.save()
+        #expect(editor.error == SettingsError.busy.rawValue)
+        editor.close()
+        #expect(settings.window == nil)
+        #expect(try fixture.open().initial.voice == false)
+        let next = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
+        settings.prepare(next)
+        settings.canSave = { true }
+        next.draft.voice = true
+        next.save()
+        #expect(try fixture.open().initial.voice == true)
+        #expect(settings.window == nil)
+    }
+}

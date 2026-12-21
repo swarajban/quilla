@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
 /// Post-recording pipeline: a serial queue of session folders to transcribe.
 /// mic.caf → "me", system.caf → "them"; each track's segments are shifted by
@@ -18,7 +19,11 @@ actor TranscriptionCoordinator {
     }
 
     private var queue: [URL] = []
-    private var draining = false
+    private nonisolated let active = Mutex(false)
+    nonisolated var isProcessing: Bool { active.withLock { $0 } || library.isSending }
+    private var draining = false {
+        didSet { active.withLock { $0 = draining } }
+    }
     private var engine: TranscriptionEngine?
     private let library = LibrarySync()
     private var lastFailure: String?

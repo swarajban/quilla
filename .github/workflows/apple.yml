@@ -35,6 +35,10 @@ jobs:
         env:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
         run: swift test --only-use-versions-from-resolved-file
+      - name: Test Settings in an isolated AppKit process
+        env:
+          QUILL_SETTINGS_RENDER_DIR: ${{ runner.temp }}/mac-library
+        run: swift test --skip-build --filter SettingsTests.nativeSettings
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
@@ -44,7 +48,7 @@ jobs:
           retention-days: 3
       - name: Test library sync
         run: |
-          swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/LibrarySync.swift \
+          swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/MacAccess.swift Sources/quill/LibrarySync.swift \
             Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
             -o "$RUNNER_TEMP/quill-library-tests"
           "$RUNNER_TEMP/quill-library-tests"
