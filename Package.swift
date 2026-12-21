@@ -29,5 +29,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "MeetTests", dependencies: ["quill"], path: "Tests/Meet"),
+        .testTarget(name: "MacTests", dependencies: ["quill"], path: "Tests/Mac"),
     ]
 )

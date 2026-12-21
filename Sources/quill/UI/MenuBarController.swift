@@ -1,8 +1,6 @@
 import AppKit
 
-/// Status bar item in the top-right of the menu bar. Shows recording state at
-/// a glance and provides the only persistent control surface for the daemon
-/// (since we run as `.accessory` — no dock icon, no main window).
+/// Quick controls for the same recording session as the meetings window.
 @MainActor
 final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
@@ -39,6 +37,7 @@ final class MenuBarController: NSObject {
     private var recordDot: NSImage?
 
     var onToggle: (() -> Void)?
+    var onShow: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
     var onResume: (() -> Void)?
@@ -107,6 +106,7 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
+        menu.addItem(withTitle: "Show Quilla", action: #selector(showClicked), keyEquivalent: "1").target = self
         menu.addItem(toggleItem)
 
         resumeItem.isHidden = true
@@ -137,7 +137,7 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
 
         let quit = NSMenuItem(
-            title: "Quit quill",
+            title: "Quit Quilla",
             action: #selector(quitClicked),
             keyEquivalent: "q"
         )
@@ -323,6 +323,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func toggleClicked() { onToggle?() }
+    @objc private func showClicked() { onShow?() }
     @objc private func resumeClicked() { onResume?() }
     @objc private func liveClicked() { onToggleLive?() }
     @objc private func editMeet(_ sender: NSMenuItem) { onEditMeet?(sender.representedObject as? URL) }

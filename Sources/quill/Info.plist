@@ -5,7 +5,11 @@
     <key>CFBundleIdentifier</key>
     <string>com.swarajban.quill</string>
     <key>CFBundleName</key>
-    <string>quill</string>
+    <string>Quilla</string>
+    <key>CFBundleDisplayName</key>
+    <string>Quilla</string>
+    <key>CFBundleIconFile</key>
+    <string>Quilla.icns</string>
     <key>CFBundleExecutable</key>
     <string>quill</string>
     <key>CFBundlePackageType</key>
@@ -14,11 +18,9 @@
     <string>1</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>quill records your microphone during meetings so you can transcribe them later. Audio never leaves this Mac.</string>
+    <string>Quilla records your microphone for meetings. Cloud transcription sends audio to your configured provider.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>quill records system audio (the other side of your meetings) so you can transcribe them later. Audio never leaves this Mac.</string>
+    <string>Quilla records all Mac audio, including other participants. Cloud transcription sends audio to your configured provider.</string>
 </dict>
 </plist>
