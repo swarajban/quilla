@@ -116,7 +116,7 @@ class PackageTests(unittest.TestCase):
         self.original()
         result = self.package("identifier")
         self.assertEqual((self.home / "valid-signature").read_text(), "com.example.other\n")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(self.binary.read_bytes(), b"original\n")
         self.assertFalse((self.home / "registrations").exists())
         self.assertEqual(list(self.app.parent.iterdir()), [self.app])

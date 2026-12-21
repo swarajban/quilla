@@ -1,4 +1,6 @@
 import plistlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -51,8 +53,28 @@ class VerifyTests(unittest.TestCase):
         return b""
 
     def verify(self, rehearsal=False):
-        with patch.object(verify, "output", self.output), patch("builtins.print"):
+        with patch.object(verify, "output", side_effect=self.output) as output, patch("builtins.print"):
             verify.verify(self.app, "1", BUNDLE, rehearsal)
+        return [call.args for call in output.call_args_list if "-R" in call.args]
+
+    def test_export_requires_literal_apple_anchor_and_team(self):
+        self.provision()
+        requirement = f'=anchor apple generic and certificate leaf[subject.OU] = "{TEAM}"'
+        self.assertEqual(self.verify(), [("codesign", "--verify", "-R", requirement, self.app)])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Apple codesign")
+    def test_export_requirement_parses_but_rejects_ad_hoc_signature(self):
+        self.provision()
+        command, = self.verify()
+        self.profile_path.unlink()
+        binary = self.app / "Contents/MacOS/Quilla"
+        binary.parent.mkdir()
+        subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
+                       input=b"int main(void) { return 0; }", check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", self.app], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", self.app], check=True)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
 
     def test_profile_must_grant_private_group(self):
         self.provision()

@@ -58,7 +58,7 @@ def verify(app, build, bundle, rehearsal):
     else:
         team = "8G7N7547R6"
         identifier = f"{team}.{bundle}"
-        output("codesign", "--verify", "-R", f'anchor apple generic and certificate leaf[subject.OU] = "{team}"', app)
+        output("codesign", "--verify", "-R", f'=anchor apple generic and certificate leaf[subject.OU] = "{team}"', app)
         check(profile.is_file(), "Mac TestFlight requires an embedded provisioning profile")
         decoded = plistlib.loads(output("security", "cms", "-D", "-i", profile))
         check(decoded.get("TeamIdentifier") == [team], "Wrong provisioning team")
