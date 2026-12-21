@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { matchingWords, opensTranscript, prefixes } from "../assets/search.js";
 import { createApp } from "../src/app.js";
 import { openLibrary } from "../src/library.js";
 
@@ -135,6 +136,74 @@ test("repeat PUTs update one durable row and replace the FTS index atomically", 
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("search pages retain date and ID order, bounded excerpts and no private fields", async t => {
+  const { send, login, library } = await fixture(t);
+  const session = await login();
+  const ids = [1, 2, 3, 4].map(n => `00000000-0000-4000-8000-00000000000${n}`);
+  const startedAt = "2026-06-02T00:00:00.000Z";
+  for (const n of [3, 2, 0, 1]) {
+    library.save(ids[n], { ...meeting, startedAt: n === 3 ? meeting.startedAt : startedAt,
+      transcript: `Topic ${n}`, summary: null });
+  }
+  const search = async offset => (await send("/owner/list", session, { query: "t", limit: 2, offset })).json();
+  const expected = n => ({
+    id: ids[n], title: meeting.title, startedAt: n === 3 ? meeting.startedAt : startedAt,
+    durationMs: meeting.durationMs, source: meeting.source, excerpt: `Topic ${n}`,
+  });
+  assert.deepEqual(await search(0), { meetings: [expected(0), expected(1)], nextOffset: 2 });
+  assert.deepEqual(await search(2), { meetings: [expected(2), expected(3)], nextOffset: null });
+  assert.deepEqual(await search(4), { meetings: [], nextOffset: null });
+  library.save(ids[0], { ...meeting, startedAt, transcript: "t".repeat(600), summary: null });
+  assert.equal((await search(0)).meetings[0].excerpt, "t".repeat(500));
+});
+
+test("owner and MCP search agree on prefixes and Unicode after invalid queries", async t => {
+  const { send, login, base } = await fixture(t);
+  const session = await login();
+  const item = { ...meeting, title: "Education", summary: "Notes", transcript: "catalog café résumé" };
+  assert.equal((await send(upload, bearer(device), item)).status, 204);
+  const client = new Client({ name: "search-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+    requestInit: { headers: bearer(agent) },
+  }));
+  t.after(() => client.close());
+  const viaAgent = query => client.callTool({ name: "search_meetings", arguments: { query } });
+  const viaOwner = query => send("/owner/list", session, { query });
+  const invalid = "a".repeat(201);
+  assert.equal((await viaOwner(invalid)).status, 400);
+  assert.ok((await viaAgent(invalid)).isError);
+  for (const query of ["???", "cat", "cafe", "résumé", "résumé".normalize("NFD"), "educ cafe", "ca missing"]) {
+    const page = await (await viaOwner(query)).json();
+    const result = await viaAgent(query);
+    assert.ok(!result.isError);
+    assert.deepEqual(JSON.parse(result.content[0].text), page);
+    if (query === "???" || query === "ca missing") {
+      assert.deepEqual(page, { meetings: [], nextOffset: null });
+    } else {
+      assert.deepEqual(page.meetings.map(row => row.id), [id]);
+      if (query !== "educ cafe") assert.equal(page.meetings[0].excerpt, item.transcript);
+    }
+  }
+});
+
+test("the reader opens the matching tab and highlights whole original words, not infixes", () => {
+  const item = { title: "Education", summary: "## Notes", transcript: "catalog café résumé" };
+  for (const [query, word] of [["cat", "catalog"], ["CAFE", "café"], ["résumé", "résumé"],
+    ["résumé".normalize("NFD"), "résumé"], ["educ café", "café"]]) {
+    const terms = prefixes(query);
+    assert.equal(opensTranscript(item, terms), true);
+    assert.deepEqual(Array.from(matchingWords(item.transcript, terms), match => match.word), [word]);
+  }
+  assert.deepEqual([...matchingWords(item.title, prefixes("cat"))], []);
+  const original = "📌 café".normalize("NFD");
+  const [hit] = matchingWords(original, prefixes("café"));
+  assert.equal(original.slice(hit.index, hit.index + hit.word.length), "café".normalize("NFD"));
+  for (const query of ["", "ed", "not", "educ notes", "missing"]) {
+    assert.equal(opensTranscript(item, prefixes(query)), false);
+  }
+  assert.equal(opensTranscript({ ...item, summary: null }, []), true);
 });
 
 test("owner reads escaped Markdown, never active content or remote resources", async t => {
