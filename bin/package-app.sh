@@ -3,6 +3,9 @@
 # stable local identity so TCC grants (mic, Input Monitoring, Accessibility)
 # survive rebuilds. Re-run after every change; then restart the agent:
 #   launchctl kickstart -k gui/$(id -u)/com.swarajban.quill
+# When the code hash changes, the first launch can die with
+# OS_REASON_CODESIGNING (the job has a managed LWCR pinning the cdhash);
+# launchd retries 10s later and that launch sticks.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -15,9 +18,9 @@ cp Sources/quill/Info.plist "$APP/Contents/Info.plist"
 echo "APPL????" > "$APP/Contents/PkgInfo"
 
 # Sign with the stable local identity so TCC grants survive rebuilds.
-# Identity: quill-local in ~/Library/Keychains/quill-signing.keychain-db
+# Identity: quill-local, a self-signed code-signing cert in the login keychain.
 if ! codesign --force --sign "quill-local" --identifier com.swarajban.quill "$APP"; then
-  echo "codesign failed: unlock the quill-signing keychain and retry" >&2
+  echo "codesign failed: is the quill-local identity in an unlocked keychain? (security find-identity -p codesigning)" >&2
   exit 1
 fi
 
