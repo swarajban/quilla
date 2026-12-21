@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check Mac provisioning rules with synthetic profiles
+        run: python3 -B -m unittest -v macos.test_verify
       - name: Rehearse unsigned native Mac archive and installer layout
         run: |
           bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER"
