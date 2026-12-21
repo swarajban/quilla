@@ -285,7 +285,8 @@ struct SettingsView: View {
         Group {
             group("Remote library") {
                 toggle("Sync new meetings", $editor.draft.sync)
-                hint("Upload transcripts and summaries, never audio. No history import. Pending deliveries retry only for their original destination.")
+                hint("Upload transcripts and summaries, never audio. No history import.")
+                hint("After re-enabling sync, restart Quilla to retry pending uploads to their original destination. Saving doesn’t start uploads.")
                 Divider()
                 Text("Library URL")
                 TextField("https://library.example.com", text: $editor.draft.endpoint)

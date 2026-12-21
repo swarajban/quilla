@@ -9,7 +9,10 @@ or `on_stop` hook. It doesn't import existing recordings or sync dictation.
 1. Get a device token for this Mac from your library. Use the base URL, **not**
    an `/api` endpoint. Use HTTPS with a trusted certificate and no redirect,
    embedded credentials, query, or fragment.
-2. Add this section to `~/.config/quill/config.json`, substituting your own
+2. In **Quilla → Settings → Library Sync**, enter the destination and device
+   token, then turn on sync. Saving stores the token in Keychain without
+   starting an upload. Alternatively, for manual CLI setup, add this section
+   to `~/.config/quill/config.json`, substituting your own
    values **only in that local file**. Protect it with `chmod 600 ~/.config/quill/config.json`.
 
    ```json
@@ -44,7 +47,8 @@ Resume or reprocess an enrolled meeting to update the same ID. Enabling sync
 later does not opt old meetings in, even when the transcription queue recovers
 them. Set `library.enabled` to `false` and restart to pause uploads; this does
 not delete remote copies. Pending uploads only resume for the original base
-URL. Resuming a recording while sync is off leaves the extended meeting local.
+URL. After turning sync back on, restart Quilla to pick up paused pending
+uploads. Resuming a recording while sync is off leaves the extended meeting local.
 
 ## Troubleshooting
 
@@ -61,10 +65,12 @@ upload may repeat the same PUT, not create another meeting.
 - `network error`: check connectivity and the server certificate. Local
   recording and processing continue independently.
 
-## Portable check
+## Standalone Mac check
 
-From the repository root with Swift 6 (Linux or Mac), run the synthetic,
-mock-transport checks without launching quill or contacting a service:
+From the repository root on macOS 15+ with Swift 6, run the synthetic
+mock-transport checks without launching quill or contacting a service.
+The configuration reader links Apple's Security framework; this command
+doesn't build on Linux.
 
 ```sh
 swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/MacAccess.swift Sources/quill/LibrarySync.swift \

@@ -181,10 +181,12 @@ final class AppController {
         menuBar.onQuit = { NSApp.terminate(nil) }
         guard ready else {
             library.readOnly = true
-            library.failure = "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
+            library.failure = Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
+                : "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
             menuBar.showUnavailable()
             return
         }
+        library.failure = Config.folders?.guidance
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }

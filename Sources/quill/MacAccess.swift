@@ -85,8 +85,20 @@ enum Credential: String, CaseIterable {
 struct FolderAccess {
     let recordings: URL?
     let notes: URL?
-    let failed: Bool
+    let recordingsUnavailable: Bool
+    let notesUnavailable: Bool
     let stale: Bool
+    var failed: Bool { recordingsUnavailable || notesUnavailable }
+
+    var guidance: String? {
+        if recordingsUnavailable {
+            return "Read-only. Choose the recordings folder again in Settings → Recording, then restart Quilla."
+        }
+        if notesUnavailable {
+            return "Notes mirroring paused. Choose the notes folder again in Settings → Recording, then restart Quilla."
+        }
+        return stale ? "Renew folder access in Settings → Recording, then restart Quilla." : nil
+    }
 
     static func bookmark(_ url: URL) throws -> String {
         try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
@@ -94,26 +106,18 @@ struct FolderAccess {
     }
 
     init(json: [String: Any], resolve: (Data, inout Bool) throws -> URL = Self.resolve) {
-        var failed = false
         var stale = false
-        func folder(_ key: String) -> URL? {
-            guard let path = json[key] as? String, !path.isEmpty else { return nil }
-            guard let encoded = (json["mac_bookmarks"] as? [String: Any])?[key] as? String,
-                  let data = Data(base64Encoded: encoded) else {
-                failed = true
-                return nil
-            }
+        func folder(_ key: String) -> (URL?, Bool) {
+            guard let path = json[key] as? String, !path.isEmpty else { return (nil, false) }
             var outdated = false
-            guard let url = try? resolve(data, &outdated) else {
-                failed = true
-                return nil
-            }
+            guard let encoded = (json["mac_bookmarks"] as? [String: Any])?[key] as? String,
+                  let data = Data(base64Encoded: encoded),
+                  let url = try? resolve(data, &outdated) else { return (nil, true) }
             stale = stale || outdated
-            return url
+            return (url, false)
         }
-        recordings = folder("recordings_dir")
-        notes = folder("notes_dir")
-        self.failed = failed
+        (recordings, recordingsUnavailable) = folder("recordings_dir")
+        (notes, notesUnavailable) = folder("notes_dir")
         self.stale = stale
     }
 
@@ -121,6 +125,10 @@ struct FolderAccess {
         let url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
                           relativeTo: nil, bookmarkDataIsStale: &stale)
         guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        guard FileManager.default.isWritableFile(atPath: url.path) else {
+            url.stopAccessingSecurityScopedResource()
+            throw CocoaError(.fileWriteNoPermission)
+        }
         return url
     }
 }

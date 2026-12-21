@@ -246,6 +246,21 @@ private final class SettingsFixture {
         #expect(access.recordings?.lastPathComponent == "R" && access.notes?.lastPathComponent == "N")
         let denied = FolderAccess(json: json) { _, _ in throw SettingsError.bookmark }
         #expect(denied.failed && denied.recordings == nil && denied.notes == nil)
+        let notesLost = FolderAccess(json: json) { data, _ in
+            guard data == Data("R".utf8) else { throw SettingsError.bookmark }
+            return fixture.root
+        }
+        #expect(notesLost.recordings == fixture.root && notesLost.notes == nil && notesLost.notesUnavailable)
+        #expect(notesLost.guidance?.contains("mirroring paused") == true)
+        let warning = try #require(DoctorReport.checkFolderAccess(notesLost))
+        #expect(DoctorReport.allOK([warning]))
+        let recordingsLost = FolderAccess(json: json) { data, _ in
+            guard data == Data("N".utf8) else { throw SettingsError.bookmark }
+            return fixture.root
+        }
+        #expect(recordingsLost.recordingsUnavailable && recordingsLost.notes == fixture.root)
+        let failure = try #require(DoctorReport.checkFolderAccess(recordingsLost))
+        #expect(!DoctorReport.allOK([failure]))
     }
 
     @Test func recordOnlySurvivesResumeAndRelaunch() throws {

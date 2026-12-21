@@ -22,9 +22,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     environment: ProcessInfo.processInfo.environment, vault: MacKeychain(),
                     sandboxed: MacKeychain.sandboxed)
                 let editor = SettingsEditor(document: document, inputs: InputDevices.inputs(), rootOverride: rootOverride)
-                if Config.folders?.stale == true || Config.folders?.failed == true {
+                if let guidance = Config.folders?.guidance {
                     editor.pane = .recording
-                    editor.error = "Choose your folders again to renew access, then restart Quilla."
+                    editor.error = guidance
                 }
                 prepare(editor)
             } catch {
