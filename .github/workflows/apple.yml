@@ -31,7 +31,7 @@ jobs:
           .build/debug/quill run --help | grep -F -- --background
           plutil -lint Sources/quill/Info.plist
           iconutil -c iconset bin/Quilla.icns -o "$RUNNER_TEMP/Quilla.iconset"
-      - name: Check local app replacement with synthetic bundles and fake signing
+      - name: Check local app replacement with synthetic bundles and ad hoc signatures
         run: python3 Tests/package_app.py -v
       - name: Test Meet speakers and the native Mac library
         env:
