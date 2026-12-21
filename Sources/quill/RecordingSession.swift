@@ -1,4 +1,29 @@
 import Foundation
+import Synchronization
+
+final class TrackWrites: Sendable {
+    private let closed = Mutex(false)
+    private let failure = Atomic(false)
+
+    var failed: Bool { failure.load(ordering: .relaxed) }
+    func fail() { failure.store(true, ordering: .relaxed) }
+
+    func write(_ operation: () throws -> Void) throws {
+        try closed.withLock { closed in
+            guard !closed else { throw CocoaError(.fileWriteUnknown) }
+            do {
+                try operation()
+            } catch {
+                fail()
+                throw error
+            }
+        }
+    }
+
+    func close() {
+        closed.withLock { $0 = true }
+    }
+}
 
 enum TranscriptionPolicy: String, Sendable {
     case recordOnly, xai, parakeet
@@ -25,8 +50,9 @@ final class RecordingSession: @unchecked Sendable {
     let summary: SummaryDestination
     enum ResumeError: Error { case incompatiblePolicy }
 
-    private let mic = MicRecorder()
-    private let system = SystemAudioRecorder()
+    let mic = MicRecorder()
+    let system = SystemAudioRecorder()
+    var writeFailed: Bool { mic.writes.failed || system.writes.failed }
 
     /// Live WebSocket STT while recording (xAI engine only) — feeds locked
     /// segments to transcript.streaming.jsonl so stop-time transcription is
@@ -37,8 +63,9 @@ final class RecordingSession: @unchecked Sendable {
     // existing folder and appends to meta.json rather than replacing it.
     private let resumeOriginStart: Date?
     private let library: LibraryMeeting?
-    private var micFile = "mic.caf"
-    private var systemFile = "system.caf"
+    private let marker: CaptureMarker
+    private var micFile: String { marker.mic }
+    private var systemFile: String { marker.system }
 
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
@@ -72,6 +99,8 @@ final class RecordingSession: @unchecked Sendable {
         library = policy == .recordOnly ? nil : sync().destination.map {
             LibraryMeeting(id: UUID(), destination: $0, title: Self.name(from: base) ?? "Meeting")
         }
+        marker = CaptureMarker(revision: UUID(), started: startedAt, leg: 0, meet: meet)
+        try marker.begin(in: dir)
     }
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
@@ -100,8 +129,8 @@ final class RecordingSession: @unchecked Sendable {
             let file = "\($0).r\(n).caf"
             return referenced.contains(file) || FileManager.default.fileExists(atPath: existing.appendingPathComponent(file).path)
         }) { n += 1 }
-        micFile = "mic.r\(n).caf"
-        systemFile = "system.r\(n).caf"
+        marker = CaptureMarker(revision: UUID(), started: startedAt, leg: n, meet: meet)
+        try marker.begin(in: dir)
     }
 
     // MARK: - Folder naming
@@ -170,7 +199,9 @@ final class RecordingSession: @unchecked Sendable {
         // (the track's sample rate doesn't exist before engine start).
         if policy == .xai, Config.transcriptionStreaming() {
             let previous = meet && resumeOriginStart != nil ? try? Transcript.read(dir) : nil
-            let stream = StreamingSession(dir: dir, meet: meet, previousVoices: previous?.voiceCount ?? 0)
+            let stream = StreamingSession(dir: dir, meet: meet, previousVoices: previous?.voiceCount ?? 0) { [weak self] in
+                self?.writeFailed == false
+            }
             mic.pcm16Sink = stream.attach(track: micFile) { [weak mic] in
                 mic?.streamSampleRate ?? 0
             }
@@ -179,11 +210,15 @@ final class RecordingSession: @unchecked Sendable {
             }
             streaming = stream
         }
-        try system.start(writingTo: dir.appendingPathComponent(systemFile))
         do {
+            try system.start(writingTo: dir.appendingPathComponent(systemFile))
             try mic.start(writingTo: dir.appendingPathComponent(micFile))
         } catch {
             system.stop()
+            streaming?.cancel()
+            if ![systemFile, micFile].contains(where: { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
+                marker.clear(in: dir)
+            }
             throw error
         }
     }
@@ -199,6 +234,9 @@ final class RecordingSession: @unchecked Sendable {
     func stop(destination: @autoclosure () -> URL? = Config.library().destination) -> Bool {
         mic.stop()
         system.stop()
+        mic.writes.close()
+        system.writes.close()
+        guard !writeFailed, CaptureMarker.state(in: dir) == .interrupted(marker) else { return false }
 
         let ended = Date()
         let iso = ISO8601DateFormatter()
@@ -259,11 +297,9 @@ final class RecordingSession: @unchecked Sendable {
         }
         meta["transcription_policy"] = policy.rawValue
         meta["summary_destination"] = summary.rawValue
-        if policy != .recordOnly {
-            meta["recordingRevision"] = UUID().uuidString
-            if mic.firstBufferAt != nil, system.firstBufferAt == nil {
-                meta["empty_tracks"] = (meta["empty_tracks"] as? [String] ?? []) + [systemFile]
-            }
+        meta["recordingRevision"] = marker.revision.uuidString
+        if policy != .recordOnly, mic.firstBufferAt != nil, system.firstBufferAt == nil {
+            meta["empty_tracks"] = (meta["empty_tracks"] as? [String] ?? []) + [systemFile]
         }
         if meet { meta["google_meet"] = true }
         if let library, library.destination == destination() {
@@ -272,6 +308,7 @@ final class RecordingSession: @unchecked Sendable {
         do {
             let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
+            marker.clear(in: dir)
             return true
         } catch {
             return false

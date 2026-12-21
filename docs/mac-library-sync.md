@@ -73,7 +73,7 @@ The configuration reader links Apple's Security framework; this command
 doesn't build on Linux.
 
 ```sh
-swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/MacAccess.swift Sources/quill/LibrarySync.swift \
+swiftc -swift-version 6 Sources/quill/{Config,MacAccess,CaptureMarker,LibrarySync}.swift \
   Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
   -o /tmp/quill-library-tests && /tmp/quill-library-tests
 ```

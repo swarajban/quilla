@@ -66,7 +66,7 @@ struct MeetSpeakers {
 extension LibrarySync {
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) throws {
         let meta = try SessionMeta.read(from: dir)
-        guard meta.meet, edits.original.meetTrackCount == meta.tracks.count,
+        guard CaptureMarker.state(in: dir) == .clear, meta.meet, edits.original.meetTrackCount == meta.tracks.count,
               edits.original.recordingRevision == meta.revision,
               try Transcript.read(dir) == edits.original else { throw MeetSpeakers.EditError.stale }
         var updated = try edits.edited()

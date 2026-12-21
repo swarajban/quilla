@@ -130,7 +130,8 @@ actor LibrarySync {
     }
 
     func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
-        guard try Data(contentsOf: dir.appendingPathComponent("meta.json")) == metadata else { return false }
+        guard CaptureMarker.state(in: dir) == .clear,
+              try Data(contentsOf: dir.appendingPathComponent("meta.json")) == metadata else { return false }
         let previous = Receipt.read(dir)
         prepare(dir)
         do {
@@ -174,7 +175,7 @@ actor LibrarySync {
     private func drain() async {
         while !queue.isEmpty {
             let dir = queue.removeFirst()
-            guard var receipt = Receipt.read(dir), receipt.state == .pending,
+            guard CaptureMarker.state(in: dir) == .clear, var receipt = Receipt.read(dir), receipt.state == .pending,
                   case .enabled(let baseURL, let token) = config() else { continue }
             let request: URLRequest
             do {

@@ -33,6 +33,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var file: AVAudioFile?
+    let writes = TrackWrites()
     private let queue = DispatchQueue(label: "com.swarajban.quill.system-tap")
     private(set) var isRecording = false
     /// Wall-clock time of the first captured buffer — the track's true start,
@@ -174,9 +175,10 @@ final class SystemAudioRecorder: @unchecked Sendable {
                 deallocator: nil
             ) else { return }
             do {
-                try file.write(from: buffer)
+                try self.writes.write { try file.write(from: buffer) }
             } catch {
                 FileHandle.standardError.write(Data("system track write failed: \(error)\n".utf8))
+                return
             }
             if let sink = self.pcm16Sink,
                let converter = self.monoConverter,

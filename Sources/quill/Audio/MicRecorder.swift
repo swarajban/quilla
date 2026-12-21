@@ -31,6 +31,7 @@ final class MicRecorder: @unchecked Sendable {
     private var file: AVAudioFile?
     private var url: URL?
     private var framesWritten = 0
+    let writes = TrackWrites()
     private(set) var isRecording = false
 
     /// Optional live-consumer of the captured audio as pcm16le at the track's
@@ -72,7 +73,7 @@ final class MicRecorder: @unchecked Sendable {
     private func armFrameWatchdog() {
         frameWatchdog?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isRecording, self.framesWritten == 0 else { return }
+            guard let self, self.isRecording, self.framesWritten == 0, !self.writes.failed else { return }
             FileHandle.standardError.write(Data(
                 "mic: no frames 3s in — retrying with system default device\n".utf8
             ))
@@ -95,6 +96,7 @@ final class MicRecorder: @unchecked Sendable {
                 body: "The selected microphone delivered no audio; recording continues on the system default mic."
             )
         } catch {
+            writes.fail()
             FileHandle.standardError.write(Data(
                 "mic: system-default fallback also failed: \(error)\n".utf8
             ))
@@ -288,7 +290,7 @@ final class MicRecorder: @unchecked Sendable {
             }
 
             do {
-                try file.write(from: buffer)
+                try self.writes.write { try file.write(from: buffer) }
                 self.framesWritten += Int(buffer.frameLength)
             } catch {
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
@@ -317,8 +319,10 @@ final class MicRecorder: @unchecked Sendable {
                 frameCapacity: buffer.frameCapacity
             ) else { return }
             do {
-                try converter.convert(to: mono, from: buffer)
-                try file.write(from: mono)
+                try self.writes.write {
+                    try converter.convert(to: mono, from: buffer)
+                    try file.write(from: mono)
+                }
                 self.framesWritten += Int(mono.frameLength)
             } catch {
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
@@ -350,7 +354,7 @@ final class MicRecorder: @unchecked Sendable {
     /// tear the engine down and restart raw, discarding the silent prefix so
     /// the track's timestamps start at real audio.
     private func fallBackToRaw() {
-        guard isRecording else { return }
+        guard isRecording, !writes.failed else { return }
         FileHandle.standardError.write(Data(
             "warning: voice processing delivered silence — restarting mic raw\n".utf8
         ))
@@ -364,8 +368,9 @@ final class MicRecorder: @unchecked Sendable {
         do {
             try attach(voiceProcessing: false)
         } catch {
+            writes.fail()
             FileHandle.standardError.write(Data(
-                "mic raw fallback failed: \(error) — session continues without mic track\n".utf8
+                "mic raw fallback failed: \(error)\n".utf8
             ))
             file = nil
         }

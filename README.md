@@ -251,6 +251,7 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 |---|---|
 | `mic.caf` | your side (default input device, AAC) |
 | `system.caf` | everything the Mac played — the other side of the call (AAC) |
+| `capture.json` | local marker for a new or resumed recording, removed after a clean stop |
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
@@ -260,13 +261,20 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 
 Two tracks on purpose: speech models do better on clean single-source audio,
 and mic-vs-system is free two-party diarization — `me` vs `them` with no
-speaker-identification model. CAF on purpose: unlike m4a, it needs no
-finalization pass — if the process dies mid-meeting, everything already
-written is still readable.
+speaker-identification model. CAF can preserve audio already written if
+Quilla exits mid-meeting, but a partial file may be incomplete or unplayable.
+
+If capture is interrupted or Quilla can’t save the audio or metadata, look for
+**Interrupted** in the Mac library and choose **Show local files in Finder**.
+For a resumed meeting, the earlier transcript and notes remain available;
+the new files have names like `mic.r1.caf` and `system.r1.caf`. Copy the
+files before trying to recover them. Quilla won’t resume, process, sync or
+run the stop hook for an interrupted folder. This doesn’t undo live audio
+already streamed during recording. Older unmarked folders aren’t reclassified.
 
 ## Transcription
 
-Automatic after every stop. Two engines behind one protocol; pick with
+Automatic after a clean stop when enabled. Two engines behind one protocol; pick with
 `transcription.engine` in the config:
 
 | Engine | Where it runs | What it costs | Required |

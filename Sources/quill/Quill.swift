@@ -270,7 +270,8 @@ final class AppController {
             guard panel.runModal() == .OK, let url = panel.url else { return }
             dir = url
         }
-        guard let transcript = try? Transcript.read(dir), transcript.meetTrackCount != nil,
+        guard CaptureMarker.state(in: dir) == .clear,
+              let transcript = try? Transcript.read(dir), transcript.meetTrackCount != nil,
               let meta = try? SessionMeta.read(from: dir), transcript.recordingRevision == meta.revision else {
             let alert = NSAlert()
             alert.messageText = "No finished Google Meet transcript in this folder."
@@ -311,7 +312,7 @@ final class AppController {
         // headset switching to its call profile), so the tracks start off the
         // main thread and the menu bar stays responsive meanwhile.
         starting = true
-        library.starting = true
+        library.startingDir = newSession.dir
         menuBar.showStarting()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -323,7 +324,7 @@ final class AppController {
     }
 
     private func startFailed(_ error: Error) {
-        library.starting = false
+        library.startingDir = nil
         library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
         notifyUser(title: "quill — recording failed", body: "\(error)")
@@ -335,10 +336,12 @@ final class AppController {
         if case .failure(let error) = result {
             menuBar.update(recording: false, elapsed: nil)
             menuBar.setMeetingHint(meetingBlinkAt != nil)
-            // The system track may have opened a streaming connection while
-            // the mic was starting; close it.
-            Task { await newSession.finishStreaming() }
+            if resumed, CaptureMarker.state(in: newSession.dir) != .clear {
+                resumable = nil
+                library.resumable = nil
+            }
             startFailed(error)
+            library.refresh()
             return
         }
         session = newSession
@@ -486,11 +489,13 @@ final class AppController {
             FileHandle.standardError.write(Data(
                 "auto-stop: \(Int(idle))s of silence on both tracks\n".utf8
             ))
-            notifyUser(
-                title: "quill — meeting auto-stopped",
-                body: "5 minutes of silence. It stays resumable from the menu for 30 minutes."
-            )
             stopSession()
+            if resumable != nil {
+                notifyUser(
+                    title: "quill — meeting auto-stopped",
+                    body: "5 minutes of silence. It stays resumable from the menu for 30 minutes."
+                )
+            }
         } else {
             menuBar.setBlinking(idle >= Self.idleBlinkSeconds)
             library.live?.quiet = idle >= Self.idleBlinkSeconds
@@ -502,7 +507,7 @@ final class AppController {
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
+            "○ \(saved ? "stopped" : "interrupted") · \(elapsed) · \(session.dir.path)\n".utf8
         ))
         self.session = nil
         ticker?.invalidate()
@@ -521,9 +526,12 @@ final class AppController {
         if saved {
             resumable = (dir: session.dir, stoppedAt: Date())
         } else {
+            session.streaming?.cancel()
             library.resumable = nil
-            library.failure = "Couldn’t save recording metadata. Check the audio in \(session.dir.lastPathComponent)."
-            notifyUser(title: "quill — recording metadata not saved", body: session.dir.lastPathComponent)
+            let reason = session.writeFailed ? "Couldn’t write audio." : "Couldn’t save recording metadata."
+            library.failure = "\(reason) Recording interrupted. Check the files in \(session.dir.lastPathComponent)."
+            notifyUser(title: "quill — recording interrupted", body: reason)
+            return
         }
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -537,7 +545,7 @@ final class AppController {
         Task { [transcription] in
             defer { pendingTasks -= 1 }
             await session.finishStreaming()
-            if saved { await transcription.enqueue(dir, policy: session.policy) }
+            await transcription.enqueue(dir, policy: session.policy)
         }
     }
 
@@ -567,6 +575,10 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
+        if session.writeFailed {
+            stopSession()
+            return
+        }
         menuBar.update(
             recording: true,
             elapsed: Self.format(Date().timeIntervalSince(session.startedAt))

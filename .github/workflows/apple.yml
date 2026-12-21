@@ -58,7 +58,7 @@ jobs:
           retention-days: 3
       - name: Test library sync
         run: |
-          swiftc -swift-version 6 Sources/quill/Config.swift Sources/quill/MacAccess.swift Sources/quill/LibrarySync.swift \
+          swiftc -swift-version 6 Sources/quill/{Config,MacAccess,CaptureMarker,LibrarySync}.swift \
             Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
             -o "$RUNNER_TEMP/quill-library-tests"
           "$RUNNER_TEMP/quill-library-tests"

@@ -247,10 +247,10 @@ private struct MeetingRow: View {
                 HStack(spacing: 5) {
                     Text(meeting.time)
                     Text("·")
-                    Text(meeting.length)
+                    Text(meeting.length).foregroundStyle(meeting.interrupted ? Color.rust : Color.muted)
                     if let match = library.matches[meeting.id], match != .title {
                         Text("·  \(match.rawValue)")
-                    } else if library.processing.contains(meeting.id.lastPathComponent) {
+                    } else if !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) {
                         ProgressView().controlSize(.mini)
                     }
                 }.font(.system(size: 12)).foregroundStyle(Color.muted).lineLimit(1)
