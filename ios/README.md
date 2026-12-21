@@ -58,9 +58,11 @@ Keychain protects storage, not a compromised running device.
   start of the interim has fallen out of the window, its text stays marked
   rather than being treated as confirmed. Words may be lost or repeated at a
   reconnect boundary: server timestamps are not exact delivery receipts.
-- **Stop recording** turns off the mic. Stopping offline, during a reconnect
-  or while catching up discards remaining audio and opens the local text
-  immediately. Wait for catch-up before stopping if you need those words.
+- **Stop recording** turns off the mic immediately. A connected stream gets
+  about five seconds total to drain queued frames and finish, including across
+  a routine session renewal. Stopping offline, during a reconnect or while
+  replaying a disconnect backlog discards remaining audio and opens the local
+  text immediately. Wait for catch-up before stopping if you need those words.
   There is no on-disk audio, end-of-meeting audio upload or batch STT fallback.
   If no text arrived, there is no offline transcription to recover.
 - A microphone interruption, rejected credentials or app termination requires

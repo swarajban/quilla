@@ -130,13 +130,18 @@ struct Transcript {
         if let currentTurn { chunks.append(currentTurn) }
         for chunk in chunks {
             guard !remaining.isEmpty else { break }
-            let suffix = remaining.dropFirst(chunk.text.count)
-            guard remaining.hasPrefix(chunk.text), suffix.isEmpty || suffix.first?.isWhitespace == true else {
-                lines.append(line(Chunk(start: chunk.start, text: String(remaining))))
-                return lines.joined(separator: "\n")
+            var end = remaining.startIndex
+            for word in chunk.text.split(whereSeparator: \.isWhitespace) {
+                let revised = remaining[end...].drop(while: \.isWhitespace).prefix { !$0.isWhitespace }
+                guard !revised.isEmpty,
+                      word == revised || word.filter({ !$0.isPunctuation }) == revised.filter({ !$0.isPunctuation }) else {
+                    lines.append(line(Chunk(start: chunk.start, text: String(remaining))))
+                    return lines.joined(separator: "\n")
+                }
+                end = revised.endIndex
             }
-            lines.append(line(chunk))
-            remaining = suffix.drop(while: \.isWhitespace)
+            lines.append(line(Chunk(start: chunk.start, text: String(remaining[..<end]))))
+            remaining = remaining[end...].drop(while: \.isWhitespace)
         }
         if lines.isEmpty { return line(Chunk(start: 0, text: full)) }
         if !remaining.isEmpty { lines[lines.count - 1] += " " + remaining }
