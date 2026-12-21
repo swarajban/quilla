@@ -7,6 +7,8 @@ private actor Batch: TranscriptionEngine {
     nonisolated let name = "xai"
     nonisolated let model = "synthetic"
     var calls = [String]()
+    var repairedFrames: Int64?
+    var firstSample: Float?
     let failures: Set<String>
     let silent: Bool
 
@@ -21,6 +23,13 @@ private actor Batch: TranscriptionEngine {
         let file = audio.lastPathComponent.hasPrefix("quill-gap-") ? "gap" : audio.lastPathComponent
         calls.append(file)
         if failures.contains(file) { throw URLError(.timedOut) }
+        if file == "gap" {
+            let source = try AVAudioFile(forReading: audio)
+            repairedFrames = source.length
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 1))
+            try source.read(into: buffer, frameCount: 1)
+            firstSample = buffer.floatChannelData?[0][0]
+        }
         return silent ? [] : [.init(start: 0, end: 0.3, text: file, voice: diarize ? "voice" : nil)]
     }
 }
@@ -179,10 +188,73 @@ private struct Meeting {
     #expect(try await meeting.uploads().isEmpty)
     #expect(await LocalMeeting.document(dir).transcript == nil)
     let retry = Batch()
-    _ = try await meeting.worker().transcribe(dir, policy: .xai, using: retry)
+    do {
+        _ = try await meeting.worker().transcribe(dir, policy: .xai, using: retry)
+    } catch {
+        let log = try String(contentsOf: dir.appendingPathComponent("transcribe.log"), encoding: .utf8)
+        Issue.record("\(log)")
+        throw error
+    }
     #expect(await retry.calls == ["gap"])
     #expect(try Transcript.read(dir).segments.map(\.text).sorted() == ["gap", "locked", "mic.caf"])
     #expect(try await meeting.uploads().count == 1)
+}
+
+@Test func reconnectStartsAfterTheLastLockedWordOfThisTrack() async throws {
+    var timeline = StreamTimeline()
+    var words = LockedWords(diarize: false)
+    #expect(timeline.opened(at: 0, first: true) == nil)
+    let before = try JSONDecoder().decode([XAIWord].self, from: Data(#"[{"text":"before","start":29,"end":30}]"#.utf8))
+    let locked = words.take(before)
+    timeline.dropped(at: 38, locked: words)
+    timeline.dropped(at: 40, locked: LockedWords(diarize: false))
+    let reconnect = timeline.opened(at: 42, first: false)
+    let gap = try #require(reconnect)
+    #expect(gap == 30..<42)
+    var next = LockedWords(diarize: false)
+    let after = try JSONDecoder().decode([XAIWord].self, from: Data(#"[{"text":"after","start":0,"end":1}]"#.utf8))
+    let resumed = next.take(after)
+    timeline.dropped(at: 47, locked: next)
+    #expect(timeline.opened(at: 49, first: false) == 43..<49)
+    timeline.dropped(at: 50, locked: LockedWords(diarize: false))
+    #expect(timeline.opened(at: 52, first: false) == 49..<52)
+
+    let meeting = try Meeting()
+    defer { meeting.remove() }
+    let dir = meeting.dir
+    _ = try await meeting.worker().transcribe(dir, policy: .xai, using: Batch())
+    #expect(try await meeting.uploads().count == 1)
+    try meeting.resume()
+    let track = "system.r1.caf"
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+    buffer.frameLength = 16000
+    let audio = try AVAudioFile(forWriting: dir.appendingPathComponent(track), settings: format.settings)
+    for second in 0..<44 {
+        buffer.floatChannelData?[0].initialize(repeating: Float(second) / 100, count: 16000)
+        try audio.write(from: buffer)
+    }
+    audio.close()
+    let records = [
+        StreamRecord(track: track, base: 0, words: locked),
+        StreamRecord(track: track, gap: [gap.lowerBound, gap.upperBound]),
+        StreamRecord(track: track, base: 42, words: resumed),
+        StreamRecord(track: track, finished: true)
+    ]
+    let lines = try records.map { try JSONEncoder().encode($0) }
+    try Data(lines.joined(separator: [10])).write(to: dir.appendingPathComponent("transcript.streaming.jsonl"))
+    let engine = Batch()
+    let worker = meeting.worker()
+    let blocked = try await worker.transcribe(dir, policy: .parakeet, using: engine)
+    #expect(!blocked)
+    #expect(await engine.calls.isEmpty)
+    _ = try await worker.transcribe(dir, policy: .xai, using: engine)
+    #expect(await engine.calls == ["mic.r1.caf", "gap"])
+    #expect(await engine.repairedFrames == 12 * 16000)
+    #expect(await engine.firstSample == 0.30)
+    let transcript = try Transcript.read(dir)
+    #expect(transcript.segments.suffix(3).map(\.text) == ["before", "gap", "after"])
+    #expect(try await meeting.uploads().count == 2)
 }
 
 @Test func speakerSaveWhileSummarizingPublishesBothTogether() async throws {

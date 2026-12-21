@@ -215,7 +215,7 @@ struct StreamRecord: Codable {
 
 struct LockedWords {
     private let scope: UUID?
-    private var consumedEnd = 0.0
+    private(set) var consumedEnd = 0.0
 
     init(diarize: Bool) {
         scope = diarize ? UUID() : nil
@@ -223,8 +223,27 @@ struct LockedWords {
 
     mutating func take(_ words: [XAIWord]) -> [TimedWord] {
         let delta = words.filter { $0.start >= consumedEnd - 0.05 && $0.end > consumedEnd }
-        if let last = delta.last { consumedEnd = last.end }
+        if let end = delta.lazy.map(\.end).max() { consumedEnd = end }
         return delta.map { $0.timed(scope: scope) }
+    }
+}
+
+struct StreamTimeline {
+    private(set) var base = 0.0
+    private(set) var disconnectedFrom: Double?
+
+    mutating func dropped(at position: Double, locked: LockedWords) {
+        if disconnectedFrom == nil {
+            disconnectedFrom = min(position, base + locked.consumedEnd)
+        }
+    }
+
+    mutating func opened(at start: Double, first: Bool) -> Range<Double>? {
+        let from = first ? 0 : disconnectedFrom
+        base = start
+        disconnectedFrom = nil
+        guard let from, from < start else { return nil }
+        return from..<start
     }
 }
 
@@ -244,7 +263,7 @@ final class StreamingSttClient: @unchecked Sendable {
     /// (connection-relative base, locked words) — add base + word.start for
     /// track-relative seconds.
     var onLocked: (Double, [TimedWord]) -> Void = { _, _ in }
-    /// A span of track time (seconds) that no connection received.
+    /// A span of track time (seconds) without a confirmed transcript.
     var onGap: (Double, Double) -> Void = { _, _ in }
     var onFinished: () -> Void = {}
 
@@ -259,15 +278,12 @@ final class StreamingSttClient: @unchecked Sendable {
     private(set) var state: State = .connecting
     /// Seconds of track audio handed to us so far (sent or dropped).
     private var position = 0.0
-    /// `position` at the moment the current connection opened — add to server
-    /// word timestamps for track-relative time.
-    private var sessionBase = 0.0
+    private var timeline = StreamTimeline()
     /// End of the word timeline already persisted from this connection.
     /// Chunk-final and utterance-final events RESTATE earlier words (probed:
     /// identical full word list in both), so only words past this mark are
     /// new — timestamp-based, robust to either cumulative or windowed events.
     private var lockedWords = LockedWords(diarize: false)
-    private var disconnectAt: Double?
     private var backoff = 1.0
     private var finishing = false
     /// Resolved when transcript.done arrives — finish() returns immediately
@@ -361,15 +377,14 @@ final class StreamingSttClient: @unchecked Sendable {
         // A handshake still in flight never opens usefully now — cancel it
         // so the socket and its receive loop do not linger.
         let handshake = current == nil ? task : nil
-        let pendingGap = disconnectAt
-        disconnectAt = nil
+        let pendingGap = timeline.disconnectedFrom
         let end = position
         let wasClosed = state == .closed
         if current == nil && !wasClosed { state = .closed }
         lock.unlock()
         handshake?.cancel()
         // A drop that never reconnected by stop time: the tail is a gap.
-        if let from = pendingGap, end - from > 0.5 {
+        if let from = pendingGap, (end - from) * Double(sampleRate) >= 1 {
             onGap(from, end)
         }
         if wasClosed { return nil }
@@ -442,12 +457,10 @@ final class StreamingSttClient: @unchecked Sendable {
         lock.lock()
         guard task === connection, !finishing else { lock.unlock(); return }
         let chunks = everLive ? [] : pending
-        let gapFrom = everLive ? disconnectAt : 0
-        sessionBase = max(0, position - Double(pendingBytes) / (Double(sampleRate) * 2))
-        let gapTo = sessionBase
+        let base = max(0, position - Double(pendingBytes) / (Double(sampleRate) * 2))
+        let gap = timeline.opened(at: base, first: !everLive)
         pending.removeAll()
         pendingBytes = 0
-        disconnectAt = nil
         everLive = true
         state = .live
         backoff = 1.0
@@ -461,10 +474,10 @@ final class StreamingSttClient: @unchecked Sendable {
             }
         }
         lock.unlock()
-        if let from = gapFrom, gapTo - from > 0.5 {
-            onGap(from, gapTo)
+        if let gap, (gap.upperBound - gap.lowerBound) * Double(sampleRate) >= 1 {
+            onGap(gap.lowerBound, gap.upperBound)
             FileHandle.standardError.write(Data(
-                String(format: "streaming: %.1fs gap will be batch-filled\n", gapTo - from).utf8
+                String(format: "streaming: %.1fs gap will be batch-filled\n", gap.upperBound - gap.lowerBound).utf8
             ))
         }
         startPing(connection)
@@ -514,7 +527,7 @@ final class StreamingSttClient: @unchecked Sendable {
         guard done || (event.type == "transcript.partial" && event.is_final == true) else { return }
         lock.lock()
         guard task === connection, state == .live else { lock.unlock(); return }
-        let base = sessionBase
+        let base = timeline.base
         let delta = lockedWords.take(event.words ?? [])
         let reconnect = done && !finishing
         if done && finishing {
@@ -539,7 +552,7 @@ final class StreamingSttClient: @unchecked Sendable {
         lock.lock()
         if finishing || state == .closed || connection !== task { lock.unlock(); return }
         task = nil
-        if disconnectAt == nil { disconnectAt = everLive ? position : 0 }
+        timeline.dropped(at: position, locked: lockedWords)
         state = .reconnecting
         pingTimer?.cancel()
         // Reconnects must not flush pending (compresses the timeline). Keep

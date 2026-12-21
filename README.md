@@ -311,8 +311,10 @@ summary, and notes appear seconds after you stop, not minutes.
 - Accuracy is the same model and the same `keyterm`/`language` hints as batch
   (probed: identical output on identical audio).
 - The local recordings stay the source of truth. If a connection drops, quill
-  reconnects with backoff and batch-fills just the gap from the track file at
-  stop; if streaming fails outright, the whole track falls back to batch.
+  reconnects with backoff and repairs from the last confirmed word through
+  the reconnect point in that track’s CAF. If the connection had no timed
+  final, repair starts at that connection’s start. If streaming fails
+  outright, the whole track falls back to batch.
   For new recordings, a track without a final stream acknowledgment (for
   example, after quitting during stop) also falls back to batch from its CAF.
 - Set `"transcription": { "streaming": false }` to disable.

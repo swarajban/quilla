@@ -283,22 +283,24 @@ actor TranscriptionCoordinator {
     ) async throws -> [TranscriptSegment] {
         let source = try AVAudioFile(forReading: file)
         let rate = source.processingFormat.sampleRate
-        guard start >= 0, end > start, start * rate < Double(source.length),
-              (end - start) * rate <= Double(AVAudioFrameCount.max) else { throw Incomplete.gap }
-        source.framePosition = Int64(start * rate)
-        let frames = AVAudioFrameCount((end - start) * rate)
-        guard frames > 0,
-              let buffer = AVAudioPCMBuffer(
-                  pcmFormat: source.processingFormat, frameCapacity: frames)
-        else { throw Incomplete.gap }
-        try source.read(into: buffer, frameCount: frames)
-        guard buffer.frameLength == frames else { throw Incomplete.gap }
+        guard start >= 0, end > start, end * rate < Double(Int64.max) else { throw Incomplete.gap }
+        let first = Int64((start * rate).rounded())
+        var remaining = Int64((end * rate).rounded()) - first
+        guard remaining > 0, let buffer = AVAudioPCMBuffer(
+            pcmFormat: source.processingFormat, frameCapacity: 8192) else { throw Incomplete.gap }
+        source.framePosition = first
 
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("quill-gap-\(UUID().uuidString).caf")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let out = try AVAudioFile(forWriting: tmp, settings: source.processingFormat.settings)
-        try out.write(from: buffer)
+        while remaining > 0 {
+            let count = AVAudioFrameCount(min(remaining, 8192))
+            try source.read(into: buffer, frameCount: count)
+            guard buffer.frameLength > 0, buffer.frameLength <= count else { throw Incomplete.gap }
+            try out.write(from: buffer)
+            remaining -= Int64(buffer.frameLength)
+        }
         out.close()
 
         return try await engine.transcribe(tmp, diarize: diarize).map {
