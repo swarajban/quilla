@@ -108,8 +108,18 @@ enum Summarizer {
         out = out.replacingOccurrences(
             of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         // HTML tags (incl. <img>) and autolinks: drop the tag
+        let name = #"[A-Za-z][A-Za-z0-9:-]*"#
+        let attribute = #"[A-Za-z_:][A-Za-z0-9_.:-]*"#
+        let attributeNames = #"(?:[\s/]+\#(attribute))+"#
+        let value = #"\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']++)"#
+        let tag = #"</?\#(name)(?:[ \t]+\#(attribute))?\s*/?>"#
+        let flagTag = #"(?<!\w)<\#(name)\#(attributeNames)\s*/?>"#
+        let attributedTag = #"<\#(name)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
+        let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
+        let autolink = #"<(?:(?:[A-Za-z][A-Za-z0-9+.-]*:|(?i:www\.))[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>"#
         out = out.replacingOccurrences(
-            of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            of: [image, tag, flagTag, attributedTag, autolink, #"<[!?][^>]*>"#].joined(separator: "|"),
+            with: "", options: .regularExpression)
         return out
     }
 }
