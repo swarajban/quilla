@@ -34,6 +34,7 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     let background: Bool
     private(set) var window: NSWindow?
     var prepareToQuit: () -> Bool = { true }
+    var openSettings: () -> Void = {}
 
     init(library: MeetingLibrary, background: Bool) {
         self.library = library
@@ -86,6 +87,7 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     @objc private func toggle() { library.record() }
+    @objc func showSettings() { openSettings() }
     @objc private func recordings() { library.openFolder() }
     @objc private func copyContent() { library.copyContent() }
     @objc private func previous() { library.move(-1) }
@@ -120,6 +122,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         }
         let app = section("Quilla")
         app.addItem(withTitle: "About Quilla", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Quilla", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

@@ -24,9 +24,59 @@ fallback. Summaries are written by **xAI (Grok)** or **Anthropic (Claude)** —
 pick the provider and its model in `~/.config/quill/config.json`. Cloud
 providers only ever see the audio and text you upload.
 
+## Settings on Mac
+
+Use **Quilla → Settings…** (⌘,) or **Settings…** under the feather, even
+when startup is read-only. Changes stay in the window until **Save Changes**
+(⌘S). Close or Cancel to discard them. Save between meetings when dictation,
+processing and uploads are idle. Saving doesn’t test a key, start a sync,
+download a model, run a hook or move meetings.
+
+- **API Keys** — set, replace or clear xAI and Anthropic keys. Saved values
+  aren't displayed. New keys and **Library Sync** device tokens go in macOS
+  Keychain; the config stores references under `mac_keychain`. Environment
+  overrides still win, then existing file values, then Keychain. Existing
+  plaintext entries stay put unless you explicitly clear or replace them.
+  A different signing identity or standalone binary may need Keychain approval;
+  use the same signed executable for the app, login job and CLI. Older builds
+  cannot read the new references.
+- **Recording** — choose the same microphone as the menu bar, voice processing,
+  meeting detection, recordings root and optional summary mirror. Restart to
+  switch recording folders, apply detection changes or recover from a failed
+  startup check. At launch Quilla resumes pending work in the selected root,
+  including cloud transcription, sync retries and missing summary mirrors.
+- **Transcription** and **Summaries** — choose engines, language, key terms,
+  streaming, provider, model and instructions. Apply on the next recording.
+  New sessions remember whether they were record-only, on-device or cloud.
+  Turning transcription back on won't send record-only meetings for processing.
+  Resume requires the same transcription mode and summary provider (including
+  off); start a new meeting instead to switch. Pending transcription waits
+  for the original mode at launch. A recovered transcript is only summarized
+  if its original provider is still selected and summaries are still on.
+  Missing or unknown summary destinations skip automatic summarization.
+  Older unmarked sessions can't distinguish an intentional opt-out from an
+  interrupted job. As before, those without a transcript may be processed
+  on launch when transcription is enabled. Keep transcription off or use a
+  separate root if that history should stay private. User-configured shell
+  hooks still run after recording, even with transcription off.
+- **Library Sync** — set an HTTPS destination and a distinct device token.
+  To change destinations, replace the token or disable sync and clear it.
+  Remove any `QUILL_LIBRARY_TOKEN` override first. See [sync](docs/mac-library-sync.md).
+- **Advanced** — configure right-Option dictation (restart required) and a
+  trusted `on_stop` shell command. Don't put credentials in shell commands.
+  macOS grants permissions in System Settings, not in Quilla.
+
+Sandboxed builds use a separate container and app-private Keychain. They
+don't migrate credentials or history. Use **Choose…** to grant access to
+recordings and notes folders, then restart. App-scoped bookmarks retain
+access; choose again if access expires. Global dictation, shell commands
+and the CLI login agent aren't supported in this build.
+
 ## Config
 
-All options live in `~/.config/quill/config.json`.
+The local app and CLI share `~/.config/quill/config.json` (except microphone
+selection, stored in Mac preferences). Settings updates only edited options;
+it refuses invalid JSON, symbolic links and conflicting edits. For manual setup:
 
 ### Setting it up — exact steps
 

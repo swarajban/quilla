@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -68,7 +69,11 @@ actor LibrarySync {
     private let config: @Sendable () -> LibraryConfig
     private let send: @Sendable (URLRequest) async throws -> Int
     private var queue: [URL] = []
-    private var draining = false
+    private nonisolated let active = Mutex(false)
+    nonisolated var isSending: Bool { active.withLock { $0 } }
+    private var draining = false {
+        didSet { active.withLock { $0 = draining } }
+    }
     private var retries: [URL: Task<Void, Never>] = [:]
     private let retryDelay: Duration
 

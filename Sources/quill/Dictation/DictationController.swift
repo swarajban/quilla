@@ -293,6 +293,10 @@ final class DictationController {
         }
     }
 
+    func resetEngine() {
+        engine = nil
+    }
+
     private func preparedEngine() async throws -> any TranscriptionEngine {
         if let engine { return engine }
         let engine: any TranscriptionEngine

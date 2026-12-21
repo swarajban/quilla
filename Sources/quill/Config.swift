@@ -1,6 +1,10 @@
 import Foundation
 import CoreFoundation
 
+enum SummaryDestination: String, Sendable {
+    case disabled, xai, anthropic
+}
+
 enum LibraryConfig: Sendable {
     case disabled
     case invalid
@@ -13,16 +17,23 @@ enum LibraryConfig: Sendable {
             return
         }
         guard let raw = settings["base_url"] as? String,
-              let url = URL(string: raw, encodingInvalidCharacters: false),
-              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              let url = Self.validURL(raw),
               let token = tokenOverride ?? settings["device_token"] as? String,
+              Credential.device_token.accepts(token),
               !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) })
         else {
             self = .invalid
             return
         }
         self = .enabled(baseURL: url, token: token)
+    }
+
+    static func validURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw, encodingInvalidCharacters: false),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { return nil }
+        return url
     }
 
     var destination: URL? {
@@ -61,22 +72,37 @@ enum Config {
     static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Recordings", isDirectory: true)
 
+    static let folders = MacKeychain.sandboxed ? FolderAccess(json: load() ?? [:]) : nil
+
     /// The configured recordings root, or nil if no config file / no key.
     static func recordingsDir() -> URL? {
+        if let folders { return folders.recordings }
         guard let dir = load()?["recordings_dir"] as? String, !dir.isEmpty else { return nil }
         return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     static func library() -> LibraryConfig {
-        LibraryConfig(
-            load()?["library"] as? [String: Any],
-            tokenOverride: ProcessInfo.processInfo.environment["QUILL_LIBRARY_TOKEN"]
-        )
+        library(json: load() ?? [:], environment: ProcessInfo.processInfo.environment, store: MacKeychain())
+    }
+
+    static func library(json: [String: Any], environment: [String: String], store: any CredentialStore) -> LibraryConfig {
+        let library = json["library"] as? [String: Any]
+        guard library?["enabled"] as? Bool == true else { return .disabled }
+        let config = LibraryConfig(library, tokenOverride: Credential.device_token.resolve(
+            in: json, environment: environment, store: store))
+        if case .enabled(_, let token) = config {
+            for provider in [Credential.xai, .anthropic] {
+                if token == provider.override(in: environment)
+                    || token == provider.resolve(in: json, environment: [:], store: store) { return .invalid }
+            }
+        }
+        return config
     }
 
     /// Shell command to spawn after each session's transcript is written (or
     /// after recording, if transcription is disabled), or nil.
     static func onStop() -> String? {
+        guard !MacKeychain.sandboxed else { return nil }
         guard let cmd = load()?["on_stop"] as? String, !cmd.isEmpty else { return nil }
         return cmd
     }
@@ -134,23 +160,22 @@ enum Config {
         summary?["provider"] as? String ?? "xai"
     }
 
+    static func summaryDestination() -> SummaryDestination {
+        let settings = summary
+        guard settings?["enabled"] as? Bool != false else { return .disabled }
+        return SummaryDestination(rawValue: settings?["provider"] as? String ?? "xai") ?? .disabled
+    }
+
     /// Optional per-provider model override. Defaults: grok-4.5 (xai),
     /// claude-sonnet-5 (anthropic).
     static func summaryModel() -> String? {
         summary?["model"] as? String
     }
 
-    private static func summarizeDefaultModel() -> String {
-        switch summaryProvider() {
-        case "anthropic": return "claude-sonnet-5"
-        default: return "grok-4.5"
-        }
-    }
-
     /// The model actually used for summarization: configured model or the
     /// provider default.
-    static func summaryModelResolved() -> String {
-        summaryModel() ?? summarizeDefaultModel()
+    static func summaryModelResolved(for destination: SummaryDestination) -> String {
+        summaryModel() ?? (destination == .anthropic ? "claude-sonnet-5" : "grok-4.5")
     }
 
     /// Optional system-prompt override for the summarizer. The safety clause
@@ -179,6 +204,7 @@ enum Config {
     /// the recordings root. Unset by default — notes live with their
     /// recordings.
     static func notesDir() -> URL? {
+        if let folders { return folders.notes }
         guard let dir = load()?["notes_dir"] as? String, !dir.isEmpty else { return nil }
         return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
     }
@@ -187,6 +213,9 @@ enum Config {
     /// (XAI_API_KEY / ANTHROPIC_API_KEY) wins over the config file, so
     /// terminal runs can override what the LaunchAgent uses.
     static func apiKey(_ name: String) -> String? {
+        if let key = Credential(rawValue: name.lowercased()), key != .device_token {
+            return key.resolve(in: load() ?? [:], environment: ProcessInfo.processInfo.environment, store: MacKeychain())
+        }
         let envName = name.uppercased() + "_API_KEY"
         if let env = ProcessInfo.processInfo.environment[envName], !env.isEmpty {
             return env
@@ -202,7 +231,7 @@ enum Config {
     /// Requires Input Monitoring (global hotkey) and Accessibility (consuming
     /// the key + synthetic ⌘V paste).
     static func dictationEnabled() -> Bool {
-        dictation()?["enabled"] as? Bool ?? false
+        !MacKeychain.sandboxed && dictation()?["enabled"] as? Bool == true
     }
 
     /// Dictation hotkey name. Only "right_option" is supported — hold to

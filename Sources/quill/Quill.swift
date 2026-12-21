@@ -60,6 +60,11 @@ struct Run: ParsableCommand {
 
         let controller = AppController(root: root, ready: DoctorReport.allOK(checks))
         let delegate = MacApplication(library: controller.library, background: hidden)
+        let settings = SettingsWindow(rootOverride: out != nil)
+        settings.canSave = { [weak controller] in controller?.canSaveSettings == true }
+        settings.onSave = { [weak controller] in controller?.settingsSaved() }
+        delegate.openSettings = { settings.show() }
+        controller.onSettings = { [weak delegate] in delegate?.showSettings() }
         delegate.prepareToQuit = { controller.prepareToQuit() }
         controller.onShow = { [weak delegate] in delegate?.showLibrary() }
         controller.libraryVisible = { [weak delegate] in delegate?.window?.isVisible == true }
@@ -104,6 +109,15 @@ struct Doctor: ParsableCommand {
 final class AppController {
     let library: MeetingLibrary
     var onShow: (() -> Void)?
+    var onSettings: (() -> Void)?
+    private var pendingTasks = 0
+    var canSaveSettings: Bool {
+        isIdle && pendingTasks == 0 && !transcription.isProcessing && dictation.state == .idle
+    }
+
+    func settingsSaved() {
+        dictation.resetEngine()
+    }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
     private let menuBar = MenuBarController()
@@ -162,14 +176,17 @@ final class AppController {
         library = MeetingLibrary(root: root)
         library.openFolder = { [weak self] in self?.openFolder() }
         menuBar.onShow = { [weak self] in self?.onShow?() }
+        menuBar.onSettings = { [weak self] in self?.onSettings?() }
         menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
         menuBar.onQuit = { NSApp.terminate(nil) }
         guard ready else {
             library.readOnly = true
-            library.failure = "Read-only. Check microphone and recordings folder access, then restart Quilla."
+            library.failure = Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
+                : "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
             menuBar.showUnavailable()
             return
         }
+        library.failure = Config.folders?.guidance
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
@@ -192,8 +209,10 @@ final class AppController {
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
         menuBar.update(recording: false, elapsed: nil)
 
-        Task { [transcription, root] in
-            await transcription.setStatusHandler { status in
+        pendingTasks += 1
+        Task { [self, transcription, root] in
+            defer { pendingTasks -= 1 }
+            await transcription.setStatusHandler { [weak self] status in
                 Task { @MainActor [weak self] in
                     self?.showTranscription(status)
                 }
@@ -258,7 +277,9 @@ final class AppController {
             return
         }
         guard let edits = MeetSpeakerEditor.review(transcript, in: dir) else { return }
+        pendingTasks += 1
         Task {
+            defer { pendingTasks -= 1 }
             do {
                 try await transcription.saveMeetSpeakers(edits, in: dir)
                 library.outputChanged(dir.lastPathComponent)
@@ -275,6 +296,12 @@ final class AppController {
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
                 ?? RecordingSession(root: root, name: name, meet: meet)
+        } catch RecordingSession.ResumeError.incompatiblePolicy {
+            let alert = NSAlert()
+            alert.messageText = "This meeting uses different processing settings."
+            alert.informativeText = "Restore the original transcription and summary settings, or start a new meeting. The previous recording and notes are unchanged."
+            alert.runModal()
+            return
         } catch {
             startFailed(error)
             return
@@ -490,7 +517,7 @@ final class AppController {
         liveRead?.cancel()
         liveRead = nil
         resumable = (dir: session.dir, stoppedAt: Date())
-        library.stopped(processing: Config.transcriptionEnabled())
+        library.stopped(processing: session.policy != .recordOnly)
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.resumeLabelText() == nil { self?.library.resumable = nil }
@@ -499,9 +526,11 @@ final class AppController {
 
         let dir = session.dir
         // Drain streaming finals before the pipeline reads the JSONL.
+        pendingTasks += 1
         Task { [transcription] in
+            defer { pendingTasks -= 1 }
             await session.finishStreaming()
-            await transcription.enqueue(dir)
+            await transcription.enqueue(dir, policy: session.policy)
         }
     }
 

@@ -38,6 +38,7 @@ final class MenuBarController: NSObject {
 
     var onToggle: (() -> Void)?
     var onShow: (() -> Void)?
+    var onSettings: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onQuit: (() -> Void)?
     var onResume: (() -> Void)?
@@ -136,6 +137,7 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
+        menu.addItem(withTitle: "Settings…", action: #selector(settingsClicked), keyEquivalent: ",").target = self
         let quit = NSMenuItem(
             title: "Quit Quilla",
             action: #selector(quitClicked),
@@ -331,6 +333,7 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleClicked() { onToggle?() }
     @objc private func showClicked() { onShow?() }
+    @objc private func settingsClicked() { onSettings?() }
     @objc private func resumeClicked() { onResume?() }
     @objc private func liveClicked() { onToggleLive?() }
     @objc private func editMeet(_ sender: NSMenuItem) { onEditMeet?(sender.representedObject as? URL) }

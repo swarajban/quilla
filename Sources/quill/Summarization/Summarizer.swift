@@ -33,9 +33,9 @@ enum Summarizer {
 
     /// Summarize a transcript with the configured provider. Pure — the caller
     /// writes the result to disk.
-    static func summarize(_ transcriptText: String) async throws -> Output {
-        let providerName = Config.summaryProvider()
-        let model = Config.summaryModelResolved()
+    static func summarize(_ transcriptText: String, destination: SummaryDestination, model: String) async throws -> Output {
+        let providerName = destination.rawValue
+        guard destination != .disabled else { throw SummaryError.unsupportedProvider(providerName) }
         guard let key = Config.apiKey(providerName) else {
             throw SummaryError.missingKey(providerName)
         }

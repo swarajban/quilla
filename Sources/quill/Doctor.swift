@@ -27,6 +27,7 @@ enum DoctorReport {
         if let notes = checkNotes() {
             checks.append(notes)
         }
+        if let access = checkFolderAccess(Config.folders) { checks.append(access) }
         if let dictation = checkDictation() {
             checks.append(dictation)
         }
@@ -43,6 +44,12 @@ enum DoctorReport {
             checks.append(Check(name: "library sync configuration", status: .ok, remediation: nil))
         }
         return checks
+    }
+
+    static func checkFolderAccess(_ folders: FolderAccess?) -> Check? {
+        guard let folders, let guidance = folders.guidance else { return nil }
+        return Check(name: "folder access", status: folders.recordingsUnavailable ? .fail(guidance) : .warn(guidance),
+                     remediation: nil)
     }
 
     static func checkMicrophone() -> Check {
