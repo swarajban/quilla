@@ -15,11 +15,18 @@ struct Quill: ParsableCommand {
 struct Run: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
-        abstract: "Run the menu-bar daemon (default)."
+        abstract: "Open Quilla and run the recorder (default)."
     )
 
     @Option(name: .long, help: "Recordings root directory (overrides the config file).")
     var out: String?
+
+    @Flag(help: "Run without opening the meetings window at login.")
+    var background = false
+
+    static func startsHidden(background: Bool, arguments: [String], parent: pid_t) -> Bool {
+        background || (parent == 1 && Array(arguments.dropFirst()) == ["run"])
+    }
 
     func run() throws {
         // ArgumentParser invokes run() on the main thread; promote that fact
@@ -29,6 +36,15 @@ struct Run: ParsableCommand {
 
     @MainActor
     private func runMain() throws {
+        let hidden = Self.startsHidden(background: background, arguments: CommandLine.arguments, parent: getppid())
+        guard let lock = try RecorderLock() else {
+            if !hidden {
+                DistributedNotificationCenter.default().postNotificationName(
+                    MacApplication.reopen, object: nil, userInfo: nil, deliverImmediately: true)
+            }
+            FileHandle.standardError.write(Data("quill is already running; using the existing recorder\n".utf8))
+            return
+        }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
@@ -37,18 +53,22 @@ struct Run: ParsableCommand {
         if !DoctorReport.allOK(checks) {
             FileHandle.standardError.write(Data("startup checks failed:\n".utf8))
             DoctorReport.print(checks)
-            throw ExitCode(1)
         }
 
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
 
-        let controller = AppController(root: root)
+        let controller = AppController(root: root, ready: DoctorReport.allOK(checks))
+        let delegate = MacApplication(library: controller.library, background: hidden)
+        delegate.prepareToQuit = { controller.prepareToQuit() }
+        controller.onShow = { [weak delegate] in delegate?.showLibrary() }
+        controller.libraryVisible = { [weak delegate] in delegate?.window?.isVisible == true }
+        app.delegate = delegate
 
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         sigint.setEventHandler {
             FileHandle.standardError.write(Data("\nshutting down\n".utf8))
-            MainActor.assumeIsolated { controller.shutdown() }
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
         }
         sigint.resume()
         signal(SIGINT, SIG_IGN)
@@ -56,7 +76,7 @@ struct Run: ParsableCommand {
         FileHandle.standardError.write(Data(
             "quill up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
-        app.run()
+        withExtendedLifetime((lock, delegate, sigint)) { app.run() }
     }
 }
 
@@ -82,6 +102,9 @@ struct Doctor: ParsableCommand {
 /// ticker. All state transitions happen on the main actor.
 @MainActor
 final class AppController {
+    let library: MeetingLibrary
+    var onShow: (() -> Void)?
+    var libraryVisible: () -> Bool = { false }
     private let root: URL
     private let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
@@ -115,7 +138,7 @@ final class AppController {
     // sessions within the process; refreshes once a second from the
     // streaming session's locked words.
     private var livePanel: LiveTranscriptPanel?
-    private var liveTimer: Timer?
+    private var liveRead: Task<Void, Never>?
     private var liveWanted = false
 
     // Meeting detection: another app holding the mic for a sustained stretch
@@ -134,13 +157,25 @@ final class AppController {
     private static let episodeEndFreeSeconds: TimeInterval = 300
     private var meetingBlinkAt: Date?
 
-    init(root: URL) {
+    init(root: URL, ready: Bool) {
         self.root = root
-        Notify.onOpen = { [weak self] in self?.openFolder() }
+        library = MeetingLibrary(root: root)
+        library.openFolder = { [weak self] in self?.openFolder() }
+        menuBar.onShow = { [weak self] in self?.onShow?() }
+        menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
+        menuBar.onQuit = { NSApp.terminate(nil) }
+        guard ready else {
+            library.readOnly = true
+            library.failure = "Read-only. Check microphone and recordings folder access, then restart Quilla."
+            menuBar.showUnavailable()
+            return
+        }
+        library.record = { [weak self] in self?.toggle() }
+        library.review = { [weak self] in self?.editMeet($0) }
+        library.resume = { [weak self] in self?.resumeSession() }
+        Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.configure()
         menuBar.onToggle = { [weak self] in self?.toggle() }
-        menuBar.onOpenFolder = { [weak self] in self?.openFolder() }
-        menuBar.onQuit = { [weak self] in self?.shutdown() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
         menuBar.resumeLabel = { [weak self] in self?.resumeLabelText() }
         menuBar.onToggleLive = { [weak self] in self?.toggleLivePanel() }
@@ -179,18 +214,15 @@ final class AppController {
     }
 
     /// Stop any live session cleanly (finalizing files) and exit.
-    func shutdown() {
-        // A start in flight still opens the tracks. Quit when it lands, so
-        // the session stops cleanly and writes its meta.json. A second quit
-        // during the start exits at once, in case the start never returns.
-        if starting && !quitAfterStart { quitAfterStart = true; return }
+    func prepareToQuit() -> Bool {
+        if starting { quitAfterStart = true; return false }
         dictation.stop()
         stopSession()
-        NSApp.terminate(nil)
+        return true
     }
 
     private func toggle() {
-        guard !starting else { return }
+        guard !starting, NSApp.modalWindow == nil else { return }
         if session == nil {
             promptForName()
         } else {
@@ -198,38 +230,11 @@ final class AppController {
         }
     }
 
-    /// Optional-name prompt on the way into a recording. The combo box is
-    /// editable and preloaded with names used by previous sessions so recurring
-    /// meetings are a pick, not a retype. Cancelling aborts the start.
     private func promptForName() {
-        let alert = NSAlert()
-        alert.messageText = "Name this recording"
-        alert.informativeText = "Optional — becomes the session folder name, e.g. \"2026-08-06-1430-team-sync\"."
-
-        let combo = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 25))
-        combo.isEditable = true
-        combo.completes = true
-        combo.numberOfVisibleItems = 8
-        combo.addItems(withObjectValues: Array(RecentNames.list(from: root).prefix(20)))
-        let meet = NSButton(checkboxWithTitle: "Google Meet — separate remote speakers", target: nil, action: nil)
-        if Config.transcriptionEnabled(), Config.transcriptionEngine() == "xai" {
-            let stack = NSStackView(views: [combo, meet])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 10
-            stack.frame.size = NSSize(width: 320, height: 56)
-            combo.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            alert.accessoryView = stack
-        } else {
-            alert.accessoryView = combo
-        }
-        alert.addButton(withTitle: "Start recording")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = combo
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let raw = combo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        startSession(name: raw.isEmpty ? nil : raw, meet: meet.state == .on)
+        guard let options = RecordingPrompt.ask(in: root) else { return }
+        let raw = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        InputDevices.selectedUID = options.mic
+        startSession(name: raw.isEmpty ? nil : raw, meet: options.meet)
     }
 
     private func editMeet(_ selected: URL?) {
@@ -256,6 +261,7 @@ final class AppController {
         Task {
             do {
                 try await transcription.saveMeetSpeakers(edits, in: dir)
+                library.outputChanged(dir.lastPathComponent)
             } catch {
                 NSAlert(error: error).runModal()
             }
@@ -263,6 +269,8 @@ final class AppController {
     }
 
     private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
+        guard isIdle else { return }
+        library.failure = nil
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
@@ -275,6 +283,7 @@ final class AppController {
         // headset switching to its call profile), so the tracks start off the
         // main thread and the menu bar stays responsive meanwhile.
         starting = true
+        library.starting = true
         menuBar.showStarting()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -286,13 +295,15 @@ final class AppController {
     }
 
     private func startFailed(_ error: Error) {
+        library.starting = false
+        library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
         notifyUser(title: "quill — recording failed", body: "\(error)")
     }
 
     private func didStart(_ newSession: RecordingSession, resumed: Bool, result: Result<Void, Error>) {
         starting = false
-        defer { if quitAfterStart { shutdown() } }
+        defer { if quitAfterStart { NSApp.reply(toApplicationShouldTerminate: prepareToQuit()) } }
         if case .failure(let error) = result {
             menuBar.update(recording: false, elapsed: nil)
             menuBar.setMeetingHint(meetingBlinkAt != nil)
@@ -303,6 +314,8 @@ final class AppController {
             return
         }
         session = newSession
+        library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
+                                     meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
         FileHandle.standardError.write(Data(
             "● recording → \(newSession.dir.path)\(resumed ? " (resumed)" : "")\n".utf8
@@ -330,8 +343,6 @@ final class AppController {
         } else {
             livePanel?.close()
             livePanel = nil
-            liveTimer?.invalidate()
-            liveTimer = nil
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
     }
@@ -343,31 +354,35 @@ final class AppController {
                 // Window close = uncheck the menu item.
                 self?.liveWanted = false
                 self?.livePanel = nil
-                self?.liveTimer?.invalidate()
-                self?.liveTimer = nil
                 self?.menuBar.updateLiveItem(
                     visible: self?.session?.streaming != nil, checked: false)
             }
             livePanel = panel
         }
         livePanel?.orderFront(nil)
-        liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshLivePanel() }
-        }
+        refreshLiveTranscript()
     }
 
-    private func refreshLivePanel() {
-        guard let panel = livePanel, panel.isVisible,
+    private func refreshLiveTranscript() {
+        guard liveRead == nil, (library.isLive && libraryVisible()) || livePanel?.isVisible == true,
               let streaming = session?.streaming
         else { return }
-        panel.render(streaming.liveSegments())
+        liveRead = Task {
+            let snapshot = await Task.detached { streaming.liveSegments() }.value
+            guard !Task.isCancelled else { return }
+            liveRead = nil
+            livePanel?.render(snapshot)
+            library.live?.segments = snapshot.map {
+                let ms = Int($0.start * 1000)
+                return Transcript.Segment(speaker: $0.speaker, start_ms: ms, end_ms: ms, text: $0.text)
+            }
+        }
     }
 
     /// Resume the last stopped meeting in its original folder, continuing the
     /// timeline and re-running the transcript/summary over the whole meeting.
     private func resumeSession() {
-        guard let target = resumable, isIdle else { return }
+        guard let target = resumable, resumeLabelText() != nil else { return }
         startSession(name: nil, resumeInto: target.dir)
     }
 
@@ -450,6 +465,7 @@ final class AppController {
             stopSession()
         } else {
             menuBar.setBlinking(idle >= Self.idleBlinkSeconds)
+            library.live?.quiet = idle >= Self.idleBlinkSeconds
         }
     }
 
@@ -471,9 +487,15 @@ final class AppController {
         menuBar.updateLiveItem(visible: false, checked: liveWanted)
         livePanel?.close()
         livePanel = nil
-        liveTimer?.invalidate()
-        liveTimer = nil
+        liveRead?.cancel()
+        liveRead = nil
         resumable = (dir: session.dir, stoppedAt: Date())
+        library.stopped(processing: Config.transcriptionEnabled())
+        Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.resumeLabelText() == nil { self?.library.resumable = nil }
+            }
+        }
 
         let dir = session.dir
         // Drain streaming finals before the pipeline reads the JSONL.
@@ -490,9 +512,16 @@ final class AppController {
             menuBar.updateTranscription(nil)
         case .transcribing(let name, let queued):
             transcriptionActive = true
+            library.processing.insert(name)
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
             )
+        case .written(let name):
+            library.outputChanged(name)
+        case .finished(let name, let failed):
+            library.processing.remove(name)
+            if failed { library.failed.insert(name) }
+            library.outputChanged(name)
         case .failed(let name):
             transcriptionActive = false
             menuBar.updateTranscription("transcription failed · \(name)")
@@ -506,6 +535,9 @@ final class AppController {
             elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
         )
         menuBar.updateStreaming(session.streaming.map { "streaming: \($0.stateDescription)" })
+        library.live?.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
+        library.live?.stream = session.streaming?.stateDescription
+        refreshLiveTranscript()
     }
 
     func openFolder() {

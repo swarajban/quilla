@@ -7,7 +7,7 @@ import Foundation
 final class RecordingSession: @unchecked Sendable {
     let dir: URL
     let startedAt = Date()
-    private let meet: Bool
+    let meet: Bool
 
     private let mic = MicRecorder()
     private let system = SystemAudioRecorder()

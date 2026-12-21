@@ -3,7 +3,7 @@ import UserNotifications
 
 /// User-visible notification. Inside the packaged .app, quill owns its
 /// notifications via UNUserNotificationCenter — they show as "quill", and a
-/// click fires `onOpen` (recordings folder) instead of opening Script
+/// click fires `onOpen` (meetings window) instead of opening Script
 /// Editor. A bare binary (dev build straight from .build/) can't touch that
 /// API without an uncatchable ObjC crash, so it falls back to osascript.
 enum Notify {
@@ -13,7 +13,7 @@ enum Notify {
     private static let delegate = NotificationDelegate()
 
     private static var bundled: Bool {
-        Bundle.main.bundleIdentifier != nil
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
     /// Set the delegate and ask for notification permission once (first

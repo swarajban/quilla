@@ -12,6 +12,8 @@ actor TranscriptionCoordinator {
     enum Status: Sendable {
         case idle
         case transcribing(session: String, queued: Int)
+        case written(session: String)
+        case finished(session: String, failed: Bool)
         case failed(session: String)
     }
 
@@ -34,6 +36,7 @@ actor TranscriptionCoordinator {
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL) {
         guard Config.transcriptionEnabled() else {
+            publish(.finished(session: sessionDir.lastPathComponent, failed: false))
             runHook(for: sessionDir)
             return
         }
@@ -104,6 +107,8 @@ actor TranscriptionCoordinator {
     private func drain() async {
         while !queue.isEmpty {
             let dir = queue.removeFirst()
+            var failed = false
+            defer { publish(.finished(session: dir.lastPathComponent, failed: failed)) }
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 guard try await transcribe(dir) else { continue }
@@ -112,6 +117,7 @@ actor TranscriptionCoordinator {
             } catch {
                 log(dir, "transcription failed: \(error)")
                 lastFailure = dir.lastPathComponent
+                failed = true
                 notifyUser(
                     title: "quill — transcription failed",
                     body: "\(dir.lastPathComponent) — see transcribe.log"
@@ -150,6 +156,7 @@ actor TranscriptionCoordinator {
             return false
         }
         log(dir, "done — \(transcript.segments.count) segments")
+        publish(.written(session: dir.lastPathComponent))
         if meta.meet {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent("transcript.previous.json"))
         }

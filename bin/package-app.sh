@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 swift build -c release
 
 APP="$HOME/Applications/quill.app"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp bin/Quilla.icns "$APP/Contents/Resources/"
 cp .build/release/quill "$APP/Contents/MacOS/quill"
 cp Sources/quill/Info.plist "$APP/Contents/Info.plist"
 echo "APPL????" > "$APP/Contents/PkgInfo"
