@@ -76,8 +76,8 @@ final class RecordingSession: @unchecked Sendable {
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
     /// as `mic.r1.caf`/`system.r1.caf` (suffix bumps per resume), meta.json
-    /// gains track entries on stop, and the transcript/summary artifacts are
-    /// cleared so the post-stop pipeline reprocesses the whole meeting.
+    /// gains track entries on stop. Keep the previous publication until the
+    /// additional tracks have been processed successfully.
     init(resumeInto existing: URL, policy: TranscriptionPolicy = .current,
          summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
@@ -94,10 +94,12 @@ final class RecordingSession: @unchecked Sendable {
         resumeOriginStart = origin
         library = policy == .recordOnly ? nil : LibraryMeeting.resuming(in: existing, config: sync())
 
+        let referenced = Set(try SessionMeta.read(from: existing).tracks.map(\.file))
         var n = 1
-        while FileManager.default.fileExists(
-            atPath: existing.appendingPathComponent("mic.r\(n).caf").path
-        ) { n += 1 }
+        while ["mic", "system"].contains(where: {
+            let file = "\($0).r\(n).caf"
+            return referenced.contains(file) || FileManager.default.fileExists(atPath: existing.appendingPathComponent(file).path)
+        }) { n += 1 }
         micFile = "mic.r\(n).caf"
         systemFile = "system.r\(n).caf"
     }
@@ -193,7 +195,8 @@ final class RecordingSession: @unchecked Sendable {
     }
 
     /// Stop both tracks and write meta.json.
-    func stop() {
+    @discardableResult
+    func stop(destination: @autoclosure () -> URL? = Config.library().destination) -> Bool {
         mic.stop()
         system.stop()
 
@@ -207,10 +210,10 @@ final class RecordingSession: @unchecked Sendable {
         let earliest = min(micStart, systemStart)
 
         var meta: [String: Any]
-        if let origin = resumeOriginStart,
-           let existing = try? JSONSerialization.jsonObject(
-               with: Data(contentsOf: dir.appendingPathComponent("meta.json"))
-           ) as? [String: Any] {
+        if let origin = resumeOriginStart {
+            guard let prior = try? SessionMeta.read(from: dir),
+                  let existing = try? JSONSerialization.jsonObject(with: prior.snapshot) as? [String: Any],
+                  var files = existing["files"] as? [String: Any] else { return false }
             // Merge into the existing meta: files/offsets become arrays with
             // one entry per recording leg. Resumed offsets anchor to the
             // original session start (within tens of ms of the original
@@ -222,7 +225,6 @@ final class RecordingSession: @unchecked Sendable {
                 case nil: return [new]
                 }
             }
-            var files = existing["files"] as? [String: Any] ?? [:]
             var offsets = existing["start_offset_ms"] as? [String: Any] ?? [:]
             files["mic"] = appended("mic", files, micFile)
             files["system"] = appended("system", files, systemFile)
@@ -237,6 +239,12 @@ final class RecordingSession: @unchecked Sendable {
                 "files": files,
                 "start_offset_ms": offsets,
             ]
+            meta["empty_tracks"] = existing["empty_tracks"]
+            if prior.revision == nil, prior.isPublished(in: dir) {
+                meta["legacy_files"] = prior.tracks.map(\.file)
+            } else {
+                meta["legacy_files"] = existing["legacy_files"]
+            }
         } else {
             meta = [
                 "started": iso.string(from: startedAt),
@@ -251,29 +259,22 @@ final class RecordingSession: @unchecked Sendable {
         }
         meta["transcription_policy"] = policy.rawValue
         meta["summary_destination"] = summary.rawValue
+        if policy != .recordOnly {
+            meta["recordingRevision"] = UUID().uuidString
+            if mic.firstBufferAt != nil, system.firstBufferAt == nil {
+                meta["empty_tracks"] = (meta["empty_tracks"] as? [String] ?? []) + [systemFile]
+            }
+        }
         if meet { meta["google_meet"] = true }
-        if let library, library.destination == Config.library().destination {
+        if let library, library.destination == destination() {
             meta["library"] = library.metadata
         }
-        if let data = try? JSONSerialization.data(
-            withJSONObject: meta,
-            options: [.prettyPrinted, .sortedKeys]
-        ) {
-            do {
-                if policy != .recordOnly, meet, resumeOriginStart != nil,
-                   let previous = try? Transcript.read(dir), previous.meetTrackCount != nil {
-                    try JSONEncoder().encode(previous).write(
-                        to: dir.appendingPathComponent("transcript.previous.json"), options: .atomic)
-                }
-                try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
-                if resumeOriginStart != nil, policy != .recordOnly {
-                    for artifact in ["transcript.json", "transcript.md", "summary.md"] {
-                        try? FileManager.default.removeItem(at: dir.appendingPathComponent(artifact))
-                    }
-                }
-            } catch {
-                FileHandle.standardError.write(Data("unable to save recording metadata\n".utf8))
-            }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
+            return true
+        } catch {
+            return false
         }
     }
 }

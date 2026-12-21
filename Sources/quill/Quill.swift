@@ -270,7 +270,8 @@ final class AppController {
             guard panel.runModal() == .OK, let url = panel.url else { return }
             dir = url
         }
-        guard let transcript = try? Transcript.read(dir), transcript.meetTrackCount != nil else {
+        guard let transcript = try? Transcript.read(dir), transcript.meetTrackCount != nil,
+              let meta = try? SessionMeta.read(from: dir), transcript.recordingRevision == meta.revision else {
             let alert = NSAlert()
             alert.messageText = "No finished Google Meet transcript in this folder."
             alert.runModal()
@@ -498,7 +499,7 @@ final class AppController {
 
     private func stopSession() {
         guard let session else { return }
-        session.stop()
+        let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
             "○ stopped · \(elapsed) · \(session.dir.path)\n".utf8
@@ -516,8 +517,14 @@ final class AppController {
         livePanel = nil
         liveRead?.cancel()
         liveRead = nil
-        resumable = (dir: session.dir, stoppedAt: Date())
-        library.stopped(processing: session.policy != .recordOnly)
+        library.stopped(processing: saved && session.policy != .recordOnly)
+        if saved {
+            resumable = (dir: session.dir, stoppedAt: Date())
+        } else {
+            library.resumable = nil
+            library.failure = "Couldn’t save recording metadata. Check the audio in \(session.dir.lastPathComponent)."
+            notifyUser(title: "quill — recording metadata not saved", body: session.dir.lastPathComponent)
+        }
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.resumeLabelText() == nil { self?.library.resumable = nil }
@@ -530,7 +537,7 @@ final class AppController {
         Task { [transcription] in
             defer { pendingTasks -= 1 }
             await session.finishStreaming()
-            await transcription.enqueue(dir, policy: session.policy)
+            if saved { await transcription.enqueue(dir, policy: session.policy) }
         }
     }
 
@@ -541,6 +548,7 @@ final class AppController {
             menuBar.updateTranscription(nil)
         case .transcribing(let name, let queued):
             transcriptionActive = true
+            library.failed.remove(name)
             library.processing.insert(name)
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"

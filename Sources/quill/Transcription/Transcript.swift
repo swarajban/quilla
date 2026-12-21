@@ -18,6 +18,8 @@ struct Transcript: Codable, Equatable {
     var segments: [Segment]
     var meetTrackCount: Int?
     var originalWrite: Date?
+    var recordingRevision: UUID?
+    var completedFiles: [String]?
 
     var voiceCount: Int { segments.compactMap(\.voice).max() ?? 0 }
 
@@ -31,14 +33,37 @@ struct Transcript: Codable, Equatable {
 
     /// Write transcript.json and render transcript.md. Both writes are atomic
     /// (temp file + rename), so a partially written transcript never exists on
-    /// disk — resumePending treats presence of transcript.json as "done".
+    /// disk. The JSON revision is the publication marker.
     func write(to dir: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try Data(rendered(title: dir.lastPathComponent).utf8)
-            .write(to: dir.appendingPathComponent("transcript.md"), options: .atomic)
-        try encoder.encode(self)
-            .write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
+        let json = try encoder.encode(self)
+        let markdown = dir.appendingPathComponent("transcript.md")
+        let previous = try? Data(contentsOf: markdown)
+        try Data(rendered(title: dir.lastPathComponent).utf8).write(to: markdown, options: .atomic)
+        do {
+            try json.write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
+        } catch {
+            if let previous {
+                try? previous.write(to: markdown, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: markdown)
+            }
+            throw error
+        }
+    }
+
+    static func currentSummary(in dir: URL, revision: UUID?) -> String? {
+        let url = dir.appendingPathComponent("summary.md")
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        if let revision {
+            struct Summary: Decodable { let recordingRevision: UUID; let summary: String }
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent("summary.json")),
+                  let doc = try? JSONDecoder().decode(Summary.self, from: data),
+                  doc.recordingRevision == revision, doc.summary == text else { return nil }
+        }
+        return text
     }
 
     private func rendered(title: String) -> String {

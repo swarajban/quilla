@@ -234,13 +234,14 @@ struct SummaryDocument: Codable {
     let model: String
     let created_at: String
     let summary: String
+    var recordingRevision: UUID?
 
-    static func write(_ output: Summarizer.Output, to dir: URL) throws {
+    static func write(_ output: Summarizer.Output, to dir: URL, revision: UUID?) throws {
         let doc = SummaryDocument(
             provider: output.provider,
             model: output.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
-            summary: output.text
+            summary: output.text, recordingRevision: revision
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
