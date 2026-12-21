@@ -19,6 +19,10 @@ struct MeetingReader: View {
                     .padding(.top, geometry.size.height < 620 ? 10 : 27)
                 actions.padding(.top, geometry.size.height < 620 ? 14 : 26)
                 Divider()
+                if live == nil, document?.previousRevision == true {
+                    Text("Showing the previous version. The resumed recording hasn’t finished processing.")
+                        .foregroundStyle(Color.rust).padding(.top, 12)
+                }
                 if transcript {
                     transcriptView
                 } else if let document, !document.summary.isEmpty {
@@ -97,7 +101,8 @@ struct MeetingReader: View {
                 }
             }
             Spacer(minLength: 0)
-            if document?.transcript?.meetTrackCount != nil && library.live == nil && !library.starting && !library.readOnly {
+            if document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
+                && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .help("Review Google Meet speaker names")
             }

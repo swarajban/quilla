@@ -60,14 +60,16 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     struct Document: Sendable {
         var summary = ""
         var transcript: Transcript?
+        var previousRevision = false
         var hasTranscript: Bool { transcript?.segments.isEmpty == false }
     }
 
     static func document(_ dir: URL) async -> Document {
-        let summary = read(dir, "summary.md").flatMap { String(data: $0, encoding: .utf8) }
         let transcript = read(dir, "transcript.json").flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
+        let revision = (try? SessionMeta.read(from: dir))?.revision
+        let summary = Transcript.currentSummary(in: dir, revision: transcript?.recordingRevision ?? revision)
         return Document(summary: summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                        transcript: transcript)
+                        transcript: transcript, previousRevision: transcript != nil && transcript?.recordingRevision != revision)
     }
 
     enum Match: String { case title, summary, transcript }

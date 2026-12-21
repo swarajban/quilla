@@ -71,7 +71,7 @@ private actor Batch: TranscriptionEngine {
     try Data(lines.joined(separator: [10])).write(to: fixture.dir.appendingPathComponent("transcript.streaming.jsonl"))
     let batch = Batch()
     let meta = try SessionMeta.read(from: fixture.dir)
-    let transcript = await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
+    let transcript = try await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
     #expect(await batch.requests == ["mic.caf": false])
     #expect(transcript.segments.map(\.speaker) == [
         "me", "Speaker 1", "Speaker 2", "Remote", "Speaker 1",
@@ -86,14 +86,14 @@ private actor Batch: TranscriptionEngine {
     defer { fixture.remove() }
     let coordinator = TranscriptionCoordinator()
     let batch = Batch()
-    let old = await coordinator.assemble(fixture.dir, meta: try SessionMeta.read(from: fixture.dir), engine: batch)
+    let old = try await coordinator.assemble(fixture.dir, meta: SessionMeta.read(from: fixture.dir), engine: batch)
     #expect(await batch.requests == ["mic.caf": false, "system.caf": true])
     var edits = MeetSpeakers(old)
     edits.names[1] = "Alex"
     try JSONEncoder().encode(edits.edited()).write(to: fixture.dir.appendingPathComponent("transcript.previous.json"))
     try fixture.writeMeta(resumed: true)
     let next = Batch()
-    let merged = await coordinator.assemble(fixture.dir, meta: try SessionMeta.read(from: fixture.dir), engine: next)
+    let merged = try await coordinator.assemble(fixture.dir, meta: SessionMeta.read(from: fixture.dir), engine: next)
     #expect(await next.requests == ["mic.r1.caf": false, "system.r1.caf": true])
     #expect(merged.segments.map(\.speaker) == [
         "me", "Alex", "Speaker 2", "Remote", "Alex", "me", "Speaker 3", "Speaker 4", "Remote", "Speaker 3"
@@ -126,7 +126,7 @@ private actor Batch: TranscriptionEngine {
     try Data(lines.joined(separator: [10])).write(to: fixture.dir.appendingPathComponent("transcript.streaming.jsonl"))
     let batch = Batch()
     let meta = try SessionMeta.read(from: fixture.dir)
-    let merged = await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
+    let merged = try await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
     #expect(merged.segments.map(\.speaker) == [
         "me", "Speaker 1", "Speaker 3", "Speaker 4", "Remote", "Speaker 3", "Speaker 2"
     ])
@@ -156,7 +156,7 @@ private actor Batch: TranscriptionEngine {
     try fixture.writeMeta(meet: false)
     let batch = Batch()
     let meta = try SessionMeta.read(from: fixture.dir)
-    let transcript = await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
+    let transcript = try await TranscriptionCoordinator().assemble(fixture.dir, meta: meta, engine: batch)
     #expect(await batch.requests == ["mic.caf": false, "system.caf": false])
     #expect(transcript.segments.map(\.speaker) == ["me", "them"])
     #expect(transcript.meetTrackCount == nil)

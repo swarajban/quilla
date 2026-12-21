@@ -98,6 +98,9 @@ final class StreamingSession: @unchecked Sendable {
         client.onGap = { [weak self] from, to in
             self?.append(try? JSONEncoder().encode(StreamRecord(track: track, gap: [from, to])))
         }
+        client.onFinished = { [weak self] in
+            self?.append(try? JSONEncoder().encode(StreamRecord(track: track, finished: true)))
+        }
         lock.lock()
         clients[track] = client
         lock.unlock()
@@ -178,7 +181,7 @@ final class StreamingSession: @unchecked Sendable {
     /// Must finish before the coordinator reads the JSONL. The log stays open
     /// until the drain completes so final locked events are persisted.
     func finish() async {
-        let all = allClients()
+        let all = queue.sync { allClients() }
         await withTaskGroup(of: Void.self) { group in
             for client in all {
                 group.addTask { await client.finish() }
@@ -207,6 +210,7 @@ struct StreamRecord: Codable {
     var base: Double?
     var words: [TimedWord]?
     var gap: [Double]?
+    var finished: Bool?
 }
 
 struct LockedWords {
@@ -242,6 +246,7 @@ final class StreamingSttClient: @unchecked Sendable {
     var onLocked: (Double, [TimedWord]) -> Void = { _, _ in }
     /// A span of track time (seconds) that no connection received.
     var onGap: (Double, Double) -> Void = { _, _ in }
+    var onFinished: () -> Void = {}
 
     private let sampleRate: Int
     private let diarize: Bool
@@ -519,7 +524,10 @@ final class StreamingSttClient: @unchecked Sendable {
         lock.unlock()
         if !delta.isEmpty { onLocked(base, delta) }
         if reconnect { connectionDropped(connection) }
-        else if done { clearDoneContinuation() }
+        else if done {
+            onFinished()
+            clearDoneContinuation()
+        }
     }
 
     /// Only the current socket may report a drop, and only once. A dead

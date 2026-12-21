@@ -94,7 +94,10 @@ actor XAISttEngine: TranscriptionEngine {
         let result = try JSONDecoder().decode(STTResponse.self, from: data)
         guard let words = result.words, !words.isEmpty else {
             let text = (result.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { throw EngineError.noTranscript }
+            if text.isEmpty {
+                guard result.text != nil || result.words != nil else { throw EngineError.noTranscript }
+                return []
+            }
             return [TranscriptSegment(start: 0, end: result.duration ?? 0, text: text)]
         }
         let scope = diarize ? UUID() : nil

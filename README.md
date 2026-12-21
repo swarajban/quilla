@@ -283,10 +283,22 @@ before an important meeting.
 
 Each track is transcribed separately, shifted by its start offset so both
 share one clock, and merged by timestamp. Jobs run in a serial queue — you can
-start a new recording while the last one transcribes. Unfinished jobs resume
-on next launch (the filesystem is the queue: a session with `meta.json` but no
-`transcript.json` is pending). Failures append to the session's
-`transcribe.log` and never block later jobs.
+start a new recording while the last one transcribes. If a required track or
+gap repair fails, Quilla logs it in `transcribe.log` and moves on to the next
+meeting. Successful batch results stay local in `transcript.partial.json`.
+Relaunch with the original engine enabled to retry unfinished work. A successful
+empty transcription counts as silence, not a failed job. Record-only sessions
+aren’t queued.
+
+On Resume, the previous transcript and notes remain available until the added
+tracks are complete. A recording revision in `meta.json` distinguishes that
+previous version from a finished update. Only the finished revision can
+replace the same library meeting. After completion, prior summaries move to
+`summary.previous.md` and `summary.previous.json`; if the new summary fails,
+the old one isn’t attached to the new transcript. An existing vault note is
+replaced only if it still matches the previous generated summary. Edited notes
+and notes without a replacement stay in the vault and may describe an earlier
+version.
 
 ### Streaming (xai engine, default on)
 
@@ -301,6 +313,8 @@ summary, and notes appear seconds after you stop, not minutes.
 - The local recordings stay the source of truth. If a connection drops, quill
   reconnects with backoff and batch-fills just the gap from the track file at
   stop; if streaming fails outright, the whole track falls back to batch.
+  For new recordings, a track without a final stream acknowledgment (for
+  example, after quitting during stop) also falls back to batch from its CAF.
 - Set `"transcription": { "streaming": false }` to disable.
 
 Idle watchdog (streaming sessions): after 15s of silence on both tracks the

@@ -25,6 +25,8 @@ private struct Metadata: Decodable {
     let started: Date
     let duration_seconds: Int
     let library: LibraryMeeting?
+    let recordingRevision: UUID?
+    let transcription_policy: String?
 
     static func read(_ dir: URL) throws -> Self {
         let decoder = JSONDecoder()
@@ -69,6 +71,7 @@ actor LibrarySync {
     private let config: @Sendable () -> LibraryConfig
     private let send: @Sendable (URLRequest) async throws -> Int
     private var queue: [URL] = []
+    private var publishing = Set<String>()
     private nonisolated let active = Mutex(false)
     nonisolated var isSending: Bool { active.withLock { $0 } }
     private var draining = false {
@@ -126,6 +129,29 @@ actor LibrarySync {
         Receipt(revision: UUID(), state: .pending).write(dir)
     }
 
+    func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
+        guard try Data(contentsOf: dir.appendingPathComponent("meta.json")) == metadata else { return false }
+        let previous = Receipt.read(dir)
+        prepare(dir)
+        do {
+            try transcript.write(to: dir)
+        } catch {
+            if let previous {
+                previous.write(dir)
+            } else {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent("library-sync.json"))
+            }
+            throw error
+        }
+        publishing.insert(dir.path)
+        return true
+    }
+
+    func finishPublication(_ dir: URL) {
+        publishing.remove(dir.path)
+        enqueue(dir)
+    }
+
     func resumePending(_ entries: [URL]) {
         guard config().destination != nil else { return }
         for dir in entries where FileManager.default.fileExists(
@@ -136,7 +162,7 @@ actor LibrarySync {
     }
 
     func enqueue(_ dir: URL, revision: UUID? = nil) {
-        guard let receipt = Receipt.read(dir), receipt.state == .pending,
+        guard !publishing.contains(dir.path), let receipt = Receipt.read(dir), receipt.state == .pending,
               revision == nil || revision == receipt.revision, !queue.contains(dir) else { return }
         retries.removeValue(forKey: dir)?.cancel()
         queue.append(dir)
@@ -153,8 +179,12 @@ actor LibrarySync {
             let request: URLRequest
             do {
                 let metadata = try Metadata.read(dir)
-                guard let meeting = metadata.library, meeting.destination == baseURL else { continue }
-                guard let prepared = try Self.request(dir, metadata, meeting, token) else {
+                guard metadata.transcription_policy != "recordOnly",
+                      let meeting = metadata.library, meeting.destination == baseURL,
+                      !publishing.contains(dir.path) else { continue }
+                let transcript = try Transcript.read(dir)
+                guard transcript.recordingRevision == metadata.recordingRevision else { continue }
+                guard let prepared = try Self.request(dir, metadata, meeting, token, transcript) else {
                     receipt.state = .empty
                     receipt.failure = nil
                     receipt.write(dir)
@@ -191,21 +221,21 @@ actor LibrarySync {
     }
 
     private static func request(
-        _ dir: URL, _ metadata: Metadata, _ meeting: LibraryMeeting, _ token: String
+        _ dir: URL, _ metadata: Metadata, _ meeting: LibraryMeeting, _ token: String, _ transcript: Transcript
     ) throws -> URLRequest? {
         let file = dir.appendingPathComponent("transcript.json")
-        let transcript = try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: file))
         guard transcript.segments.contains(where: {
             !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) else { return nil }
 
         let summary = dir.appendingPathComponent("summary.md")
         var markdown: String?
-        if let info = try? summary.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-           info.isRegularFile == true, let modified = info.contentModificationDate,
-           let written = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-           modified >= (transcript.originalWrite ?? written) {
-            markdown = try? String(contentsOf: summary, encoding: .utf8)
+        if let revision = transcript.recordingRevision {
+            markdown = Transcript.currentSummary(in: dir, revision: revision)
+        } else if let modified = try? summary.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  let written = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  modified >= (transcript.originalWrite ?? written) {
+            markdown = Transcript.currentSummary(in: dir, revision: nil)
         }
         let (duration, overflow) = max(0, metadata.duration_seconds).multipliedReportingOverflow(by: 1000)
         guard !overflow else { throw CocoaError(.fileReadCorruptFile) }
