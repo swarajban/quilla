@@ -81,6 +81,15 @@ jobs:
             Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
             -o "$RUNNER_TEMP/quill-library-tests"
           "$RUNNER_TEMP/quill-library-tests"
+
+  recording:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: swift build --only-use-versions-from-resolved-file --product quill
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: cba9d801f4a10ab09d5320a4e0724463aa2bca63
