@@ -6,9 +6,8 @@ final class MacRecordingChecks {
     private let controller: AppController
     private let delegate: MacApplication
     private let window: NSWindow
-    private var tickCount = 0
+    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, enter }
     private var clicked = false
-    private var failed = false
 
     static func main() {
         guard ProcessInfo.processInfo.environment["QUILL_RECORD_RUNNER"] == "github-hosted",
@@ -17,21 +16,25 @@ final class MacRecordingChecks {
         app.setActivationPolicy(.regular)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         guard FileManager.default.createFile(atPath: root.path, contents: Data()) else { exit(1) }
-        defer { try? FileManager.default.removeItem(at: root) }
-        let checks = MacRecordingChecks(blockedRoot: root)
-        let timer = Timer(timeInterval: 0.2, repeats: true) { _ in
-            MainActor.assumeIsolated { checks.tick() }
+        Task {
+            do {
+                try await MacRecordingChecks(blockedRoot: root).exercise()
+                try FileManager.default.removeItem(at: root)
+                exit(0)
+            } catch {
+                print(error)
+                exit(1)
+            }
         }
-        RunLoop.main.add(timer, forMode: .default)
-        RunLoop.main.add(timer, forMode: .modalPanel)
         app.run()
-        if checks.failed { exit(1) }
+        exit(1)
     }
 
     init(blockedRoot: URL) {
         controller = AppController(root: blockedRoot, ready: true)
         delegate = MacApplication(library: controller.library, background: true)
         NSApp.delegate = delegate
+        delegate.installMenus()
         delegate.showLibrary()
         window = delegate.window!
         window.setContentSize(NSSize(width: 960, height: 640))
@@ -50,63 +53,66 @@ final class MacRecordingChecks {
         }
     }
 
-    func tick() {
-        tickCount += 1
-        let step = tickCount % 25
-        let route = tickCount / 25
-        let library = controller.library
-        if route == 3 {
-            NSApp.stop(nil)
-            return
+    private func waitFor(_ message: String, until ready: () -> Bool) async throws {
+        for _ in 0..<60 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(100))
         }
-        switch step {
-        case 6:
-            guard window.isKeyWindow, NSApp.isActive, !library.starting, library.live == nil,
-                  NSApp.modalWindow == nil else { fatalError("Library not ready") }
+        fatalError(message)
+    }
+
+    private func exercise() async throws {
+        let library = controller.library
+        for route in Route.allCases {
+            delegate.showLibrary()
+            try await waitFor("Library not ready") {
+                window.isKeyWindow && NSApp.isActive && !library.loading && NSApp.modalWindow == nil
+            }
+            try await Task.sleep(for: .milliseconds(300))
             library.failure = nil
             clicked = false
+            let deadline = Date().addingTimeInterval(8)
+            let timer = Timer(fire: Date().addingTimeInterval(0.6), interval: 0.3, repeats: true) { [self] _ in
+                MainActor.assumeIsolated {
+                    guard Date() < deadline else { fatalError("\(route): recording panel did not close") }
+                    guard !clicked, let panel = NSApp.modalWindow, panel.isVisible, panel.isKeyWindow,
+                          let editor = panel.firstResponder as? NSTextView else { return }
+                    clicked = true
+                    editor.insertText("Studio meeting", replacementRange: editor.selectedRange())
+                    print("\(route): key panel with focused name field")
+                    if route == .enter {
+                        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+                        NSApp.postEvent(event, atStart: false)
+                    } else {
+                        click(panel, x: panel.frame.width - (route == .cancel ? 190 : 85), y: 40)
+                    }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            defer { timer.invalidate() }
             switch route {
-            case 0:
-                print("Menu bar → Start recording")
-                RunLoop.main.perform { [self] in
-                    MainActor.assumeIsolated {
-                        let item = controller.menuBar.toggleItem
-                        item.menu!.performActionForItem(at: item.menu!.index(of: item))
-                    }
-                }
-            case 1:
-                print("File → Start or Stop Recording")
-                RunLoop.main.perform {
-                    MainActor.assumeIsolated {
-                        let menu = NSApp.mainMenu!.item(withTitle: "File")!.submenu!
-                        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Start or Stop Recording"))
-                    }
-                }
-            default:
-                print("Library → Record meeting")
+            case .statusMenu, .meetingHint:
+                controller.menuBar.setMeetingHint(route == .meetingHint)
+                let item = controller.menuBar.toggleItem
+                item.menu!.performActionForItem(at: item.menu!.index(of: item))
+            case .file:
+                let menu = NSApp.mainMenu!.item(withTitle: "File")!.submenu!
+                menu.update()
+                menu.performActionForItem(at: menu.indexOfItem(withTitle: "Start or Stop Recording"))
+            case .library, .cancel, .enter:
                 click(window, x: 110, y: window.contentView!.bounds.height - 116)
             }
-        case 11:
-            guard let panel = NSApp.modalWindow, panel.isVisible, panel.isKeyWindow else {
-                print("FAIL: no key recording panel")
-                failed = true
-                return
-            }
-            print("Key panel \(panel.frame.size), field editor: \(panel.firstResponder is NSTextView)")
-            clicked = true
-            click(panel, x: panel.frame.width - 85, y: 40)
-        case 19:
-            if NSApp.modalWindow != nil {
-                print("FAIL: Start recording left the panel open")
-                failed = true
-                NSApp.abortModal()
-            } else if !clicked || library.failure?.hasPrefix("Recording couldn’t start.") != true {
-                print("FAIL: did not reach session construction")
-                failed = true
+            try await waitFor("\(route): no focused prompt") { clicked && NSApp.modalWindow == nil }
+            precondition(!library.starting && library.live == nil)
+            if route == .cancel {
+                precondition(library.failure == nil)
+                print("Cancel returned without starting")
             } else {
-                print("Start reached blocked folder; library displays failure")
+                precondition(library.failure?.hasPrefix("Recording couldn’t start.") == true)
+                print("\(route): reached blocked folder; library displays failure")
             }
-        default: break
         }
     }
 }

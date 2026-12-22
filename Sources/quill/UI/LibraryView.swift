@@ -49,7 +49,18 @@ struct RecordButton: View {
     let library: MeetingLibrary
 
     var body: some View {
-        Button(action: library.record) {
+        Button {
+            if library.live != nil {
+                library.record()
+            } else {
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        guard !library.readOnly, !library.starting, library.live == nil else { return }
+                        library.record()
+                    }
+                }
+            }
+        } label: {
             HStack(spacing: 8) {
                 if library.starting {
                     ProgressView().controlSize(.small)
