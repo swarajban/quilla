@@ -120,7 +120,7 @@ final class AppController {
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
-    private let menuBar = MenuBarController()
+    let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private let dictation = DictationController()
     private var session: RecordingSession?

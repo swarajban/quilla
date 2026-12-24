@@ -82,6 +82,27 @@ jobs:
             -o "$RUNNER_TEMP/quill-library-tests"
           "$RUNNER_TEMP/quill-library-tests"
 
+  recording:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: swift build --only-use-versions-from-resolved-file --product quill
+      - name: Exercise recording confirmation from the library and menus
+        timeout-minutes: 2
+        env:
+          QUILL_RECORD_RUNNER: ${{ runner.environment }}
+        run: |
+          fluid=.build/checkouts/FluidAudio/Sources
+          swiftc -swift-version 6 -target "$(uname -m)-apple-macosx15.0" -parse-as-library \
+            -I .build/debug/Modules -I "$fluid/FastClusterWrapper/include" -I "$fluid/MachTaskSelfWrapper/include" \
+            Tests/MacRecordingChecks.swift \
+            -Xlinker -filelist -Xlinker .build/debug/quill.product/Objects.LinkFileList -lc++ \
+            -o "$RUNNER_TEMP/quill-record-check"
+          "$RUNNER_TEMP/quill-record-check"
+
   iphone:
     runs-on: macos-26
     timeout-minutes: 20

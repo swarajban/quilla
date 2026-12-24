@@ -8,7 +8,7 @@ final class MenuBarController: NSObject {
     private let transcriptionLabel: NSMenuItem
     private let dictationLabel: NSMenuItem
     private let streamingLabel: NSMenuItem
-    private let toggleItem: NSMenuItem
+    let toggleItem: NSMenuItem
     private let liveItem: NSMenuItem
     private let dismissMeetingItem: NSMenuItem
     private let resumeItem: NSMenuItem
