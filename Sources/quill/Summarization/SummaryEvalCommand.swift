@@ -52,10 +52,10 @@ struct SummaryEval: ParsableCommand {
         print(SummarySamples.preview(request))
         guard send else {
             print("\nNothing was sent. Add --send to send this synthetic sample to "
-                + "\(SummaryRegeneration.name(destination)) (\(request.model)).")
+                + "\(MeetingPolicy.name(destination.rawValue)) (\(request.model)).")
             return
         }
-        print("\nSending the synthetic sample to \(SummaryRegeneration.name(destination)) (\(request.model))…\n")
+        print("\nSending the synthetic sample to \(MeetingPolicy.name(destination.rawValue)) (\(request.model))…\n")
         let result = Locked<Result<Summarizer.Output, any Error>?>(nil)
         let done = DispatchSemaphore(value: 0)
         let start = Date()
