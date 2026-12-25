@@ -328,11 +328,15 @@ test("official MCP client can only list, search and get, over stateless Streamab
     await client.connect(transport);
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(item => item.name).sort(), ["get_meeting", "list_meetings", "search_meetings"]);
+    assert.deepEqual(tools.map(item => item.name).sort(), [
+      "get_meeting", "get_summary", "list_action_items", "list_meetings", "read_notes", "read_transcript", "search_meetings",
+    ]);
+    assert.ok(tools.every(item => item.outputSchema && item.description.includes("untrusted")));
     assert.ok(tools.every(item => item.annotations.readOnlyHint));
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError);
+      assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
       return JSON.parse(result.content[0].text);
     };
     const page = await call("list_meetings", { limit: 1 });
@@ -348,6 +352,62 @@ test("official MCP client can only list, search and get, over stateless Streamab
     assert.ok((await client.callTool({ name: "get_meeting", arguments: { id: randomUUID() } })).isError);
   } finally {
     await client.close();
+  }
+});
+
+test("MCP ranges, filtered discovery and action pages are bounded, structured and read only", async t => {
+  const { send, base } = await fixture(t);
+  const transcript = "a📌bc🚪d";
+  const actionItems = [{ text: "Prepare", owner: "Lee", due: "Monday" }, { text: "Review" }];
+  const next = randomUUID();
+  assert.equal((await send(upload, bearer(device), { ...meeting, transcript, notes: "Original", actionItems })).status, 204);
+  assert.equal((await send(`/api/meetings/${next}`, bearer(phone), {
+    ...meeting, source: "ios", startedAt: "2026-06-03T00:00:00Z", summary: null, actionItems: [{ text: "Plan" }],
+  })).status, 204);
+  const client = new Client({ name: "range-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: bearer(agent) } }));
+  t.after(() => client.close());
+  await client.listTools();
+  async function call(name, args) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
+    return result.structuredContent;
+  }
+  let offset = 0, text = "";
+  do {
+    const row = await call("read_transcript", { id, limit: 2, offset });
+    assert.equal(row.offset, offset);
+    assert.equal(Array.from(row.text).length, 2);
+    assert.equal(row.summary, undefined);
+    text += row.text;
+    offset = row.nextOffset;
+  } while (offset !== null);
+  assert.equal(text, transcript);
+  assert.equal((await call("read_transcript", { id, offset: 60 })).text, "");
+  assert.equal((await call("get_summary", { id: next })).text, null);
+  assert.equal((await call("read_notes", { id: next })).text, null);
+  assert.equal((await call("read_notes", { id })).text, "Original");
+  const summary = await call("get_summary", { id, limit: 4 });
+  assert.equal(summary.text, meeting.summary.slice(0, 4));
+  assert.equal(summary.nextOffset, 4);
+  assert.equal(summary.transcript, undefined);
+  const range = { from: "2026-06-01T00:00:00Z", before: "2026-06-03T00:00:00Z" };
+  for (const [name, args] of [["list_meetings", range], ["search_meetings", { query: "courty", source: "mac" }]]) {
+    assert.deepEqual((await call(name, args)).meetings.map(row => row.id), [id]);
+  }
+  const first = await call("list_action_items", { limit: 2 });
+  assert.deepEqual(first.actionItems.map(row => row.meeting.id), [next, id]);
+  assert.deepEqual(first.actionItems.map(row => row.text), ["Plan", "Prepare"]);
+  assert.equal(first.actionItems[1].owner, "Lee");
+  assert.equal(first.actionItems[1].due, "Monday");
+  assert.equal(first.nextOffset, 2);
+  const last = await call("list_action_items", { offset: first.nextOffset });
+  assert.deepEqual(last.actionItems.map(row => row.text), ["Review"]);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual((await call("list_action_items", range)).actionItems.map(row => row.text), ["Prepare", "Review"]);
+  for (const args of [{ id, limit: 16001 }, { id, offset: -1 }, { id: randomUUID() }, { id, field: "private" }]) {
+    assert.ok((await client.callTool({ name: "read_transcript", arguments: args })).isError);
   }
 });
 

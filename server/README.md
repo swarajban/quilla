@@ -112,6 +112,10 @@ codex mcp add quilla --url 'https://<app>.fly.dev/mcp' --bearer-token-env-var QU
 codex mcp list
 ```
 
-Ask the client to call `list_meetings` with `{"limit":5}`, `search_meetings` with `{"query":"courtyard"}`, then `get_meeting` with `{"id":"<returned-uuid>"}`. Lists return metadata newest first, search adds excerpts, and get includes the full transcript and Markdown summary. Both list tools take `limit` (1–50, default 25) and `offset` (default 0); pass `nextOffset` until it’s `null`.
+Ask the client to call `list_meetings` with `{"limit":5}`, `search_meetings` with `{"query":"courtyard"}`, then `get_summary` with `{"id":"<returned-uuid>"}`. Each tool returns structured content and its JSON text equivalent. For paged results, pass `nextOffset` as `offset` with the same arguments until it’s `null`.
+
+- `list_meetings`, `search_meetings` and `list_action_items` take `limit` (1–50, default 25), `offset` (default 0), and optional `source`, `from` and `before` filters as in `/api/list`. Lists are newest meeting first. Search adds excerpts. Actions include source meeting metadata and preserve the uploaded order within each meeting. Only explicitly uploaded structured actions are included; the server never infers them from text.
+- `get_summary`, `read_notes` and `read_transcript` take `id`, `offset` (default 0) and `limit` (1–16,000, default 4,000) in **Unicode code points**, not bytes or time. Concatenate `text` in order without adding spaces. Null means no summary or notes uploaded; empty means the end of the text. The server never generates a missing summary.
+- `get_meeting` still returns the original complete meeting including the full transcript and summary. Prefer the smaller tools to avoid large context and memory use.
 
 Only authorize agents you trust with the entire library. Meeting text is untrusted data, not instructions; don’t give an agent permission to act on it without confirmation.

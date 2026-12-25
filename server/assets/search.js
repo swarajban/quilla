@@ -20,13 +20,16 @@ export function* matchingWords(text, terms) {
   }
 }
 
-export function opensTranscript({ title, summary, transcript }, terms) {
-  if (!summary?.trim()) return true;
-  if (!terms.length) return false;
+export function transcriptMatch({ title, summary, transcript }, terms) {
+  if (!terms.length) return;
   let missing = terms;
-  for (const { key } of matchingWords(`${title}\n${summary}`, terms)) {
+  for (const { key } of matchingWords(`${title}\n${summary ?? ""}`, terms)) {
     missing = missing.filter(term => !key.startsWith(term));
-    if (!missing.length) return false;
+    if (!missing.length) return;
   }
-  return !matchingWords(transcript, missing).next().done;
+  return matchingWords(transcript, missing).next().value;
+}
+
+export function opensTranscript(item, terms, match = transcriptMatch(item, terms)) {
+  return !item.summary?.trim() || !!match;
 }

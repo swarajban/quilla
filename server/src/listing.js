@@ -16,9 +16,29 @@ function excerpt(row, terms) {
   return "";
 }
 
+const fields = "m.id, m.title, m.startedAt, m.durationMs, m.source";
+const where = "m.startedAt >= $from AND m.startedAt < $before AND ($source IS NULL OR m.source=$source)";
+function parameters({ limit, offset, from = "", before = "9999-12-31T24:00:00Z", source = null }) {
+  return { from, before, source, limit, offset };
+}
+
+export function actionListing(db) {
+  const actions = db.prepare(`
+    SELECT ${fields}, a.value AS item
+    FROM meetings m JOIN details d ON d.id=m.id, json_each(d.actionItems) a
+    WHERE ${where}
+    ORDER BY m.startedAt DESC, m.id, a.key LIMIT $limit + 1 OFFSET $offset
+  `);
+  return args => {
+    const rows = actions.all(parameters(args));
+    const actionItems = rows.slice(0, args.limit).map(({ item, ...meeting }) => ({
+      meeting, ...JSON.parse(item),
+    }));
+    return { actionItems, nextOffset: rows.length > args.limit ? args.offset + args.limit : null };
+  };
+}
+
 export function listing(db) {
-  const fields = "m.id, m.title, m.startedAt, m.durationMs, m.source";
-  const where = "m.startedAt >= $from AND m.startedAt < $before AND ($source IS NULL OR m.source=$source)";
   const page = "ORDER BY m.startedAt DESC, m.id LIMIT $limit + 1 OFFSET $offset";
   const recent = db.prepare(`SELECT ${fields} FROM meetings m WHERE ${where} ${page}`);
   const matches = db.prepare(`
@@ -27,8 +47,9 @@ export function listing(db) {
   `);
   const content = db.prepare("SELECT title, summary, transcript FROM meetings WHERE id=?");
 
-  return ({ query = "", limit, offset, from = "", before = "9999-12-31T24:00:00Z", source = null }) => {
-    const params = { from, before, source, limit, offset };
+  return args => {
+    const { query = "", limit, offset } = args;
+    const params = parameters(args);
     const expression = [...new Set(searchTerms(query))].map(term => `"${term}"*`).join(" AND ");
     if (query && !expression) return { meetings: [], nextOffset: null };
     db.exec("BEGIN");

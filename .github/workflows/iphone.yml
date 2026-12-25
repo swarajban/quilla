@@ -1,0 +1,79 @@
+name: iPhone
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/iphone.yml
+      - .github/workflows/testflight.yml
+      - ios/**
+      - '!**.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: swift@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122 # 6.2-noble
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test iPhone core on Linux before taking a Mac
+        run: |
+          swift --version
+          swift test --package-path ios
+
+  iphone:
+    needs: core
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test iPhone core
+        run: swift test --package-path ios
+      - name: Start a fresh iPhone booting while the builds run
+        run: |
+          xcodebuild -version
+          device=$(xcrun simctl create Quilla com.apple.CoreSimulator.SimDeviceType.iPhone-17)
+          echo "DEVICE_ID=$device" >> "$GITHUB_ENV"
+          nohup xcrun simctl boot "$device" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
+      - name: Build simulator app with local signing
+        run: |
+          xcodebuild -quiet -project ios/Quilla.xcodeproj -scheme Quilla \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" build
+          codesign -dv "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/Quilla.app" \
+            2>&1 | grep -Fx 'Signature=adhoc'
+      - name: Check unsigned iPhone release archive
+        run: bash ios/archive.sh "$RUNNER_TEMP/Quilla.xcarchive" "$GITHUB_RUN_NUMBER"
+      - name: Launch on the fresh iPhone
+        run: |
+          device=$DEVICE_ID
+          xcrun simctl bootstatus "$device" -b
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/Quilla.app"
+          xcrun simctl install "$device" "$app"
+          bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          launch=$(xcrun simctl launch "$device" "$bundle")
+          sleep 5
+          kill -0 "${launch##*: }"
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/first-launch.png"
+          xcrun simctl terminate "$device" "$bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iphone-first-launch
+          path: ${{ runner.temp }}/first-launch.png
+          if-no-files-found: error
+          retention-days: 3
+      - name: Verify Keychain setup across app launches
+        run: |
+          xcodebuild -project ios/Quilla.xcodeproj -scheme Quilla \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" test
