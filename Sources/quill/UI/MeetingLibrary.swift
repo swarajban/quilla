@@ -187,6 +187,7 @@ final class MeetingLibrary {
     }
     var find = ""
     var showTranscript: Bool?
+    var showNotes = false
     var focusSearch = false
     var focusFind = false
     var copied = false
@@ -260,6 +261,7 @@ final class MeetingLibrary {
         openWhenReady = false
         copied = false
         focusFind = false
+        showNotes = false
         let match = fromSearch ? dir.flatMap { matches[$0] } : nil
         landing = fromSearch ? dir.flatMap { hits[$0] } : nil
         showTranscript = match == .transcript ? true : nil
