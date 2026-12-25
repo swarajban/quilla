@@ -16,10 +16,20 @@ import Testing
          text: "Line \($0) about the courtyard seating plan and the rain cover.")
     }
     panel.render(segments)
+    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
     try await Task.sleep(for: .milliseconds(200))
     let first = panel.shown
     #expect(first.hasPrefix("me: Line 0 about") && first.hasSuffix("Line 199 about the courtyard seating plan and the rain cover."))
     #expect(view.frame.height > 2000 && scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+
+    scroll.contentView.scroll(to: .zero)
+    scroll.reflectScrolledClipView(scroll.contentView)
+    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    scroll.contentView.scroll(to: .zero)
+    scroll.reflectScrolledClipView(scroll.contentView)
+    #expect(scroll.documentVisibleRect.minY < 5)
 
     view.setSelectedRange(NSRange(location: 10, length: 20))
     scroll.contentView.scroll(to: .zero)

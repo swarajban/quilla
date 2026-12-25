@@ -49,6 +49,7 @@ struct LibraryView: View {
                             }
                         }.padding(.vertical, 5)
                     }
+                    .listRowBackground(Color.card)
                 }
                 if feed.loading {
                     ProgressView("Loading meetings…").frame(maxWidth: .infinity)
@@ -59,6 +60,8 @@ struct LibraryView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.paper.ignoresSafeArea())
             .navigationTitle("Library")
             .navigationDestination(for: LibraryEntry.self) { entry in
                 SavedReader(library: library, entry: entry)
@@ -97,7 +100,7 @@ private struct MeetingMetadata: View {
     let entry: LibraryEntry
 
     var body: some View {
-        Label("\(entry.source.name) · \(entry.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(Meeting.clock(entry.durationMs))",
+        Label("\(entry.source.name) · \(entry.startedAt.meetingLabel) · \(Meeting.clock(entry.durationMs))",
               systemImage: entry.source == .mac ? "desktopcomputer" : "iphone")
             .font(.caption).foregroundStyle(.secondary)
     }
@@ -127,6 +130,8 @@ private struct SavedReader: View {
                 ProgressView("Opening meeting…")
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.paper.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) {
             guard meeting == nil else { return }
@@ -173,8 +178,13 @@ struct SavedContent: View {
                     Text(find.isEmpty ? "No text available." : "No matching lines in this section.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(lines.indices, id: \.self) { index in
-                        ReadingLine(text: lines[index])
+                    let displayed = lines
+                    ForEach(displayed.indices, id: \.self) { index in
+                        if section.title == "Transcript" {
+                            SpokenTurnView(line: displayed[index][...])
+                        } else {
+                            ReadingLine(text: displayed[index])
+                        }
                     }
                 }
             }
@@ -242,7 +252,7 @@ struct LibraryPreview: View {
 }
 #endif
 
-private struct ReadingLine: View {
+struct ReadingLine: View {
     let text: String
 
     var body: some View {

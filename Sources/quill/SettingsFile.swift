@@ -37,15 +37,27 @@ struct SettingsFile {
         guard try Self.read(url) == original else { throw SettingsError.conflict }
     }
 
+    static func withDirectoryLock(at parent: URL, _ body: (Int32) throws -> Void) throws {
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard directory >= 0 else { throw SettingsError.file }
+        defer { close(directory) }
+        guard flock(directory, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.conflict }
+        defer { _ = flock(directory, LOCK_UN) }
+        try body(directory)
+    }
+
     func write(_ object: [String: Any]) throws {
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let parent = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard directory >= 0 else { throw SettingsError.file }
-        defer { close(directory) }
-        guard flock(directory, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.conflict }
+        try Self.withDirectoryLock(at: parent) { directory in
+            try replace(with: data, in: parent)
+            fsync(directory)
+        }
+    }
+
+    private func replace(with data: Data, in parent: URL) throws {
         // Every writer holds this lock for as long as its temporary file exists,
         // so any still here was left by a save that never finished.
         for name in (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
@@ -65,7 +77,6 @@ struct SettingsFile {
         guard renamex_np(temp.path, url.path, flags) == 0 else {
             throw errno == EEXIST ? SettingsError.conflict : SettingsError.file
         }
-        fsync(directory)
     }
 
     /// Move a settings file that can't be used out of the way, unchanged, so
