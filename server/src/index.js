@@ -10,6 +10,19 @@ const library = openLibrary(join(DATA_DIR, "meetings.sqlite"));
 const app = createApp(library, process.env);
 const host = PUBLIC_ORIGIN.startsWith("http:") ? "127.0.0.1" : "0.0.0.0";
 const server = app.listen(Number(PORT), host, () => console.log("Quilla library listening"));
+server.headersTimeout = 15_000;
+server.requestTimeout = 90_000;
+let stopping = false;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  const deadline = setTimeout(() => server.closeAllConnections(), 25_000);
+  deadline.unref();
+  server.close(() => {
+    clearTimeout(deadline);
+    library.close();
+  });
+}
 for (const signal of ["SIGTERM", "SIGINT"]) {
-  process.once(signal, () => server.close(() => library.close()));
+  process.on(signal, shutdown);
 }

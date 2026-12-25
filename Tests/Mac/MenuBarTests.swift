@@ -25,6 +25,9 @@ import UserNotifications
     try Data(#"{"started":"2026-08-06T14:30:00Z","duration_seconds":60}"#.utf8).write(to: unnamed.appendingPathComponent("meta.json"))
     let started = try #require(ISO8601DateFormatter().date(from: "2026-08-06T14:30:00Z"))
     #expect(Notify.title(of: unnamed) == "Meeting at \(started.formatted(date: .omitted, time: .shortened))")
+    try Data(#"{"title":"Private calendar subject"}"#.utf8).write(to: unnamed.appendingPathComponent("context.json"))
+    #expect(MeetingTitle.resolve(in: unnamed, started: started).source == .calendar)
+    #expect(Notify.title(of: unnamed) == "Meeting at \(started.formatted(date: .omitted, time: .shortened))")
     try Data(#"{"title":"Courtyard pilot review"}"#.utf8).write(to: named.appendingPathComponent("user.json"))
     #expect(Notify.title(of: named) == "Courtyard pilot review")
 }

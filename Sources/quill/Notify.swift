@@ -77,11 +77,16 @@ enum Notify {
         send(title: "Notes ready", body: title(of: dir), values: [meetingKey: dir.path])
     }
 
-    /// The meeting's displayed title (the user's rename first), read from its folder.
+    /// The meeting's displayed title (the user's rename first), read from its
+    /// folder. A title that came from the calendar stays inside the app: a
+    /// banner can show on the lock screen, so it falls back to the folder's
+    /// own name or the time.
     static func title(of dir: URL) -> String {
         let started = (MeetingSidecar.object("meta.json", in: dir)?["started"] as? String)
-            .flatMap { ISO8601DateFormatter().date(from: $0) }
-        return MeetingTitle.resolve(in: dir, started: started ?? Date()).text
+            .flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+        let resolved = MeetingTitle.resolve(in: dir, started: started)
+        return resolved.source == .calendar
+            ? MeetingTitle.fallback(folder: dir.lastPathComponent, started: started).text : resolved.text
     }
 
     /// Legacy path for unbundled dev runs: the notification is attributed to
