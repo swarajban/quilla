@@ -156,6 +156,9 @@ final class MeetingLibrary {
     var record: () -> Void = {}
     var recordNow: () -> Void = {}
     var review: (URL) -> Void = { _ in }
+    /// Ask the engine to transcribe one meeting: the explicit per-meeting action behind Transcribe and Try Again.
+    var transcribe: ((URL) async throws -> Void)?
+    var waitingForTranscription = Set<String>()
     var resume: () -> Void = {}
     var openFolder: () -> Void = {}
     var resumable: URL?

@@ -191,9 +191,7 @@ struct MeetingReader: View {
             }
             Text(message).font(.system(size: 20, weight: .medium, design: .serif))
             if live == nil && !processing && !meeting.interrupted {
-                Button("Show recording in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
-                }.buttonStyle(.link).pointingHand()
+                ReaderNextStep(library: library, meeting: meeting, transcript: transcript)
             }
         }.foregroundStyle(Color.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
