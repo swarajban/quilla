@@ -153,7 +153,10 @@ struct LibraryView: View {
                             Button("Dismiss") { library.recoveryNotice = nil }.pointingHand()
                         }.padding().background(Color.sage.opacity(0.1))
                     }
-                    if let meeting = library.selected {
+                    if library.isLive, let live = library.live {
+                        LiveMeetingView(library: library, live: live)
+                            .id(live.meeting.id)
+                    } else if let meeting = library.selected {
                         MeetingReader(library: library, meeting: meeting)
                             .id(meeting.id)
                     } else if !library.unreadable && (library.loading || library.selection != nil) {

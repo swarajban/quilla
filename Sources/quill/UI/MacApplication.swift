@@ -61,7 +61,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         NotificationCenter.default.addObserver(self, selector: #selector(dayChanged(_:)), name: .NSCalendarDayChanged, object: nil)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(requestedOpen(_:)), name: Self.reopen, object: nil)
-        if !background { showLibrary() }
+        if !background && !MacPermissions.launchedAtLogin { showLibrary() }
+        FirstRunWindow.didLaunch()
     }
 
     @objc private func requestedOpen(_ notification: Notification) { showLibrary() }
@@ -113,6 +114,7 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     @objc private func toggle() { library.record() }
+    @objc private func recordNow() { library.recordNow() }
     @objc func showSettings() { openSettings() }
     @objc private func recordings() { library.openFolder() }
     @objc private func copyContent() { library.copyContent() }
@@ -218,6 +220,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
+        case #selector(recordNow):
+            return !library.readOnly && !library.starting && library.live == nil && NSApp.modalWindow == nil
         case #selector(find): return !library.showingActions && library.selected != nil
         case #selector(copyContent):
             return !library.showingActions && window?.isKeyWindow == true && (library.transcriptVisible
@@ -264,6 +268,9 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let file = section("File")
         file.addItem(withTitle: "Show Meetings", action: #selector(showLibrary), keyEquivalent: "1").target = self
         file.addItem(withTitle: "Start or Stop Recording", action: #selector(toggle), keyEquivalent: "r").target = self
+        let now = file.addItem(withTitle: "Start Recording Now", action: #selector(recordNow), keyEquivalent: "r")
+        now.keyEquivalentModifierMask = [.command, .option]
+        now.target = self
         file.addItem(withTitle: "Open Recordings Folder", action: #selector(recordings), keyEquivalent: "o").target = self
         file.addItem(.separator())
         file.addItem(withTitle: "Rename Meeting…", action: #selector(rename), keyEquivalent: "").target = self

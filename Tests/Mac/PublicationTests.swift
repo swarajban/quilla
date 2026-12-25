@@ -70,7 +70,7 @@ private struct Meeting {
     }
 
     func worker(summary: String? = "First note") -> TranscriptionCoordinator {
-        TranscriptionCoordinator(library: library, notesDir: { notes }, summaryDestination: { .xai }) { _, _, _ in
+        TranscriptionCoordinator(library: library, notesDir: { notes }, summaryDestination: { .xai }) { _ in
             guard let summary else { throw URLError(.timedOut) }
             return .init(text: summary, provider: "mock", model: "mock")
         }
@@ -158,6 +158,31 @@ private struct Meeting {
     #expect(throws: XAISttEngine.EngineError.self) {
         try XAISttEngine.segments(Data("{}".utf8), diarize: false)
     }
+}
+
+@Test func recoveredAudioWithOneSavedWordStillGetsAFullExplicitTranscription() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("synthetic".utf8).write(to: dir.appendingPathComponent("mic.caf"))
+    let stream = Data(#"{"track":"mic.caf","base":0,"words":[{"text":"First","start":0,"end":1}]}"#.utf8)
+    let url = dir.appendingPathComponent("transcript.streaming.jsonl")
+    try stream.write(to: url)
+    try MeetingRecovery.rebuild(dir, liveTranscript: false) { _ in 3600 }
+    guard case .untranscribed(.consent(let ask)) = MeetingWork.state(of: dir, policy: .xai) else {
+        Issue.record("A recovered meeting should require explicit consent")
+        return
+    }
+    let worker = TranscriptionCoordinator(notesDir: { nil }, summaryDestination: { .disabled })
+    let batch = Batch()
+    let refused = try await worker.transcribe(dir, policy: .xai, using: batch)
+    #expect(!refused && WorkLedger.entry(for: dir) == nil)
+    try MeetingPolicy.grant(ask)
+    let written = try await worker.transcribe(dir, policy: .xai, using: batch)
+    let calls = await batch.calls
+    #expect(written && calls == ["mic.caf"])
+    #expect(try Transcript.read(dir).segments.map(\.text) == ["mic.caf"])
+    #expect(try Data(contentsOf: url) == stream)
 }
 
 @Test func unfinishedStreamAndFailedGapCannotPublishLockedWordsAlone() async throws {
@@ -261,7 +286,7 @@ private struct Meeting {
     let meeting = try Meeting(meet: true)
     defer { meeting.remove() }
     let dir = meeting.dir
-    let worker = TranscriptionCoordinator(library: meeting.library, notesDir: { nil }, summaryDestination: { .xai }) { _, _, _ in
+    let worker = TranscriptionCoordinator(library: meeting.library, notesDir: { nil }, summaryDestination: { .xai }) { _ in
         var edits = MeetSpeakers(try Transcript.read(dir))
         edits.names[1] = "Jo"
         try await meeting.library.saveMeetSpeakers(edits, in: dir)
@@ -363,4 +388,31 @@ private struct Meeting {
     try #require(requests.count == 3)
     let body = try #require(try JSONSerialization.jsonObject(with: requests[2].httpBody!) as? [String: Any])
     #expect(body["summary"] is NSNull)
+}
+
+@Test func silentTrackThatStreamedToItsEndIsNotUploadedAgain() async throws {
+    let meeting = try Meeting()
+    defer { meeting.remove() }
+    let dir = meeting.dir
+    let words = [TimedWord(text: "Only", start: 0, end: 0.3), TimedWord(text: "me.", start: 0.4, end: 0.7)]
+    let log = [
+        StreamRecord(track: "mic.caf", base: 0, words: words),
+        StreamRecord(track: "mic.caf", finished: true),
+        StreamRecord(track: "system.caf", finished: true)
+    ]
+    let lines = try log.map { try JSONEncoder().encode($0) }
+    try Data(lines.joined(separator: [10])).write(to: dir.appendingPathComponent("transcript.streaming.jsonl"))
+    let engine = Batch()
+    let published = try await meeting.worker().transcribe(dir, policy: .xai, using: engine)
+    #expect(published)
+    #expect(await engine.calls.isEmpty)
+    #expect(try Transcript.read(dir).segments.map(\.text) == ["Only me."])
+
+    // A stream that never reached its end still falls back to the whole track.
+    let other = try Meeting()
+    defer { other.remove() }
+    try Data(lines[0]).write(to: other.dir.appendingPathComponent("transcript.streaming.jsonl"))
+    let fallback = Batch()
+    _ = try await other.worker().transcribe(other.dir, policy: .xai, using: fallback)
+    #expect(await fallback.calls == ["mic.caf", "system.caf"])
 }

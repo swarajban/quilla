@@ -77,25 +77,38 @@ struct LaunchAgent {
         return change
     }
 
-    func install(binary: String) throws {
-        let change = try lockLoginJob()
-        defer { withExtendedLifetime(change) {} }
+    /// Logs live with the user's other app logs. `/tmp` is emptied at every
+    /// boot and its file names can be claimed by another account first.
+    var logs: URL { home.appendingPathComponent("Library/Logs/Quilla", isDirectory: true) }
+
+    func job(binary: String, logs: String) throws -> Data {
         let plist: [String: Any] = [
             "Label": label,
             "ProgramArguments": [binary, "run", "--background"],
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false] as [String: Any],
             "ProcessType": "Interactive",
-            "StandardOutPath": "/tmp/quill.out.log",
-            "StandardErrorPath": "/tmp/quill.err.log",
+            "StandardOutPath": logs + "/quill.out.log",
+            "StandardErrorPath": logs + "/quill.err.log",
         ]
+        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    func install(binary: String) throws {
+        let change = try lockLoginJob()
+        defer { withExtendedLifetime(change) {} }
         let url = plistURL
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let data = try job(binary: binary, logs: logs.path)
         let previous = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        var logPath = logs.path
         if try isLoaded() {
-            guard previous == data else {
+            // A job registered before logs moved keeps writing to /tmp until it
+            // is uninstalled and installed again; it is still the same job.
+            let earlier = try job(binary: binary, logs: "/tmp")
+            guard previous == data || previous == earlier else {
                 throw ValidationError("Different login job already loaded. Quit Quilla and uninstall it before changing the job.")
             }
+            if previous == earlier { logPath = "/tmp" }
             guard try RecorderLock(at: lock) != nil else {
                 print("Login job already registered; recorder busy, no restart requested.")
                 return
@@ -105,6 +118,8 @@ struct LaunchAgent {
             guard try RecorderLock(at: lock) != nil else {
                 throw ValidationError("Quit Quilla between meetings before installing the login job.")
             }
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
             do {
@@ -121,7 +136,7 @@ struct LaunchAgent {
         print("✓ launch-at-login registered; startup requested, process health not checked")
         print("  plist:  \(url.path)")
         print("  binary: \(binary)")
-        print("  logs:   /tmp/quill.out.log, /tmp/quill.err.log")
+        print("  logs:   \(logPath)/quill.out.log, \(logPath)/quill.err.log")
     }
 
     func remove() throws {

@@ -83,4 +83,25 @@ struct SettingsFile {
         }
         throw SettingsError.file
     }
+
+    /// Save fresh bookmarks for folders whose saved ones macOS reports stale
+    /// (the folder was moved or renamed, or the Mac was restored). The folders
+    /// still resolved for this launch, so the user never has to choose them
+    /// again. Returns whether anything was renewed.
+    @discardableResult
+    static func renewStaleBookmarks(at url: URL, folders: FolderAccess,
+                                    bookmark: (URL) throws -> String = FolderAccess.bookmark) -> Bool {
+        guard folders.stale, let file = try? SettingsFile(url: url) else { return false }
+        var json = file.json
+        var bookmarks = json["mac_bookmarks"] as? [String: Any] ?? [:]
+        var renewed = false
+        for (key, folder) in [("recordings_dir", folders.recordings), ("notes_dir", folders.notes)] {
+            guard let folder, bookmarks[key] != nil, let fresh = try? bookmark(folder) else { continue }
+            bookmarks[key] = fresh
+            renewed = true
+        }
+        guard renewed else { return false }
+        json["mac_bookmarks"] = bookmarks
+        return (try? file.write(json)) != nil
+    }
 }

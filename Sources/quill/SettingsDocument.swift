@@ -100,7 +100,14 @@ struct SettingsDocument {
         self.sandboxed = sandboxed
     }
 
-    var hasHook: Bool { !(file.json["on_stop"] as? String ?? "").isEmpty }
+    /// The saved stop command. It runs with the user's own rights, so
+    /// Settings shows it in full rather than hiding it like a key.
+    var hook: String? {
+        guard let command = file.json["on_stop"] as? String, !command.isEmpty else { return nil }
+        return command
+    }
+
+    var hasHook: Bool { hook != nil }
 
     func has(_ key: Credential) -> Bool {
         key.fileValue(in: file.json) != nil || key.reference(in: file.json) != nil
@@ -118,6 +125,30 @@ struct SettingsDocument {
             source = "\(active) \(key.variable)" + (has(key) ? " · \(source)" : "")
         }
         return source
+    }
+
+    /// What this draft changes that only takes effect the next time Quilla
+    /// starts, in the words Settings uses to say so.
+    func restartReasons(_ draft: SettingsValues) -> [String] {
+        var reasons: [String] = []
+        if draft.recordings != initial.recordings || draft.bookmarks["recordings_dir"] != nil {
+            reasons.append("the recordings folder")
+        }
+        if sandboxed && (draft.notes != initial.notes || draft.bookmarks["notes_dir"] != nil) {
+            reasons.append("the folder for summary copies")
+        }
+        if draft.detection != initial.detection { reasons.append("meeting detection") }
+        if !sandboxed && (draft.dictate != initial.dictate || draft.hotkey != initial.hotkey) {
+            reasons.append("dictation")
+        }
+        return reasons
+    }
+
+    static func restartNotice(_ reasons: [String]) -> String {
+        let list = reasons.count < 2 ? reasons.joined()
+            : reasons.dropLast().joined(separator: ", ") + " and " + (reasons.last ?? "")
+        return list.prefix(1).uppercased() + list.dropFirst()
+            + (reasons.count == 1 ? " takes" : " take") + " effect the next time Quilla starts. Everything else is already in use."
     }
 
     func save(_ draft: SettingsValues, currentMic: String?, idle: Bool, setMic: (String?) -> Void) throws -> Bool {
@@ -160,25 +191,22 @@ struct SettingsDocument {
         update("transcription", "engine", \.engine)
         update("transcription", "streaming", \.stream)
         if draft.language != initial.language {
-            guard draft.language.range(of: #"^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"#, options: .regularExpression) != nil
-                else { throw SettingsError.language }
+            if let problem = Self.problem(language: draft.language) { throw problem }
             update("transcription", "language", \.language)
         }
         if draft.terms != initial.terms {
-            let terms = draft.terms.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            guard terms.count <= 100, terms.allSatisfy({ $0.count <= 50 }) else { throw SettingsError.terms }
-            put("transcription", "key_terms", terms)
+            if let problem = Self.problem(terms: draft.terms) { throw problem }
+            put("transcription", "key_terms", Self.terms(draft.terms))
         }
         update("summary", "enabled", \.summarize)
         update("summary", "provider", \.provider)
-        if draft.model != initial.model && !Self.valid(draft.model) { throw SettingsError.model }
+        if draft.model != initial.model, let problem = Self.problem(model: draft.model) { throw problem }
         update("summary", "model", \.model)
         update("summary", "prompt", \.prompt)
         update("dictation", "enabled", \.dictate)
         update("dictation", "hotkey", \.hotkey)
         if draft.hook.changed {
-            guard !draft.hook.value.contains(where: { $0.isNewline || $0 == "\0" }) else { throw SettingsError.hook }
+            if let problem = Self.problem(hook: draft.hook.value) { throw problem }
             put(nil, "on_stop", draft.hook.clear ? nil : draft.hook.value)
         }
         try validateCredentials(draft)
@@ -217,6 +245,33 @@ struct SettingsDocument {
 
     private static func valid(_ string: String) -> Bool {
         string.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    // The same checks Save applies, so Settings can show them as you type.
+
+    static func terms(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    static func problem(terms text: String) -> SettingsError? {
+        let list = terms(text)
+        return list.count <= 100 && list.allSatisfy({ $0.count <= 50 }) ? nil : .terms
+    }
+
+    static func problem(language: String) -> SettingsError? {
+        language.range(of: #"^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$"#, options: .regularExpression) == nil ? .language : nil
+    }
+
+    static func problem(model: String) -> SettingsError? {
+        valid(model) ? nil : .model
+    }
+
+    static func problem(endpoint: String) -> SettingsError? {
+        endpoint.isEmpty || LibraryConfig.validURL(endpoint) != nil ? nil : .endpoint
+    }
+
+    static func problem(hook: String) -> SettingsError? {
+        hook.contains(where: { $0.isNewline || $0 == "\0" }) ? .hook : nil
     }
 
     private func validateCredentials(_ draft: SettingsValues) throws {
