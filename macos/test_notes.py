@@ -84,6 +84,10 @@ class NotesTests(unittest.TestCase):
             self.assertIn("No merged pull requests", self.write())
         with patch.object(notes.subprocess, "run", side_effect=FileNotFoundError("git")):
             self.assertIn("No merged pull requests", self.write())
+        with patch.object(notes.subprocess, "run", side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")):
+            self.assertIn("No merged pull requests", self.write())
+        with patch.object(notes, "compose", side_effect=ValueError("unexpected")):
+            self.assertIsNone(self.write())
         (self.root / "blocked").write_text("a file where the folder should be")
         self.assertIsNone(notes.write(self.environment, "1.0", self.repository, self.root / "blocked"))
 

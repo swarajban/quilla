@@ -37,3 +37,24 @@ jobs:
           find src test -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Test the library server and MCP endpoint
         run: npm test
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test the web library in the runner’s Chrome
+        run: |
+          google-chrome --version
+          CHROME="$(command -v google-chrome)" npm run test:browser
