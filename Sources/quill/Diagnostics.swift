@@ -124,6 +124,16 @@ struct Diagnostics: Equatable {
         sections.reduce(0) { $0 + $1.rows.filter { $0.level == .attention }.count }
     }
 
+    var displaySections: [Section] {
+        let issues = sections.flatMap(\.rows).filter { $0.level == .attention }
+        let remaining = sections.compactMap { section -> Section? in
+            let rows = section.rows.filter { $0.level != .attention }
+            return rows.isEmpty ? nil : Section(id: section.id, title: section.title, rows: rows)
+        }
+        if issues.isEmpty { return remaining }
+        return [Section(id: "attention", title: "Needs attention", rows: issues)] + remaining
+    }
+
     init(_ facts: DiagnosticFacts) {
         let kind = facts.sandboxed ? "App Store sandbox build" : "Local build"
         let version = facts.version.isEmpty ? "Quilla" : "Quilla \(facts.version)"
