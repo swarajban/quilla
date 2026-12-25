@@ -52,12 +52,7 @@ struct MeetSpeakerEditor: View {
         let loading = Task { await player.load(dir) }
         let editor = Self(review: review, title: MeetingTitle.sidecar(in: dir)?.text ?? name ?? folder,
                           participants: participants(in: dir), player: player)
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        panel.title = "Name Meet speakers"
-        panel.contentView = NSHostingView(rootView: editor)
-        panel.contentMinSize = NSSize(width: 500, height: 400)
+        let panel = editor.makePanel()
         panel.center()
         NSApp.activate(ignoringOtherApps: true)
         defer {
@@ -66,6 +61,18 @@ struct MeetSpeakerEditor: View {
             player.unload(dir)
         }
         return NSApp.runModal(for: panel) == .OK ? review.edits : nil
+    }
+
+    func makePanel() -> NSPanel {
+        let size = NSSize(width: 620, height: 560)
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+                            backing: .buffered, defer: false)
+        panel.title = "Name Meet speakers"
+        let host = NSHostingView(rootView: self)
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.setContentSize(size)
+        return panel
     }
 
     var body: some View {
@@ -88,7 +95,9 @@ struct MeetSpeakerEditor: View {
                             Divider()
                         }
                     }.padding(.horizontal, 12)
-                }.background(.background, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .background(.background, in: RoundedRectangle(cornerRadius: 10))
             }
             Text("Saves transcript names locally and to the library if sync is enabled. The imported file stays local. Summaries aren’t rewritten.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
