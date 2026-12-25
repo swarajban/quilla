@@ -86,7 +86,7 @@ final class MicRecorder: @unchecked Sendable {
     }
 
     private func fallBackToDefaultDevice() {
-        guard isRecording, let url else { return }
+        guard isRecording, url != nil else { return }
         forceDefaultDevice = true
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)

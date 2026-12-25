@@ -68,6 +68,8 @@ final class RecordingSession: @unchecked Sendable {
     private let marker: CaptureMarker
     /// What the ledger held for this folder before a resume replaced it.
     private let priorWork: WorkLedger.Entry?
+    /// Marks this folder as being recorded for as long as capture lasts.
+    private let capture: ActiveCaptures.Hold
     private var micFile: String { marker.mic }
     private var systemFile: String { marker.system }
 
@@ -106,12 +108,8 @@ final class RecordingSession: @unchecked Sendable {
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: 0, meet: meet)
         try marker.begin(in: dir)
         priorWork = nil
-        ActiveCaptures.begin(dir)
+        capture = ActiveCaptures.begin(dir)
         authorizeWork()
-    }
-
-    deinit {
-        ActiveCaptures.end(dir)
     }
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
@@ -143,7 +141,7 @@ final class RecordingSession: @unchecked Sendable {
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: n, meet: meet)
         try marker.begin(in: dir)
         priorWork = WorkLedger.entry(for: dir)
-        ActiveCaptures.begin(dir)
+        capture = ActiveCaptures.begin(dir)
         authorizeWork()
     }
 
@@ -238,7 +236,7 @@ final class RecordingSession: @unchecked Sendable {
         } catch {
             system.stop()
             streaming?.cancel()
-            ActiveCaptures.end(dir)
+            capture.end()
             if ![systemFile, micFile].contains(where: { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
                 marker.clear(in: dir)
                 if let priorWork, priorWork.steps.contains(.transcript) {
@@ -266,7 +264,7 @@ final class RecordingSession: @unchecked Sendable {
         system.writes.close()
         // Capture is over either way; from here the folder is a finished or
         // an interrupted meeting like any other.
-        defer { ActiveCaptures.end(dir) }
+        defer { capture.end() }
         guard !writeFailed, CaptureMarker.state(in: dir) == .interrupted(marker) else { return false }
 
         let ended = Date()

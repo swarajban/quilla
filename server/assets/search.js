@@ -20,6 +20,23 @@ export function* matchingWords(text, terms) {
   }
 }
 
+export function resultPreview(excerpt, terms) {
+  const text = excerpt
+    .replace(/^ {0,3}#{1,6}[ \t]+/gm, "")
+    .replace(/\*\*([^\n*]+)\*\*/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/[ \t]+/g, " ").trim();
+  const hit = matchingWords(text, terms).next().value;
+  if (!hit) return text;
+  const line = text.lastIndexOf("\n", hit.index) + 1;
+  if (hit.index - line <= 24) return text.slice(line);
+  const prefix = text.slice(hit.index - 24, hit.index);
+  const sentence = prefix.match(/[.!?] ([^.!?]*)$/);
+  if (sentence) return sentence[1] + text.slice(hit.index);
+  const boundary = prefix.indexOf(" ");
+  return `… ${boundary === -1 ? "" : prefix.slice(boundary + 1)}${text.slice(hit.index)}`;
+}
+
 export function transcriptMatch({ title, summary, transcript }, terms) {
   if (!terms.length) return;
   let missing = terms;
