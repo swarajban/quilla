@@ -56,7 +56,7 @@ import Testing
         - The **first two rows** are held for accessible seating [T4].
         - The screen goes along the brick wall, which leaves room for eighty chairs and a wide aisle [T2].
 
-        Doors open forty-five minutes before the film, which starts at dusk [T5]. An invented turn [T40] is dropped.
+        Doors open forty-five minutes before the film, which starts at dusk [T5][T40].
         """))
     center.environment = AskEnvironment(state: { .ready(.anthropic, model: "claude-sonnet-5") },
                                         answerer: { _, _ in script }, pause: { _ in })
@@ -108,9 +108,11 @@ import Testing
 
     // Following a citation shows the transcript and names the turn for the reader to mark.
     library.showTranscript = false
+    library.showNotes = true
     center.open(AskRef(turn: 4), startMs: 41_000, sources: [], from: courtyard)
     #expect(library.transcriptVisible && library.find.isEmpty)
     #expect(center.cited { turns.map(\.start_ms) } == 3)
+    try await eventually { !library.showNotes && library.player.spotlight == 3 }
     try await render("ask-citation")
     center.landed()
     try await eventually(6) { center.cited { turns.map(\.start_ms) } == nil }
@@ -142,6 +144,8 @@ import Testing
     let source = try #require(exchange.sources?.first { $0.number == cited.meeting })
     center.open(cited.ref, startMs: cited.start_ms, sources: exchange.sources ?? [], from: nil)
     #expect(library.selection?.lastPathComponent == source.folder && library.transcriptVisible)
+    try await eventually { library.player.spotlight == 1 }
+    try await render("ask-library-citation")
 
     // A meeting whose policy forbids sending text explains itself and offers no composer.
     center.scope = .meeting

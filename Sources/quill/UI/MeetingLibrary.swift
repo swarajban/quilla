@@ -733,8 +733,7 @@ final class MeetingLibrary {
         if indexing > 0 { await indexTask?.value }
         guard !Task.isCancelled, await index.populated,
               let hits = try? await index.passages(words, any: true, limit: limit) else { return nil }
-        var seen = Set<String>()
-        return hits.map(\.folder).filter { seen.insert($0).inserted }
+        return hits.map(\.folder)
     }
 
     /// Throw the search index away and read every meeting again. Only on request; the index is a cache.
