@@ -84,6 +84,10 @@ struct MeetingReader: View {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
                 if meeting.meet { Label("Google Meet", systemImage: "video") }
+                ReaderPeople(dir: meeting.id, spacing: 17)
+                if live == nil {
+                    ReaderSync(dir: meeting.id, stamp: (processing ? 1 : 0) + (document?.summary.count ?? 0), spacing: 17)
+                }
                 if live != nil { Label("Mic + system audio", systemImage: "waveform") }
                 if processing {
                     Label("Processing", systemImage: "hourglass")
@@ -212,38 +216,7 @@ private struct Summary: View {
     let markdown: String
 
     var body: some View {
-        let lines = markdown.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(lines.indices, id: \.self) { index in
-                let line = lines[index]
-                if line.hasPrefix("#") {
-                    let title = line.drop(while: { $0 == "#" || $0 == " " })
-                    if index != 0 || title.lowercased() != "summary" {
-                        Text(title).font(.system(size: 24, weight: .semibold, design: .serif))
-                            .padding(.top, index == 0 ? 0 : 15)
-                    }
-                } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text("•").foregroundStyle(Color.rust)
-                        prose(String(line.dropFirst(2)))
-                    }
-                } else {
-                    prose(line)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .font(.system(size: 16)).lineSpacing(6).textSelection(.enabled)
-    }
-
-    private func prose(_ line: String) -> Text {
-        var result = AttributedString()
-        for (index, part) in line.components(separatedBy: "**").enumerated() {
-            var text = AttributedString(part)
-            if !index.isMultiple(of: 2) { text.font = .system(size: 16, weight: .semibold) }
-            result += text
-        }
-        return Text(result)
+        MarkdownText(markdown: markdown, redundantTitle: "Summary")
     }
 }
 
