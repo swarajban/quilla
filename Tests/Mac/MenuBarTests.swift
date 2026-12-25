@@ -1,0 +1,81 @@
+import AppKit
+import Testing
+import UserNotifications
+@testable import quill
+
+@Test func notificationClicksOpenTheMeetingTheyAreAbout() {
+    let click = UNNotificationDefaultActionIdentifier
+    #expect(Notify.response(action: click, category: "", values: [:], handlers: []) == .openLibrary)
+    #expect(Notify.response(action: click, category: "", values: ["meeting": "/recordings/2026-08-06-1430-studio-sync"], handlers: [])
+        == .openMeeting(URL(fileURLWithPath: "/recordings/2026-08-06-1430-studio-sync", isDirectory: true)))
+    #expect(Notify.response(action: click, category: "", values: ["meeting": "relative"], handlers: []) == .openLibrary)
+    #expect(Notify.response(action: click, category: "calendar", values: [:], handlers: ["open:calendar"]) == .handler("open:calendar"))
+    #expect(Notify.response(action: "record", category: "calendar", values: [:], handlers: ["record"]) == .handler("record"))
+    #expect(Notify.response(action: "record", category: "calendar", values: [:], handlers: []) == .nothing)
+    #expect(Notify.response(action: UNNotificationDismissActionIdentifier, category: "", values: ["meeting": "/a"], handlers: []) == .nothing)
+    #expect(Notify.title(of: "2026-08-06-1430-studio-sync") == "Studio sync")
+    #expect(Notify.title(of: "2026-08-06-1430") == "Your meeting")
+}
+
+@MainActor @Test func statusMenuFollowsTheRecorder() throws {
+    guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
+    _ = NSApplication.shared
+    let bar = MenuBarController()
+    let menu = try #require(bar.toggleItem.menu)
+    func titles() -> [String] { menu.items.filter { !$0.isHidden && !$0.isSeparatorItem && $0.view == nil }.map(\.title) }
+    func item(_ title: String) -> NSMenuItem? { menu.items.first { $0.title == title } }
+    let levels = try #require(menu.items.compactMap { $0.view as? LevelsView }.first)
+    let levelsItem = try #require(menu.items.first { $0.view === levels })
+
+    #expect(titles().first == "Ready to record" && bar.toggleItem.title == "Start recording…" && bar.toggleItem.isEnabled)
+    #expect(item("Start recording now")?.isHidden == false && levelsItem.isHidden)
+
+    bar.show(RecorderStatus(phase: .starting))
+    #expect(titles().first?.hasPrefix("Starting") == true && !bar.toggleItem.isEnabled)
+    #expect(item("Start recording now")?.isHidden == true)
+
+    bar.show(RecorderStatus(phase: .recording(seconds: 754), pipeline: .transcribing("Studio sync", queued: 0), stream: "live"))
+    #expect(Array(titles().prefix(3)) == ["Recording · 12:34", "Transcribing Studio sync", "Transcribing live"])
+    #expect(bar.toggleItem.title == "Stop recording" && bar.toggleItem.isEnabled && !levelsItem.isHidden)
+    #expect(item("Show Time While Recording")?.state == .on)
+
+    bar.show(RecorderStatus(phase: .finishing))
+    #expect(titles().first == "Saving the recording…" && levelsItem.isHidden)
+
+    bar.show(RecorderStatus(phase: .idle, pipeline: .writingNotes("Studio sync")))
+    #expect(Array(titles().prefix(2)) == ["Ready to record", "Writing notes for Studio sync"])
+    bar.setMeetingHint(true)
+    #expect(bar.toggleItem.title == "Start recording — meeting detected?")
+    bar.show(RecorderStatus(phase: .starting))
+    #expect(bar.toggleItem.title == "Starting recording…")
+    bar.setMeetingHint(false)
+
+    bar.extraItems = { [NSMenuItem(title: "Record the 2:30 event", action: nil, keyEquivalent: "")] }
+    bar.menuNeedsUpdate(menu)
+    bar.menuNeedsUpdate(menu)
+    #expect(menu.items.filter { $0.title == "Record the 2:30 event" }.count == 1)
+    let extra = try #require(item("Record the 2:30 event"))
+    let settings = try #require(item("Settings…"))
+    #expect(menu.index(of: extra) < menu.index(of: settings))
+    bar.extraItems = { [] }
+    bar.menuNeedsUpdate(menu)
+    #expect(item("Record the 2:30 event") == nil)
+
+    bar.show(RecorderStatus(phase: .unavailable))
+    #expect(!bar.toggleItem.isEnabled && item("Microphone")?.isHidden == true)
+
+    let output = URL(fileURLWithPath: destination, isDirectory: true)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    levels.frame = NSRect(x: 0, y: 0, width: 260, height: 50)
+    levels.show(microphone: 0.62, system: 0.28)
+    #expect(levels.accessibilityLabel() == "Input levels. Microphone has sound. Mac audio has sound.")
+    for dark in [false, true] {
+        levels.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let bitmap = try #require(levels.bitmapImageRepForCachingDisplay(in: levels.bounds))
+        levels.cacheDisplay(in: levels.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:]))
+            .write(to: output.appendingPathComponent("menu-levels-\(dark ? "dark" : "light").png"))
+    }
+    levels.show(microphone: 0, system: 0)
+    #expect(levels.accessibilityLabel() == "Input levels. Microphone is quiet. Mac audio is quiet.")
+}

@@ -136,7 +136,7 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 guard try await transcribe(dir) else { continue }
-                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
+                Notify.notesReady(dir)
                 runHook(for: dir)
             } catch {
                 log(dir, "transcription failed: \(error)")
