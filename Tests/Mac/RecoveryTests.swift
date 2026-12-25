@@ -85,8 +85,10 @@ private struct Unlisted {
 
     let none = Outcome(segments: 0, untranscribedSeconds: 0, wroteTranscript: false)
     #expect(try MeetingRecovery.rebuild(bare) { _ in 61.7 } == none)
-    #expect(try MeetingRecovery.rebuild(declined, liveTranscript: false) { _ in nil } == none)
-    #expect(try MeetingRecovery.rebuild(kept) { _ in nil } == none)
+    let unreadable = Outcome(segments: 0, untranscribedSeconds: 0, wroteTranscript: false,
+                             unreadableTracks: ["mic.caf", "system.caf"])
+    #expect(try MeetingRecovery.rebuild(declined, liveTranscript: false) { _ in nil } == unreadable)
+    #expect(try MeetingRecovery.rebuild(kept) { _ in nil } == unreadable)
     #expect(try Data(contentsOf: kept.appendingPathComponent("transcript.json")) == Data("existing".utf8))
     #expect(try String(contentsOf: kept.appendingPathComponent("transcribe.log"), encoding: .utf8).hasPrefix("earlier line\n"))
     for dir in [bare, declined] {
@@ -98,6 +100,19 @@ private struct Unlisted {
     #expect(try SessionMeta.read(from: bare).tracks.map(\.file) == ["mic.caf"])
 
     typealias Outcome = MeetingRecovery.Outcome
+}
+
+@Test func savedWordsAndAnotherWorkingTrackDoNotMaskAZeroFrameRecording() async throws {
+    let fixture = try Unlisted()
+    defer { fixture.remove() }
+    let dir = try fixture.folder("2026-08-09-0900-recovery", sidecar: Unlisted.lines.joined(separator: "\n"))
+    let before = try fixture.contents(dir)
+    let outcome = try MeetingRecovery.rebuild(dir, liveTranscript: false) { $0.lastPathComponent == "mic.caf" ? 0 : 30 }
+    #expect(outcome.unreadableTracks == ["mic.caf"] && !outcome.wroteTranscript)
+    let recovered = try #require(try await LocalMeeting.scan(fixture.root).first)
+    #expect(recovered.duration == 56)
+    let after = try fixture.contents(dir)
+    for (file, data) in before { #expect(after[file] == data) }
 }
 
 @Test func interruptedFirstCaptureBecomesAFinishedMeetingAndOtherFoldersAreRefused() async throws {
