@@ -55,7 +55,7 @@ struct LiveCapture: View {
                 Button("Cancel") { recorder.stop(); cancel() }.buttonStyle(.bordered)
             } else {
                 PrimaryAction(title: live ? "Stop recording" : "Finishing transcript",
-                              icon: "stop.fill", tint: Color(uiColor: .systemRed)) { recorder.stop() }
+                              icon: "stop.fill", tint: Color(red: 0.72, green: 0.16, blue: 0.14)) { recorder.stop() }
                     .disabled(!live)
                     .accessibilityHint(atRisk ? "Unsent audio will be lost." : "Stops the microphone and keeps your text draft.")
             }
@@ -112,7 +112,7 @@ struct LiveCapture: View {
                         .padding()
                 } else {
                     VStack(spacing: 12) {
-                        Image(systemName: "waveform").font(.title).foregroundStyle(Color.pine)
+                        Image(systemName: "waveform").font(.title).foregroundStyle(Color.rust)
                         Text(connecting ? "Waiting for a secure connection" : "Speech will appear here")
                             .foregroundStyle(.secondary)
                     }.padding()
@@ -161,7 +161,7 @@ private struct InputMeter: View {
             } else {
                 HStack(spacing: 4) {
                     ForEach(0..<10, id: \.self) { index in
-                        Capsule().fill(index < recorder.inputLevel ? Color.pine : .secondary.opacity(0.2))
+                        Capsule().fill(index < recorder.inputLevel ? Color.rust : .secondary.opacity(0.2))
                             .frame(width: 10, height: 8)
                     }
                 }
