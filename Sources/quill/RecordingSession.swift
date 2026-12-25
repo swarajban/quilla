@@ -87,6 +87,7 @@ final class RecordingSession: @unchecked Sendable {
     init(root: URL, name: String? = nil, meet: Bool = false, policy: TranscriptionPolicy = .current,
          summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         self.meet = meet
         self.policy = policy
         self.summary = policy == .recordOnly ? .disabled : summary
@@ -117,6 +118,7 @@ final class RecordingSession: @unchecked Sendable {
     init(resumeInto existing: URL, policy: TranscriptionPolicy = .current,
          summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         dir = existing
         self.policy = policy
         self.summary = policy == .recordOnly ? .disabled : summary
