@@ -117,6 +117,7 @@ final class AppController {
 
     func settingsSaved() {
         dictation.resetEngine()
+        library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
@@ -188,7 +189,7 @@ final class AppController {
             menuBar.showUnavailable()
             return
         }
-        library.failure = Config.folders?.guidance
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
@@ -296,7 +297,7 @@ final class AppController {
 
     private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
         guard isIdle else { return }
-        library.failure = nil
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
