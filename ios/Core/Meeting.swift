@@ -18,6 +18,13 @@ struct Meeting: Identifiable, Codable, Equatable, Sendable {
     }
 
     var hasText: Bool { !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var saveIssue: String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a meeting title before saving." }
+        if trimmed.utf16.count > 500 { return "Shorten the meeting title to 500 characters or fewer." }
+        if let summary, summary.utf16.count > 200_000 { return "This summary is too long for the library. Share it instead." }
+        return nil
+    }
     var duration: String { Self.clock(durationMs) }
 
     static func clock(_ ms: Int) -> String {

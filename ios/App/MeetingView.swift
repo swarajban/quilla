@@ -44,6 +44,21 @@ struct MeetingView: View {
             HStack {
                 Button("Meetings", systemImage: "chevron.left") { close(.keep) }
                 Spacer()
+                if meeting.hasText || meeting.summary != nil {
+                    Menu {
+                        if let summary = meeting.summary {
+                            ShareLink(item: summary) { Label("Share summary", systemImage: "doc.text") }
+                        }
+                        if meeting.hasText {
+                            ShareLink(item: meeting.annotatedTranscript) {
+                                Label("Share transcript", systemImage: "text.quote")
+                            }
+                        }
+                    } label: {
+                        Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                    }
+                }
                 Menu {
                     Button("Settings", systemImage: "gearshape", action: settings)
                     Button("Delete draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
@@ -56,6 +71,9 @@ struct MeetingView: View {
                     TextField("Meeting title", text: $recorder.meeting.title, axis: .vertical)
                         .font(.system(.title, design: .serif).weight(.semibold))
                         .focused($editingTitle)
+                    if library != nil, let issue = meeting.saveIssue {
+                        Warning(text: issue)
+                    }
                     Text("\(meeting.duration)  ·  \(meeting.startedAt.formatted())")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if recorder.storageError {
@@ -113,9 +131,14 @@ struct MeetingView: View {
                 if editingTitle {
                     Button("Done") { editingTitle = false }.buttonStyle(.bordered)
                 } else if let library, meeting.hasText {
+                    if let host = library.connection.base.host {
+                        Text("Save text to \(host) and remove this local draft")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                     PrimaryAction(title: work == .sync ? "Saving…" : meeting.syncPending == true ? "Retry save to library" : "Save to library", icon: "icloud.and.arrow.up") {
                         perform(.sync, library: library)
-                    }.disabled(meeting.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.disabled(meeting.saveIssue != nil)
                 }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
@@ -123,6 +146,7 @@ struct MeetingView: View {
 
     private func perform(_ action: Work, library: Library) {
         guard work == nil else { return }
+        if action == .sync && meeting.saveIssue != nil { return }
         work = action
         error = nil
         if action == .sync { recorder.meeting.syncPending = true }

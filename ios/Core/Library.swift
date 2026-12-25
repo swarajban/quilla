@@ -25,6 +25,9 @@ enum LibraryError: Error, Equatable {
 
     static func hint(for error: Error) -> String {
         switch error {
+        case LibraryError.status(400): "The library rejected this text. Check the title and meeting size."
+        case LibraryError.status(413): "This text is too large for the library."
+        case LibraryError.status(429): "Too many requests. Wait a moment before trying again."
         case LibraryError.status(401), LibraryError.status(403): "Check the device token in Settings."
         case LibraryError.status(404): "Check the server URL in Settings."
         case LibraryError.status(503): "The service isn’t configured or is unavailable."
@@ -80,6 +83,7 @@ struct Library: Sendable {
     }
 
     func save(_ meeting: Meeting) async throws {
+        guard meeting.saveIssue == nil else { throw LibraryError.status(400) }
         _ = try await request("meetings/" + meeting.id.uuidString.lowercased(),
                               body: Meeting.Upload(meeting: meeting), method: "PUT")
     }

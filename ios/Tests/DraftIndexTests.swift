@@ -2,6 +2,26 @@ import Foundation
 import Testing
 @testable import QuillaCore
 
+@Test func matchingServerLimitsPreventsUnsaveableUploads() async throws {
+    let connection = try #require(Connection(server: "https://library.example.test", token: "test-device"))
+    let library = Library(connection: connection) { _ in
+        Issue.record("Invalid drafts must not leave the phone")
+        throw LibraryError.invalidResponse
+    }
+    var meeting = Meeting(title: String(repeating: "a", count: 500), transcript: "Draft")
+    #expect(meeting.saveIssue == nil)
+    meeting.title += "a"
+    #expect(meeting.saveIssue?.contains("500") == true)
+    await #expect(throws: LibraryError.status(400)) { try await library.save(meeting) }
+    meeting.title = "  "
+    #expect(meeting.saveIssue != nil)
+    meeting.title = "Plan"
+    meeting.summary = String(repeating: "a", count: 200_001)
+    #expect(meeting.saveIssue != nil)
+    #expect(LibraryError.hint(for: LibraryError.status(400)).contains("title"))
+    #expect(LibraryError.hint(for: LibraryError.status(413)).contains("too large"))
+}
+
 @Test func draftIndexSearchAndDetailStayReadOnly() async throws {
     let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.directory) }
