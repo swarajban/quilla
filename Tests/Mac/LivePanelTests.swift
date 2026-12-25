@@ -21,6 +21,11 @@ import Testing
     let first = panel.shown
     #expect(first.hasPrefix("me: Line 0 about") && first.hasSuffix("Line 199 about the courtyard seating plan and the rain cover."))
     #expect(view.frame.height > 2000 && scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+    let originalHeight = view.frame.height
+    panel.setContentSize(NSSize(width: 230, height: 520))
+    scroll.layoutSubtreeIfNeeded()
+    #expect(view.frame.height > originalHeight)
+    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
 
     view.setSelectedRange(NSRange(location: 10, length: 20))
     scroll.contentView.scroll(to: .zero)

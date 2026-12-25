@@ -114,8 +114,9 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
     // Resizing keeps the newest words in view when they were in view before.
     func windowWillStartLiveResize(_ notification: Notification) { pinned = atEnd }
     func windowDidResize(_ notification: Notification) {
+        let follow = pinned || atEnd
         fitDocument()
-        if pinned { scrollToLatest() }
+        if follow { scrollToLatest() }
     }
     func windowDidEndLiveResize(_ notification: Notification) { pinned = false }
 
