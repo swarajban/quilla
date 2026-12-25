@@ -155,6 +155,7 @@ final class MeetingLibrary {
     }
 
     let root: URL
+    let player = MeetingPlayer.forRecordings()
     var record: () -> Void = {}
     var review: (URL) -> Void = { _ in }
     var resume: () -> Void = {}
@@ -163,10 +164,14 @@ final class MeetingLibrary {
     /// Recording is unavailable or this is a browse-only launch: nothing is written into a meeting folder,
     /// not even a rename or a pin.
     var readOnly = false
-    var startingDir: URL?
+    var startingDir: URL? {
+        didSet { player.held = startingDir != nil || live != nil }
+    }
     var starting: Bool { startingDir != nil }
     var failure: String?
-    var live: Live?
+    var live: Live? {
+        didSet { player.held = startingDir != nil || live != nil }
+    }
     var processing = Set<String>()
     var failed = Set<String>()
     var loading = true

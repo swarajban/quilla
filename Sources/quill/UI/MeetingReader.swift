@@ -3,6 +3,7 @@ import SwiftUI
 struct MeetingReader: View {
     @Bindable var library: MeetingLibrary
     let meeting: LocalMeeting
+    private var player: MeetingPlayer { library.player }
     @State private var follow = true
 
     private var live: MeetingLibrary.Live? { library.isLive ? library.live : nil }
@@ -46,6 +47,9 @@ struct MeetingReader: View {
                 } else {
                     missing
                 }
+                if live == nil, player.dir == meeting.id, player.available {
+                    PlayerBar(player: player)
+                }
             }
             .padding(.horizontal, inset)
             .frame(maxWidth: 822, maxHeight: .infinity, alignment: .topLeading)
@@ -53,6 +57,9 @@ struct MeetingReader: View {
         }
         .onChange(of: transcript) { library.copied = false }
         .onChange(of: library.isLive) { follow = true; library.copied = false }
+        .task(id: library.isLive) { await player.load(library.isLive ? nil : meeting.id) }
+        .onChange(of: segments, initial: true) { player.segments = library.isLive ? [] : segments }
+        .onDisappear { player.unload(meeting.id) }
     }
 
     private var heading: some View {
@@ -153,7 +160,8 @@ struct MeetingReader: View {
             if segments.isEmpty {
                 missing
             } else {
-                Turns(segments: segments, term: library.find, following: live != nil && follow)
+                TranscriptTurns(segments: segments, term: library.find, following: live != nil && follow,
+                                player: live == nil && player.dir == meeting.id && player.available ? player : nil)
             }
         }
     }
@@ -217,56 +225,5 @@ private struct Summary: View {
 
     var body: some View {
         MarkdownText(markdown: markdown, redundantTitle: "Summary")
-    }
-}
-
-private struct Turns: View {
-    let segments: [Transcript.Segment]
-    let term: String
-    let following: Bool
-
-    var body: some View {
-        let query = term.trimmingCharacters(in: .whitespaces)
-        let results = query.isEmpty ? segments : segments.filter { $0.matches(query) }
-        if results.isEmpty {
-            Text("No matching turns").foregroundStyle(Color.muted).padding(.top)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 21) {
-                        ForEach(results.indices, id: \.self) { index in
-                            let segment = results[index]
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 10) {
-                                    highlighted(segment.displayName, query)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(segment.speaker == "me" ? Color.rust : Color.sage)
-                                    Text(Transcript.clock(segment.start_ms))
-                                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.muted)
-                                }
-                                highlighted(segment.text, query).font(.system(size: 16)).lineSpacing(5)
-                            }.textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 1).id("latest")
-                    }.padding(.top, 6)
-                }
-                .id(query)
-                .onChange(of: following && query.isEmpty ? results.last : nil, initial: true) {
-                    if following && query.isEmpty { proxy.scrollTo("latest", anchor: .bottom) }
-                }
-            }
-        }
-    }
-
-    private func highlighted(_ line: String, _ query: String) -> Text {
-        guard !query.isEmpty else { return Text(line) }
-        var text = AttributedString(line)
-        var start = text.startIndex
-        while let range = text[start...].range(of: query, options: [.caseInsensitive, .diacriticInsensitive]),
-              range.upperBound > start {
-            text[range].backgroundColor = Color.yellow.opacity(0.35)
-            start = range.upperBound
-        }
-        return Text(text)
     }
 }
