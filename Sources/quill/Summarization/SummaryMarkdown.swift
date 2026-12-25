@@ -133,8 +133,9 @@ enum SummaryMarkdown {
         let tag = #"<\#(element)(?:[ \t]+\#(attribute))?\s*/?>|</\#(name)\s*>"#
         let flagTag = #"(?<!\w)<\#(element)\#(attributeNames)\s*/?>"#
         let attributedTag = #"<\#(element)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
-        let riskyValue = #"(?:"[^"]*"|'[^']*'|[^\s<>"']*[:/\\(&][^\s<>"']*)"#
-        let looseTag = #"<\#(name)[\s/][^<>"']*?=\s*\#(riskyValue)(?:"[^"]*"|'[^']*'|[^<>"'])*>"#
+        let riskyValue = #"(?:"[^"]*"|'[^']*'|[^\s<>"'=:/\\(&]*+[:/\\(&])"#
+        let tagEnd = #"(?:"[^"]*"|'[^']*'|[^<>"'])*+>"#
+        let looseTag = #"<\#(name)[\s/](?=\#(tagEnd))[^<>"']*?=\s*\#(riskyValue)\#(tagEnd)"#
         let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
         let autolink = #"<\#(web)[^\s<>]*>"#
         out = out.replacingOccurrences(

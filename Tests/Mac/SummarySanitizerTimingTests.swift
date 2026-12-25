@@ -18,9 +18,18 @@ struct SummarySanitizerTimingTests {
 
     @Test(arguments: hostile)
     func cleaningStaysLinearOnHostileInput(_ name: String, _ unit: String) {
+        measure(name, unit)
+    }
+
+    @Test(arguments: ["b=:::", "b=: "])
+    func partialTagWhileStreaming(_ unit: String) {
+        measure("unclosed tag \(unit)", unit, prefix: "<a ")
+    }
+
+    private func measure(_ name: String, _ unit: String, prefix: String = "") {
         var worst = 0.0
         for size in [32_000, 128_000] {
-            let text = String(repeating: unit, count: size / unit.utf8.count)
+            let text = prefix + String(repeating: unit, count: size / unit.utf8.count)
             let start = Date()
             let cleaned = SummaryMarkdown.clean(text, titled: true)
             _ = MeetingInsights(title: cleaned.title, markdown: cleaned.body)

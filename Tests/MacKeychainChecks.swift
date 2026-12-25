@@ -1,6 +1,11 @@
 import Foundation
 import Security
 
+// SecKeychainSetUserInteractionAllowed is deprecated without a replacement for the file keychain a
+// hosted runner uses. Without it a locked keychain would wait for a dialog nobody can answer, so the
+// check looks the function up at run time instead of naming the deprecated declaration.
+private typealias AllowInteraction = @convention(c) (UInt8) -> OSStatus
+
 @main
 struct MacKeychainChecks {
     enum Failure: Error { case wrongRunner, unexpectedState, persistence, cleanup }
@@ -10,7 +15,8 @@ struct MacKeychainChecks {
         guard environment["GITHUB_ACTIONS"] == "true",
               environment["QUILL_KEYCHAIN_RUNNER"] == "github-hosted",
               let temp = environment["RUNNER_TEMP"],
-              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { throw Failure.wrongRunner }
+              let allow = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecKeychainSetUserInteractionAllowed"),
+              unsafeBitCast(allow, to: AllowInteraction.self)(0) == errSecSuccess else { throw Failure.wrongRunner }
         let url = URL(fileURLWithPath: temp).appendingPathComponent("quilla-keychain-test/config.json")
         let vault = MacKeychain()
         func open() throws -> SettingsDocument {
