@@ -124,11 +124,14 @@ For fully-local operation set `"transcription": { "engine": "parakeet" }` and
 
 **A file that can't be used is never replaced by those defaults.** If the
 config exists but can't be read, isn't a JSON object, or gives a known key the
-wrong type (`"enabled": "false"`), Quilla keeps recording to the default folder
-and turns transcription, summaries, sync, dictation and the stop command off —
-environment keys included — until it's repaired. The library, `quill doctor`
-and Settings name the problem; Settings can keep the file as a backup and
-start fresh.
+wrong type (`"enabled": "false"`), Quilla keeps recording and turns
+transcription, summaries, sync, dictation and the stop command off —
+environment keys included — until it's repaired. Recordings stay in your
+`recordings_dir` when that entry itself is sound (a typo elsewhere in the
+file), otherwise in the default folder. The library says what is wrong and
+where recordings are going until the file is repaired; `quill doctor` and
+Settings name the problem, and Settings can keep the file as a backup and
+start fresh. A `null` value is the same as leaving the key out.
 
 - `recordings_dir` — where sessions land. Resolution order: `--out` flag >
   config > `~/Recordings`.

@@ -237,7 +237,8 @@ private final class SettingsFixture {
             return
         }
         #expect(message.contains("summary.enabled") && message.contains("off"))
-        #expect(ConfigProblem.syntax.notice.contains("Recordings stay on this Mac"))
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Recordings")
+        #expect(ConfigProblem.syntax.notice(recordings: root).contains("new recordings are kept in ~/Recordings"))
     }
 
     @Test func sandboxFolders() throws {

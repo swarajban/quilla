@@ -69,6 +69,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             do {
                 guard canSave() else { throw SettingsError.busy }
                 _ = try SettingsFile.setAside(Config.path)
+                onSave()
                 show()
             } catch {
                 let failed = NSAlert()

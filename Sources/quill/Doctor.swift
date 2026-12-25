@@ -232,15 +232,27 @@ enum DoctorReport {
         return Check(name: "notes folder", status: .ok, remediation: nil)
     }
 
-    /// What the library says at launch when recording works but something
-    /// beside it is off. The most consequential reason wins.
-    static func notice() -> String? {
-        if let problem = Config.problem() { return problem.notice }
+    /// What the library says while recording works but something beside it
+    /// is off: nil when all is well. The most consequential reason wins.
+    static func notice(root: URL) -> String? {
+        if let problem = Config.problem() { return problem.notice(recordings: root) }
         if let guidance = Config.folders?.guidance { return guidance }
         if let dir = Config.notesDir(), !canUse(folder: dir) {
             return "Summary copies are paused: Quilla can’t write to \(dir.lastPathComponent). Recording works. Check the folder in Settings → Recording."
         }
         return nil
+    }
+
+    @MainActor private static var standing: String?
+
+    /// The notice to show now. It stands until its cause is repaired: it is
+    /// read again at launch, at every recording start and after Settings is
+    /// saved, so a file that breaks while Quilla runs is reported too. A
+    /// message about something else (a failed recording) is left in place.
+    @MainActor static func standingNotice(replacing current: String?, root: URL) -> String? {
+        let notice = notice(root: root)
+        defer { standing = notice }
+        return current == nil || current == standing ? notice : current
     }
 
     /// Dictation's global hotkey and synthetic paste need Input Monitoring

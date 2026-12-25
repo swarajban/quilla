@@ -56,7 +56,8 @@ private final class ConfigFixture {
             #expect(config.problem == problem, "\(text)")
             #expect(!config.transcriptionEnabled && !config.summaryEnabled && !config.dictationEnabled, "\(text)")
             #expect(config.summaryDestination == .disabled)
-            #expect(config.onStop == nil && config.folder("notes_dir") == nil && config.folder("recordings_dir") == nil)
+            #expect(config.onStop == nil && config.folder("notes_dir") == nil)
+            #expect(config.folder("recordings_dir")?.path == (text.contains("meeting_detect") ? "/Meetings" : nil))
             for provider in ["xai", "XAI", "anthropic", "openai"] {
                 #expect(config.apiKey(provider, environment: environment, store: FixedStore()) == nil, "\(text)")
             }
@@ -67,6 +68,62 @@ private final class ConfigFixture {
         #expect(repaired.summaryDestination == .xai && repaired.onStop == "hook")
         #expect(repaired.apiKey("anthropic", environment: [:], store: FixedStore()) == "file-a")
         #expect(repaired.library(environment: [:], store: FixedStore()).destination?.host == "library.invalid")
+    }
+
+    @Test func nullMeansUnsetAsItAlwaysDid() throws {
+        let fixture = try ConfigFixture()
+        let config = try fixture.snapshot("""
+            {"recordings_dir":null,"notes_dir":null,"on_stop":null,"meeting_detect":null,"mic_voice_processing":null,
+             "transcription":{"engine":"parakeet","enabled":null,"language":null,"streaming":null,"key_terms":null},
+             "summary":{"enabled":null,"provider":null,"model":null,"prompt":null},"dictation":null,"library":null,
+             "api_keys":{"xai":null,"anthropic":null},"mac_keychain":{"xai":null},"mac_bookmarks":null}
+            """)
+        #expect(config.problem == nil)
+        #expect(config.transcriptionEnabled && config.transcriptionEngine == "parakeet" && config.transcriptionLanguage == "en")
+        #expect(config.summaryDestination == .xai && config.summaryModel == nil && config.meetingDetect)
+        #expect(config.folder("recordings_dir") == nil && config.folder("notes_dir") == nil && config.onStop == nil)
+        #expect(config.apiKey("xai", environment: environment, store: FixedStore()) == "synthetic-x")
+        #expect(config.apiKey("xai", environment: [:], store: FixedStore()) == nil)
+        for key in ["recordings_dir", "notes_dir", "on_stop", "meeting_detect", "mic_voice_processing", "transcription",
+                    "summary", "library", "dictation", "api_keys", "mac_keychain", "mac_bookmarks"] {
+            #expect(try fixture.snapshot("{\"\(key)\":null,\"transcription\":{\"engine\":\"parakeet\"}}").problem == nil
+                    || key == "transcription", "\(key)")
+            #expect(try fixture.snapshot("{\"\(key)\":null}").problem == nil, "\(key)")
+        }
+        let document = try SettingsDocument(url: fixture.url, mic: nil, environment: [:], vault: FixedStore(), sandboxed: false)
+        var draft = document.initial
+        #expect(draft.engine == "xai" && !draft.dictate)
+        draft.voice = true
+        _ = try document.save(draft, currentMic: nil, idle: true) { _ in }
+        #expect(fixture.snapshot.problem == nil && fixture.snapshot.micVoiceProcessing)
+    }
+
+    @Test func aTypoElsewhereKeepsTheRecordingsFolderAndTheNoticeSaysWhereRecordingsGo() throws {
+        let fixture = try ConfigFixture()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let bookmark = Data("bookmark".utf8).base64EncodedString()
+        let typo = try fixture.snapshot("""
+            {"recordings_dir":"/Volumes/Work/Meetings","notes_dir":"/Volumes/Work/Notes",
+             "mac_bookmarks":{"recordings_dir":"\(bookmark)","notes_dir":"\(bookmark)"},
+             "transcription":{"enabled":"false"}}
+            """)
+        #expect(typo.problem == .value("transcription.enabled") && !typo.transcriptionEnabled)
+        #expect(typo.folder("recordings_dir")?.path == "/Volumes/Work/Meetings" && typo.folder("notes_dir") == nil)
+        let access = FolderAccess(json: typo.folderSettings) { data, _ in
+            URL(fileURLWithPath: "/resolved/" + String(decoding: data, as: UTF8.self))
+        }
+        #expect(access.recordings?.path == "/resolved/bookmark" && access.notes == nil && !access.failed)
+        let notice = try #require(typo.problem?.notice(recordings: URL(fileURLWithPath: "/Volumes/Work/Meetings")))
+        #expect(notice.contains("new recordings are kept in /Volumes/Work/Meetings"))
+        #expect(notice.contains("transcription.enabled") && notice.contains("not transcribed, summarized or synced"))
+
+        for text in [#"{"recordings_dir":7,"summary":false}"#, #"{"recordings_dir":"/Volumes/Work/Meetings","#] {
+            let config = try fixture.snapshot(text)
+            #expect(config.problem != nil && config.folder("recordings_dir") == nil && config.folderSettings.isEmpty)
+        }
+        #expect(ConfigProblem.syntax.notice(recordings: home.appendingPathComponent("Recordings"))
+            .contains("new recordings are kept in ~/Recordings"))
+        #expect(ConfigProblem.unreadable.notice(recordings: home).contains("kept in ~ and"))
     }
 
     @Test func missingFileKeepsDocumentedDefaults() throws {
