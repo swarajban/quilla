@@ -473,6 +473,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         let back = await scope.prepare("zebra budget codeword", chat: chat, provider: .anthropic)
         guard case .send(let packet) = back.outcome else { Issue.record("expected a packet"); return }
         let text = packet.messages.map(\.text).joined()
+        #expect(packet.messages.map(\.role) == [.user])
         #expect(text.contains("ZEBRA-ALLOWED") && !text.contains("ZEBRA-LEGACY") && !text.contains("ZEBRA-XAI"))
         #expect(back.disclosure.older == 1)
     }

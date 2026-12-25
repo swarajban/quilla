@@ -76,7 +76,9 @@ struct AskChat: Codable, Equatable, Sendable {
     /// quotes the meetings it was drawn from, so it only ever goes back to
     /// the provider that wrote it.
     func history(for provider: SummaryDestination) -> [AskExchange] {
-        exchanges.filter { $0.provider == provider.rawValue }.map { AskExchange(question: $0.question, answer: $0.answer) }
+        exchanges.filter { $0.provider == provider.rawValue }.map {
+            AskExchange(question: $0.question, answer: $0.answer, folders: $0.sources?.map(\.folder) ?? [])
+        }
     }
 }
 
