@@ -44,7 +44,7 @@ ditto "$app" "$copy"
 plutil -remove keychain-access-groups -o "$out/rehearsal/AdHoc.entitlements" macos/Quilla.entitlements
 codesign --force --sign - --timestamp=none --options runtime \
   --entitlements "$out/rehearsal/AdHoc.entitlements" "$copy"
-python3 macos/verify.py "$copy" "$build" "$bundle" --rehearsal
+python3 macos/ci_scripts/verify.py "$copy" "$build" "$bundle" --rehearsal
 pkg="$out/rehearsal/Unsigned.pkg"
 productbuild --component "$copy" /Applications "$pkg"
 pkgutil --expand-full "$pkg" "$out/rehearsal/expanded"

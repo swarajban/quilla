@@ -57,9 +57,9 @@ jobs:
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
           echo "App checks: $app. Distribution checks: $distribution."
-      - name: Check Mac provisioning rules with synthetic profiles
+      - name: Check Mac provisioning rules and Xcode Cloud hooks with synthetic profiles and installers
         if: steps.changes.outputs.distribution == 'true'
-        run: python3 -B -m unittest -v macos.test_verify
+        run: python3 -B -m unittest -v macos.test_verify macos.test_cloud macos.test_encryption macos.test_notes
       - name: Check local app replacement with synthetic bundles and ad hoc signatures
         if: steps.changes.outputs.app == 'true'
         run: python3 Tests/package_app.py -v
@@ -196,3 +196,11 @@ jobs:
           test "$(plutil -extract destination raw macos/ExportOptions.plist)" = export
           test "$(plutil -extract testFlightInternalTestingOnly raw macos/ExportOptions.plist)" = true
           test "$(plutil -extract manageAppVersionAndBuildNumber raw macos/ExportOptions.plist)" = false
+      - name: Inventory the encryption the archived app and its sources can reach
+        if: steps.changes.outputs.distribution == 'true'
+        run: |
+          python3 -B macos/ci_scripts/encryption.py "$RUNNER_TEMP/QuillaMac/rehearsal/Quilla.app" \
+            --source "$RUNNER_TEMP/QuillaMac/source/Sources/quill" \
+            --source "$RUNNER_TEMP/QuillaMac/DerivedData/SourcePackages/checkouts" > "$RUNNER_TEMP/encryption.txt"
+          cat "$RUNNER_TEMP/encryption.txt"
+          cat "$RUNNER_TEMP/encryption.txt" >> "$GITHUB_STEP_SUMMARY"
