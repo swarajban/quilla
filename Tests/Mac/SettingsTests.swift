@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Synchronization
 import Testing
 @testable import quill
@@ -227,6 +228,19 @@ private final class SettingsFixture {
         #expect(fixture.vault.items.withLock { $0.count } == 1)
     }
 
+    @Test func doctorReportsASettingsFileItCannotUse() throws {
+        #expect(DoctorReport.checkConfiguration(nil) == nil)
+        let check = try #require(DoctorReport.checkConfiguration(.value("summary.enabled")))
+        #expect(DoctorReport.allOK([check]))
+        guard case .warn(let message) = check.status else {
+            Issue.record("A settings problem must be reported without blocking recording")
+            return
+        }
+        #expect(message.contains("summary.enabled") && message.contains("off"))
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Recordings")
+        #expect(ConfigProblem.syntax.notice(recordings: root).contains("new recordings are kept in ~/Recordings"))
+    }
+
     @Test func sandboxFolders() throws {
         let fixture = try SettingsFixture()
         let doc = try fixture.open(sandbox: true)
@@ -349,10 +363,26 @@ private final class SettingsFixture {
         }
     }
 
+    @MainActor @Test func sectionsFromOtherFeatures() {
+        let id = UUID().uuidString
+        SettingsSections.add(id, to: .summary, title: "First") { Text("One") }
+        SettingsSections.add(id, to: .recording, title: "Second") { Text("Two") }
+        #expect(SettingsSections.all.filter { $0.id == id }.count == 1)
+        #expect(SettingsSections.sections(in: .summary).allSatisfy { $0.id != id })
+        let moved = SettingsSections.sections(in: .recording).first(where: { $0.id == id })
+        #expect(moved?.title == "Second")
+        SettingsSections.remove(id)
+        #expect(SettingsSections.all.allSatisfy { $0.id != id })
+    }
+
     @MainActor @Test func nativeSettings() async throws {
         guard let path = ProcessInfo.processInfo.environment["QUILL_SETTINGS_RENDER_DIR"] else { return }
         let directory = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        SettingsSections.add("render-check", to: .advanced, title: "Added by another feature") {
+            Toggle("Applies immediately", isOn: .constant(true))
+        }
+        defer { SettingsSections.remove("render-check") }
         let fixture = try SettingsFixture(["api_keys": ["xai": UUID().uuidString], "notes_dir": "~/Documents/Notes",
                                            "library": ["base_url": "https://library.example.com"]])
         let app = NSApplication.shared

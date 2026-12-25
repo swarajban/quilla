@@ -16,7 +16,8 @@ def check(condition, message):
 
 def output(*command):
     result = subprocess.run(command, capture_output=True)
-    check(result.returncode == 0, f"{command[0]} check failed")
+    options = [str(part) for part in command[1:] if str(part).startswith("-") and len(str(part)) > 1]
+    check(result.returncode == 0, f"{' '.join([str(command[0]), *options])} check failed")
     return result.stdout
 
 
@@ -38,7 +39,7 @@ def verify(app, build, bundle, rehearsal):
         check(info.get(key) == value, f"Unexpected {key}")
     for key in ("NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription",
                 "NSCalendarsFullAccessUsageDescription"):
-        check(info.get(key, "").strip(), f"Missing {key}")
+        check(info.get(key, "").strip(), f"Missing usage description {key}")
     check((contents / "Resources/Quilla.icns").is_file(), "Missing icon")
     check(b"com.apple.quarantine" not in output("xattr", "-r", app), "Quarantined file")
     binary = contents / "MacOS/Quilla"
@@ -70,10 +71,10 @@ def verify(app, build, bundle, rehearsal):
         check(decoded.get("TeamIdentifier") == [team], "Wrong provisioning team")
         check(decoded.get("ApplicationIdentifierPrefix") == [team], "Mac app ID prefix must match the team")
         check(decoded["ExpirationDate"] > datetime.now(timezone.utc).replace(tzinfo=None), "Expired provisioning profile")
-        for entitlements in (rights, decoded["Entitlements"]):
-            check(entitlements.get("com.apple.application-identifier") == identifier, "Wrong Mac app ID")
-            check(entitlements.get("com.apple.developer.team-identifier") == team, "Wrong team")
-            check(not entitlements.get("com.apple.security.get-task-allow"), "Debuggable build")
+        for source, entitlements in (("app", rights), ("profile", decoded["Entitlements"])):
+            check(entitlements.get("com.apple.application-identifier") == identifier, f"Wrong Mac app ID in the {source}")
+            check(entitlements.get("com.apple.developer.team-identifier") == team, f"Wrong team in the {source}")
+            check(not entitlements.get("com.apple.security.get-task-allow"), f"Debuggable build in the {source}")
         check("*" not in identifier and rights.get("keychain-access-groups") == [identifier],
               "Expected only the private app Keychain group")
         grants = decoded["Entitlements"].get("keychain-access-groups")
