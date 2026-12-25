@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f5ef">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191816">
+  <meta name="apple-mobile-web-app-title" content="Quilla">
   <title>Quilla · Meetings</title>
+  <link rel="manifest" href="/assets/quilla.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/quilla-180.png">
   <link rel="icon" href="/assets/quill.svg">
   <link rel="stylesheet" href="/assets/library.css">
   <script src="/assets/library.js" type="module"></script>
@@ -22,9 +27,12 @@
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
     <symbol id="filter-icon" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
     <symbol id="options-icon" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   </svg>
-  <aside aria-label="Meeting library">
+  <section id="library" role="complementary" aria-label="Meeting library">
     <header>
+      <span class="visually-hidden" role="heading" aria-level="1">Meeting library</span>
       <div class="library-heading">
         <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
         <button id="filters" aria-haspopup="dialog"><svg><use href="#filter-icon"/></svg>Filters</button>
@@ -40,7 +48,8 @@
       </div>
     </header>
     <nav aria-label="Meetings">
-      <div id="results"></div>
+      <p id="result-count" class="visually-hidden" role="status"></p>
+      <div id="results" aria-busy="true"></div>
       <button id="more" hidden>Load more</button>
       <p id="status" role="status">Loading meetings…</p>
       <button id="retry-list" hidden>Try again</button>
@@ -49,7 +58,7 @@
       <span><svg><use href="#lock"/></svg>Private library</span>
       <form method="post" action="/owner/logout"><button>Sign out</button></form>
     </footer>
-  </aside>
+  </section>
   <dialog id="filter-dialog" aria-labelledby="filter-title">
     <form>
       <h2 id="filter-title">Filter meetings</h2>
@@ -101,10 +110,18 @@
           <span><svg><use id="device-icon"/></svg><span id="device"></span></span>
         </div>
       </header>
-      <div class="toolbar">
-        <button id="summary"><svg><use href="#text"/></svg>Summary</button>
-        <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
-        <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
+      <div class="reader-tools">
+        <div class="toolbar">
+          <button id="summary"><svg><use href="#text"/></svg>Summary</button>
+          <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
+          <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
+        </div>
+        <div id="finder" hidden>
+          <input type="search" aria-label="Find in transcript" placeholder="Find in transcript" maxlength="200" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <span role="status"></span>
+          <button aria-label="Previous match" disabled><svg><use href="#up"/></svg></button>
+          <button aria-label="Next match" disabled><svg><use href="#down"/></svg></button>
+        </div>
       </div>
       <div id="meeting-details"></div>
       <section id="notes" aria-label="Summary"></section>
