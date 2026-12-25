@@ -119,7 +119,7 @@ final class FirstRunModel {
     private(set) var notes = ""
     private(set) var found: Int?
     private var bookmarks: [String: String] = [:]
-    private var startedWith = ""
+    private var startedWith: SettingsDocument?
     /// A folder the imported settings used, offered as where to start looking.
     private(set) var suggestedRecordings: String?
     private(set) var suggestedNotes: String?
@@ -155,7 +155,7 @@ final class FirstRunModel {
     func load() {
         guard let document = try? open() else { return }
         adopt(document)
-        startedWith = recordings
+        startedWith = document
     }
 
     private func adopt(_ document: SettingsDocument) {
@@ -169,7 +169,21 @@ final class FirstRunModel {
     }
 
     var index: Int { steps.firstIndex(of: step) ?? 0 }
-    var needsRestart: Bool { recordings != startedWith }
+    var needsRestart: Bool {
+        guard let startedWith, let reviewedDocument else { return false }
+        var draft = reviewedDocument.initial
+        draft.recordings = recordings
+        draft.notes = notes
+        draft.bookmarks = bookmarks
+        if sandboxed {
+            let original = startedWith.file.json["mac_bookmarks"] as? [String: String]
+            let saved = reviewedDocument.file.json["mac_bookmarks"] as? [String: String] ?? [:]
+            for (key, value) in saved where value != original?[key] && draft.bookmarks[key] == nil {
+                draft.bookmarks[key] = value
+            }
+        }
+        return !startedWith.restartReasons(draft).isEmpty
+    }
 
     func display(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
@@ -314,6 +328,7 @@ final class FirstRunModel {
         error = nil
         let start = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".config/quill", isDirectory: true)
         guard let url = chooseFile(start) else { return }
+        defer { if sandboxed { url.stopAccessingSecurityScopedResource() } }
         do {
             guard let data = try? Data(contentsOf: url) else { throw ConfigImport.Failure.unreadable }
             guard let document = reviewedDocument else { throw SettingsError.file }
@@ -338,7 +353,7 @@ final class FirstRunModel {
             adopt(try open())
             suggestedRecordings = plan.recordings
             suggestedNotes = plan.notes
-            imported = true
+            imported = plan.importsAnything
             self.plan = nil
             show(.folders)
         } catch {
