@@ -120,6 +120,33 @@ private struct LoginFixture {
     #expect(try RecorderLock(at: url) != nil)
 }
 
+@Test func startupTrimsOnlyLargePrivateAgentLogStreams() throws {
+    let f = try LoginFixture()
+    defer { f.clean() }
+    let files = FileManager.default
+    try files.createDirectory(at: f.agent.logs, withIntermediateDirectories: true,
+                              attributes: [.posixPermissions: 0o700])
+    let log = f.agent.logs.appendingPathComponent("quill.err.log")
+    let other = f.home.appendingPathComponent("other")
+    let large = Data(count: 1_048_577)
+    try large.write(to: log)
+    try large.write(to: other)
+    let stream = try FileHandle(forWritingTo: log)
+    let unrelated = try FileHandle(forWritingTo: other)
+    defer { try? stream.close(); try? unrelated.close() }
+    try stream.seekToEnd()
+    try files.createSymbolicLink(at: f.agent.logs.appendingPathComponent("quill.out.log"), withDestinationURL: other)
+    try files.linkItem(at: log, to: f.home.appendingPathComponent("linked"))
+    LaunchAgent.trimLogs(home: f.home, output: unrelated.fileDescriptor, error: stream.fileDescriptor)
+    #expect(try Data(contentsOf: log) == large)
+    try files.removeItem(at: f.home.appendingPathComponent("linked"))
+    LaunchAgent.trimLogs(home: f.home, output: unrelated.fileDescriptor, error: stream.fileDescriptor)
+    try stream.write(contentsOf: Data("new".utf8))
+    LaunchAgent.trimLogs(home: f.home, output: unrelated.fileDescriptor, error: stream.fileDescriptor)
+    #expect(try Data(contentsOf: log) == Data("new".utf8))
+    #expect(try Data(contentsOf: other) == large)
+}
+
 @Test func loginJobLogsLiveInTheUsersLibraryAndAnEarlierJobStillCounts() throws {
     let f = try LoginFixture()
     defer { f.clean() }
@@ -141,4 +168,3 @@ private struct LoginFixture {
     try f.agent.install(binary: f.binary)
     #expect(try Data(contentsOf: f.agent.plistURL) == f.agent.job(binary: f.binary, logs: logs))
 }
-

@@ -54,11 +54,11 @@ struct Transcript {
 
     @discardableResult
     mutating func apply(_ event: Event) throws -> Bool {
-        guard !done, let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            throw TranscriptionError.stream
-        }
+        guard !done, event.type != "error" else { throw TranscriptionError.stream }
+        let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch event.type {
         case "transcript.partial":
+            guard event.text != nil else { return false }
             guard let seconds = event.start, (0...86400).contains(seconds),
                   let final = event.is_final, let end = event.speech_final else {
                 throw TranscriptionError.stream
@@ -71,7 +71,8 @@ struct Transcript {
                 chunk.end = Int(((seconds + duration) * 1000).rounded())
             }
             let stitched = end && final && (start == locked.first?.start || start == locked.last?.start)
-            guard stitched || (start >= confirmedThrough && start > lastLockedStart) else {
+            let extendsRange = final && (chunk.end ?? 0) > confirmedThrough
+            guard stitched || ((start >= confirmedThrough || extendsRange) && start > lastLockedStart) else {
                 return false
             }
             if !final {
@@ -101,13 +102,13 @@ struct Transcript {
                 locked.removeAll()
             }
         case "transcript.done":
-            if !text.isEmpty {
-                completed = reconcile(text)
+            if !text.isEmpty, let revision = reconcile(text) {
+                completed = revision
                 locked.removeAll()
                 interim = nil
             }
             done = true
-        default: throw TranscriptionError.stream
+        default: return false
         }
         return true
     }
@@ -123,19 +124,31 @@ struct Transcript {
         "[\(Meeting.clock(offset + chunk.start))] \(chunk.text)"
     }
 
-    private func reconcile(_ full: String) -> String {
+    private func reconcile(_ full: String) -> String? {
         var remaining = full[...]
         var lines = [String]()
         var chunks = turns
         if let currentTurn { chunks.append(currentTurn) }
-        for chunk in chunks {
-            guard !remaining.isEmpty else { break }
+        for (index, chunk) in chunks.enumerated() {
+            guard !remaining.isEmpty else { return nil }
             var end = remaining.startIndex
             for word in chunk.text.split(whereSeparator: \.isWhitespace) {
                 let revised = remaining[end...].drop(while: \.isWhitespace).prefix { !$0.isWhitespace }
-                guard !revised.isEmpty,
-                      word == revised || word.filter({ !$0.isPunctuation }) == revised.filter({ !$0.isPunctuation }) else {
+                guard sameWord(word, revised) else {
+                    var suffix = [String]()
+                    for later in chunks.dropFirst(index + 1).reversed() {
+                        guard let start = matchingSuffix(later.text, in: remaining) else { break }
+                        suffix.append(line(Chunk(start: later.start, text: String(remaining[start...]))))
+                        remaining = remaining[..<start]
+                        while remaining.last?.isWhitespace == true { remaining.removeLast() }
+                    }
+                    guard index + 1 + suffix.count == chunks.count, !remaining.isEmpty else { return nil }
+                    let required = index < turns.count ? chunk.text : locked.map(\.text).joined(separator: " ")
+                    guard remaining.split(whereSeparator: \.isWhitespace).count >= required.split(whereSeparator: \.isWhitespace).count else {
+                        return nil
+                    }
                     lines.append(line(Chunk(start: chunk.start, text: String(remaining))))
+                    lines.append(contentsOf: suffix.reversed())
                     return lines.joined(separator: "\n")
                 }
                 end = revised.endIndex
@@ -146,6 +159,24 @@ struct Transcript {
         if lines.isEmpty { return line(Chunk(start: 0, text: full)) }
         if !remaining.isEmpty { lines[lines.count - 1] += " " + remaining }
         return lines.joined(separator: "\n")
+    }
+
+    private func sameWord(_ original: Substring, _ revised: Substring) -> Bool {
+        guard !revised.isEmpty else { return false }
+        if original == revised { return true }
+        let bare = original.filter { !$0.isPunctuation }
+        return !bare.isEmpty && bare.lowercased() == revised.filter { !$0.isPunctuation }.lowercased()
+    }
+
+    private func matchingSuffix(_ turn: String, in text: Substring) -> String.Index? {
+        var prefix = text
+        for word in turn.split(whereSeparator: \.isWhitespace).reversed() {
+            while prefix.last?.isWhitespace == true { prefix.removeLast() }
+            let start = prefix.lastIndex(where: \.isWhitespace).map { prefix.index(after: $0) } ?? prefix.startIndex
+            guard sameWord(word, prefix[start...]) else { return nil }
+            prefix = prefix[..<start]
+        }
+        return prefix.endIndex
     }
 
     var text: String {
