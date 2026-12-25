@@ -157,10 +157,14 @@ final class MeetingLibrary {
     var openFolder: () -> Void = {}
     var resumable: URL?
     var readOnly = false
-    var startingDir: URL?
+    var startingDir: URL? {
+        didSet { player.held = startingDir != nil || live != nil }
+    }
     var starting: Bool { startingDir != nil }
     var failure: String?
-    var live: Live?
+    var live: Live? {
+        didSet { player.held = startingDir != nil || live != nil }
+    }
     var processing = Set<String>()
     var failed = Set<String>()
     var loading = true

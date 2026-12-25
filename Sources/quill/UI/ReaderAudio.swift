@@ -31,7 +31,8 @@ struct AudioTimeline: Equatable, Sendable {
 
     init(tracks: [(file: String, speaker: String, offsetMs: Int)], length: (String) -> Double?) {
         for track in tracks {
-            if let seconds = length(track.file), seconds.isFinite, seconds > 0 {
+            // A clip must be long enough to hear and start within a week of the meeting's start.
+            if let seconds = length(track.file), seconds.isFinite, seconds > 0.05, seconds < 604_800, track.offsetMs < 604_800_000 {
                 clips.append(Clip(file: track.file, speaker: track.speaker,
                                   start: Double(max(0, track.offsetMs)) / 1000, duration: seconds))
             } else {
@@ -61,9 +62,23 @@ struct AudioTimeline: Equatable, Sendable {
         return cues
     }
 
-    /// The turn being spoken at `ms`: the latest one still in progress, else
-    /// the last one that started. Segments are in start order.
+    /// For each turn, the latest moment any turn up to it is still being spoken.
+    static func reach(of segments: [Transcript.Segment]) -> [Int] {
+        var latest = Int.min
+        return segments.map { segment in
+            latest = max(latest, segment.end_ms)
+            return latest
+        }
+    }
+
     static func turn(at ms: Int, in segments: [Transcript.Segment]) -> Int? {
+        turn(at: ms, in: segments, reach: reach(of: segments))
+    }
+
+    /// The turn being spoken at `ms`: the latest one still in progress, else
+    /// the last one that started. Segments are in start order and `reach` is
+    /// `reach(of: segments)`, which lets a long turn under many short ones be found.
+    static func turn(at ms: Int, in segments: [Transcript.Segment], reach: [Int]) -> Int? {
         var low = 0, high = segments.count
         while low < high {
             let middle = (low + high) / 2
@@ -71,7 +86,12 @@ struct AudioTimeline: Equatable, Sendable {
         }
         guard low > 0 else { return nil }
         let last = low - 1
-        return (max(0, last - 8)...last).last { segments[$0].end_ms > ms } ?? last
+        var index = last
+        while index >= 0, index < reach.count, reach[index] > ms {
+            if segments[index].end_ms > ms { return index }
+            index -= 1
+        }
+        return last
     }
 }
 
@@ -109,13 +129,17 @@ final class MeetingPlayer {
             if playing { start(from: current()) }
         }
     }
-    /// Set while Quilla is recording: playing a meeting then would be heard in the new one.
+    /// Set by the library while Quilla is recording or starting to: playing a meeting then would be heard in the new one.
     var held = false {
         didSet { if held { pause() } }
     }
     @ObservationIgnored var segments: [Transcript.Segment] = [] {
-        didSet { locate() }
+        didSet {
+            reach = AudioTimeline.reach(of: segments)
+            locate()
+        }
     }
+    @ObservationIgnored private var reach: [Int] = []
 
     private(set) var dir: URL?
     private let measure: @Sendable (URL) async -> AudioTimeline
@@ -217,6 +241,7 @@ final class MeetingPlayer {
 
     private func start(from time: Double) {
         halt()
+        guard !held else { return }
         guard let dir, let begin = timeline.resume(at: time) else {
             move(to: timeline.duration)
             return
@@ -259,7 +284,7 @@ final class MeetingPlayer {
     }
 
     private func locate() {
-        let found = jumps > 0 ? AudioTimeline.turn(at: Int(position * 1000), in: segments) : nil
+        let found = jumps > 0 ? AudioTimeline.turn(at: Int(position * 1000), in: segments, reach: reach) : nil
         if turn != found { turn = found }
     }
 }

@@ -96,6 +96,10 @@ private let twoLegLengths = ["mic.caf": 60.0, "system.caf": 60.5, "mic.r1.caf": 
     #expect(AudioTimeline().duration == 0 && AudioTimeline().resume(at: 0) == nil && AudioTimeline().cues(from: 0).isEmpty)
     let early = AudioTimeline(tracks: [("mic.caf", "me", -40)]) { _ in 3 }
     #expect(early.clips.first?.start == 0)
+    let odd = AudioTimeline(tracks: [("far.caf", "me", Int.max), ("blip.caf", "me", 0), ("endless.caf", "them", 0), ("mic.caf", "me", 500)]) {
+        ["far.caf": 3, "blip.caf": 0.02, "endless.caf": .infinity, "mic.caf": 3][$0]
+    }
+    #expect(odd.clips.map(\.file) == ["mic.caf"] && odd.missing == ["far.caf", "blip.caf", "endless.caf"] && odd.duration == 3.5)
 }
 
 @Test func currentTurnPrefersSpeechStillInProgress() {
@@ -112,6 +116,12 @@ private let twoLegLengths = ["mic.caf": 60.0, "system.caf": 60.5, "mic.r1.caf": 
     #expect(AudioTimeline.turn(at: 5, in: []) == nil)
     let long = (0..<6000).map { turn($0 * 1000, $0 * 1000 + 900) }
     #expect(AudioTimeline.turn(at: 4_321_500, in: long) == 4321)
+    // One long turn under twenty short interjections is still the one being spoken between them.
+    let monologue = [turn(0, 100_000)] + (1...20).map { turn($0 * 4000, $0 * 4000 + 1000) } + [turn(101_000, 102_000)]
+    #expect(AudioTimeline.turn(at: 80_500, in: monologue) == 20)
+    #expect(AudioTimeline.turn(at: 83_000, in: monologue) == 0)
+    #expect(AudioTimeline.turn(at: 100_500, in: monologue) == 20)
+    #expect(AudioTimeline.turn(at: 101_500, in: monologue) == 21)
 }
 
 @MainActor @Test func playerKeepsTracksTogetherAndSkipsTheSilenceBetweenLegs() async {
@@ -236,11 +246,6 @@ private func contents(_ dir: URL) throws -> [String: Data] {
     #expect(player.position == 2 && !player.playing)
     player.play()
     #expect(player.playing != player.failed)
-    player.held = true
-    #expect(!player.playing)
-    player.play()
-    #expect(!player.playing)
-    player.held = false
     await player.load(nil)
     #expect(!player.available)
     #expect(try contents(dir) == before)
@@ -248,6 +253,34 @@ private func contents(_ dir: URL) throws -> [String: Data] {
     let empty = try fixture.add("No audio kept", 2)
     #expect(await MeetingAudio.timeline(in: empty) == AudioTimeline())
     #expect(await MeetingAudio.timeline(in: fixture.root.appendingPathComponent("nowhere")) == AudioTimeline())
+}
+
+@MainActor @Test func startingARecordingStopsPlaybackWithNoWindowOpen() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("Courtyard cinema planning")
+    try fixture.tone("mic.caf", in: dir, seconds: 3)
+    try fixture.tracks(in: dir, mic: ["mic.caf"], system: [], micOffsets: [0], systemOffsets: [])
+    let library = MeetingLibrary(root: fixture.root)
+    let player = library.player
+    await player.load(dir)
+    #expect(player.available && !player.held)
+    player.play()
+    library.startingDir = fixture.root.appendingPathComponent("next")
+    #expect(player.held && !player.playing)
+    player.play()
+    player.play(from: 1)
+    player.skip(1)
+    player.speed = player.speed == 2 ? 1 : 2
+    player.tick()
+    #expect(!player.playing && player.position <= 3)
+    library.startingDir = nil
+    #expect(!player.held)
+    library.started(LocalMeeting(id: fixture.root.appendingPathComponent("next"), started: fixture.now, duration: 0, meet: false), stream: nil)
+    #expect(player.held && !player.playing)
+    library.stopped(processing: false)
+    #expect(!player.held)
+    player.speed = 1
 }
 
 @MainActor @Test func playbackMenuFollowsThePlayerOnScreen() async throws {

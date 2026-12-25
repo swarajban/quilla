@@ -57,9 +57,6 @@ struct MeetingReader: View {
         .onChange(of: transcript) { library.copied = false }
         .onChange(of: library.isLive) { follow = true; library.copied = false }
         .task(id: library.isLive) { await player.load(library.isLive ? nil : meeting.id) }
-        .onChange(of: library.live != nil || library.starting, initial: true) {
-            player.held = library.live != nil || library.starting
-        }
         .onChange(of: segments, initial: true) { player.segments = library.isLive ? [] : segments }
         .onDisappear { player.unload(meeting.id) }
     }
