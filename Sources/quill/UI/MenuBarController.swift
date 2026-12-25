@@ -26,6 +26,10 @@ final class MenuBarController: NSObject {
     private let keepItem = NSMenuItem(title: "Keep Recording", action: #selector(MenuBarController.keepClicked), keyEquivalent: "")
     /// Overrules the silence countdown for the recording in progress.
     var onKeepRecording: (() -> Void)?
+    private let shortcutItem = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
+    /// The chosen shortcut and whether the system accepted it.
+    var shortcut: () -> (choice: RecordShortcut, registered: Bool) = { (.off, true) }
+    var onShortcut: ((RecordShortcut) -> Void)?
     private let levelsItem = NSMenuItem()
     private let levels = LevelsView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
 
@@ -161,6 +165,8 @@ final class MenuBarController: NSObject {
         micItem.submenu = NSMenu()
         menu.addItem(micItem)
         menu.addItem(elapsedItem)
+        shortcutItem.submenu = NSMenu()
+        menu.addItem(shortcutItem)
 
         menu.addItem(.separator())
         extrasEnd.isHidden = true
@@ -240,6 +246,7 @@ final class MenuBarController: NSObject {
         nowItem.isHidden = status.phase != .idle
         meetItem.isHidden = status.phase != .idle
         micItem.isHidden = status.phase == .unavailable
+        shortcutItem.isHidden = status.phase == .unavailable
         elapsedItem.state = self.status.showsElapsed ? .on : .off
         updateChrome()
     }
@@ -348,6 +355,36 @@ final class MenuBarController: NSObject {
     @objc private func toggleClicked() { onToggle?() }
     @objc private func startNowClicked() { onStartNow?() }
     @objc private func keepClicked() { onKeepRecording?() }
+    @objc private func shortcutClicked(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let choice = RecordShortcut(rawValue: raw) else { return }
+        onShortcut?(choice)
+    }
+
+    /// Off plus the fixed combinations, checked on the current choice, with a
+    /// line saying so when the system would not give us the one chosen.
+    private func rebuildShortcutMenu() {
+        guard let submenu = shortcutItem.submenu else { return }
+        submenu.removeAllItems()
+        submenu.autoenablesItems = false
+        let current = shortcut()
+        let hint = NSMenuItem(title: "Start or stop recording from any app", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        submenu.addItem(hint)
+        for choice in RecordShortcut.allCases {
+            let item = NSMenuItem(title: choice.label, action: #selector(shortcutClicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.rawValue
+            item.state = choice == current.choice ? .on : .off
+            submenu.addItem(item)
+        }
+        if !current.registered {
+            let taken = NSMenuItem(title: "\(current.choice.label) is in use by another app", action: nil, keyEquivalent: "")
+            taken.isEnabled = false
+            submenu.addItem(taken)
+        }
+        shortcutItem.title = current.choice == .off ? "Global Shortcut" : "Global Shortcut (\(current.choice.label))"
+    }
+
     @objc private func elapsedClicked() {
         UserDefaults.standard.set(status.showsElapsed, forKey: Self.elapsedKey)
         show(status)
@@ -412,6 +449,7 @@ extension MenuBarController: NSMenuDelegate {
                 return
             }
             rebuildMicMenu()
+            rebuildShortcutMenu()
             if let menu = statusItem.menu {
                 for item in extras { menu.removeItem(item) }
                 extras = extraItems()
