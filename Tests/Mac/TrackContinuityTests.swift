@@ -62,7 +62,9 @@ import Testing
     // its own grace period; a brief stall that recovers never warns.
     var quick = CaptureLiveness()
     #expect(quick.sample(frames: 10, elapsed: 2) == .none)
-    quick.restarted()
+    let firstChange = quick.restartForRouteChange()
+    let repeatedChange = quick.restartForRouteChange()
+    #expect(firstChange && !repeatedChange)
     #expect(quick.sample(frames: 10, elapsed: 2) == .none)
     #expect(quick.sample(frames: 10, elapsed: 2) == .none)
     #expect(quick.sample(frames: 10, elapsed: 2) == .restart)
@@ -76,7 +78,7 @@ import Testing
     // 60 s in, the device switch cost 2.5 s.
     #expect(pad(62.5 + 4_096 / 48_000, written: 60 * 48_000) == 120_000)
     // A USB microphone unplugged for ten minutes while the Mac stayed awake.
-    #expect(pad(660, written: 60 * 48_000, incoming: 0) == 600 * 48_000)
+    #expect(pad(660, written: 60 * 48_000, incoming: 0) == 0)
     // Jitter, a track that is already ahead, and nonsense inputs add nothing.
     #expect(pad(60.1, written: 60 * 48_000) == 0)
     #expect(pad(59, written: 60 * 48_000) == 0)

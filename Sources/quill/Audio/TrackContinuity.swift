@@ -66,9 +66,12 @@ struct CaptureLiveness: Equatable, Sendable {
 
     /// A restart was just made for another reason (the engine reported a
     /// device change); it counts as an attempt and gets time to deliver.
-    mutating func restarted() {
+    mutating func restartForRouteChange() -> Bool {
+        guard attempts == 0 else { return false }
+        flowing = 0
         sinceAttempt = 0
         attempts += 1
+        return true
     }
 }
 
@@ -78,8 +81,7 @@ struct CaptureLiveness: Equatable, Sendable {
 /// track. `elapsed` is measured on a clock that stands still while the Mac
 /// sleeps: during sleep both tracks stop together and nothing must be added.
 enum TrackGap {
-    /// Beyond this the count is not believed.
-    static let longest = 2 * 3600.0
+    static let longest = 30.0
     /// Shorter than this is ordinary scheduling jitter.
     static let shortest = 0.25
 

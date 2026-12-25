@@ -132,9 +132,8 @@ final class MicRecorder: @unchecked Sendable {
     /// The engine reported a hardware change. It has stopped itself unless
     /// the change did not concern it.
     private func routeChanged() {
-        guard isRecording, !writes.failed, !engine.isRunning else { return }
+        guard isRecording, !writes.failed, !engine.isRunning, liveness.restartForRouteChange() else { return }
         resumeCapture(reason: "input device or format changed")
-        liveness.restarted()
     }
 
     private func observeRouteChanges() {
