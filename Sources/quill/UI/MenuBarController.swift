@@ -23,6 +23,9 @@ final class MenuBarController: NSObject {
     private static let elapsedKey = "menuBarHidesElapsedTime"
     private let elapsedItem = NSMenuItem(title: "Show Time While Recording", action: #selector(MenuBarController.elapsedClicked),
                                          keyEquivalent: "")
+    private let keepItem = NSMenuItem(title: "Keep Recording", action: #selector(MenuBarController.keepClicked), keyEquivalent: "")
+    /// Overrules the silence countdown for the recording in progress.
+    var onKeepRecording: (() -> Void)?
     private let levelsItem = NSMenuItem()
     private let levels = LevelsView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
 
@@ -126,6 +129,9 @@ final class MenuBarController: NSObject {
 
         menu.addItem(withTitle: "Show Quilla", action: #selector(showClicked), keyEquivalent: "1").target = self
         menu.addItem(toggleItem)
+        keepItem.isHidden = true
+        keepItem.target = self
+        menu.addItem(keepItem)
         nowItem.keyEquivalentModifierMask = [.command, .option]
         nowItem.toolTip = "Skip the confirmation and use the microphone chosen last time"
         menu.addItem(nowItem)
@@ -228,6 +234,7 @@ final class MenuBarController: NSObject {
         transcriptionLabel.title = status.pipelineLine ?? ""
         transcriptionLabel.isHidden = status.pipelineLine == nil
         levelsItem.isHidden = !status.isRecording
+        keepItem.isHidden = status.stopsIn == nil || !status.isRecording
         toggleItem.title = meetingHint && status.phase == .idle ? "Start recording — meeting detected?" : status.toggleTitle
         toggleItem.isEnabled = status.canToggle
         nowItem.isHidden = status.phase != .idle
@@ -340,6 +347,7 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleClicked() { onToggle?() }
     @objc private func startNowClicked() { onStartNow?() }
+    @objc private func keepClicked() { onKeepRecording?() }
     @objc private func elapsedClicked() {
         UserDefaults.standard.set(status.showsElapsed, forKey: Self.elapsedKey)
         show(status)
