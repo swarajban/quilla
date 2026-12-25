@@ -277,17 +277,27 @@ struct LockedWords {
     /// no word can end after it.
     mutating func take(_ words: [XAIWord], limit: Double? = nil) -> [TimedWord] {
         var delta = [TimedWord]()
+        // Fixed for this event: where earlier events ended and what they held.
         let horizon = consumedEnd
+        let earlier = recent
         for word in words {
             guard word.start.isFinite, word.end.isFinite, word.start >= 0 else { continue }
             var end = max(word.start, word.end)
             if let limit, end > max(limit, word.start) { end = max(limit, word.start) }
             let key = Key(text: word.text, start: Int((word.start * 1000).rounded()), end: Int((end * 1000).rounded()))
-            guard !seen.contains(key), end >= horizon - Self.staleAfter,
-                  !recent.contains(where: {
-                      $0.text == word.text && abs($0.start - word.start) < Self.sameWordSlack
-                          && abs($0.end - end) < Self.sameWordSlack
-                  }) else { continue }
+            guard !seen.contains(key) else { continue }
+            // A word that starts where earlier events ended is new, however
+            // close it sits to a same-sounding neighbour ("I I think",
+            // "0 0 7"). Only a word reaching back behind that point can be a
+            // restatement: of an earlier event's word with its times nudged,
+            // or of something long gone.
+            if word.start < horizon {
+                guard end >= horizon - Self.staleAfter,
+                      !earlier.contains(where: {
+                          $0.text == word.text && abs($0.start - word.start) < Self.sameWordSlack
+                              && abs($0.end - end) < Self.sameWordSlack
+                      }) else { continue }
+            }
             seen.insert(key)
             var timed = word.timed(scope: scope)
             timed.end = end
