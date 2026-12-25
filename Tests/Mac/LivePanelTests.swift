@@ -27,6 +27,15 @@ import Testing
     #expect(view.frame.height > originalHeight)
     #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
 
+    scroll.contentView.scroll(to: .zero)
+    scroll.reflectScrolledClipView(scroll.contentView)
+    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    scroll.contentView.scroll(to: .zero)
+    scroll.reflectScrolledClipView(scroll.contentView)
+    #expect(scroll.documentVisibleRect.minY < 5)
+
     view.setSelectedRange(NSRange(location: 10, length: 20))
     scroll.contentView.scroll(to: .zero)
     scroll.reflectScrolledClipView(scroll.contentView)

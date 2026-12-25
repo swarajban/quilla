@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Records the default input device to a file via AVAudioEngine, encoding AAC
+/// Records the default input device to a file via AVAudioEngine, writing
 /// mono. Buffers stream straight to disk — nothing is held in memory, so
 /// session length is unbounded.
 ///
@@ -29,6 +29,7 @@ final class MicRecorder: @unchecked Sendable {
 
     private var engine = AVAudioEngine()
     private var file: AVAudioFile?
+    private var meeting = false
     private var url: URL?
     private var framesWritten = 0
     let writes = TrackWrites()
@@ -89,10 +90,9 @@ final class MicRecorder: @unchecked Sendable {
     private var voiceAbandoned = false
     private static let livenessInterval = 2.0
 
-    /// Start capturing the mic, encoding AAC into `url` (use a .caf extension).
-    /// Until the writer closes, even a nonempty file can report zero frames.
-    func start(writingTo url: URL) throws {
+    func start(writingTo url: URL, meeting: Bool = false) throws {
         guard !isRecording else { return }
+        self.meeting = meeting
         self.url = url
         try attach(voiceProcessing: Config.micVoiceProcessing())
         isRecording = true
@@ -394,7 +394,7 @@ final class MicRecorder: @unchecked Sendable {
             AVNumberOfChannelsKey: 1,
         ]
         do {
-            file = try AVAudioFile(
+            file = try meeting ? TrackStorage.open(url!, format: monoFormat) : AVAudioFile(
                 forWriting: url!,
                 settings: settings,
                 commonFormat: monoFormat.commonFormat,

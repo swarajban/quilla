@@ -79,7 +79,28 @@ struct LaunchAgent {
 
     /// Logs live with the user's other app logs. `/tmp` is emptied at every
     /// boot and its file names can be claimed by another account first.
-    var logs: URL { home.appendingPathComponent("Library/Logs/Quilla", isDirectory: true) }
+    var logs: URL { Self.logDirectory(home) }
+
+    private static func logDirectory(_ home: URL) -> URL {
+        home.appendingPathComponent("Library/Logs/Quilla", isDirectory: true)
+    }
+
+    static func trimLogs(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                         output: Int32 = STDOUT_FILENO, error: Int32 = STDERR_FILENO) {
+        let directory = logDirectory(home)
+        var parent = stat()
+        guard lstat(directory.path, &parent) == 0, parent.st_mode & S_IFMT == S_IFDIR,
+              parent.st_uid == geteuid(), parent.st_mode & 0o077 == 0 else { return }
+        for (fd, name) in [(output, "quill.out.log"), (error, "quill.err.log")] {
+            var stream = stat()
+            var target = stat()
+            guard fstat(fd, &stream) == 0, stream.st_mode & S_IFMT == S_IFREG,
+                  stream.st_uid == geteuid(), stream.st_nlink == 1, stream.st_size > 1_048_576,
+                  lstat(directory.appendingPathComponent(name).path, &target) == 0,
+                  stream.st_dev == target.st_dev, stream.st_ino == target.st_ino else { continue }
+            if ftruncate(fd, 0) == 0 { _ = lseek(fd, 0, SEEK_SET) }
+        }
+    }
 
     func job(binary: String, logs: String) throws -> Data {
         let plist: [String: Any] = [

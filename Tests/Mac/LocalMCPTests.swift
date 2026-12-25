@@ -209,4 +209,21 @@ private func rows(_ library: MCPLibrary, _ tool: MCPTool = .list, _ args: MCPObj
     _ = try fixture.add("Updated")
     #expect(try rows(library, .search, ["query": "original"]).isEmpty)
     #expect(try rows(library, .search, ["query": "updated"]).count == 2)
+
+    let unnamed = try fixture.add("2")
+    try FileManager.default.removeItem(at: unnamed.appendingPathComponent(MeetingSidecar.user))
+    try fixture.write(["title": "Privatecalendar"], to: MeetingSidecar.context, in: unnamed)
+    try fixture.write(["title": "Shareable"], to: MeetingSidecar.insights, in: unnamed)
+    let refreshed = try await LocalMeeting.scan(fixture.root)
+    _ = try await index.sync(refreshed)
+    let localHits = try await index.search("privatecalendar")
+    #expect(localHits.map(\.folder) == [unnamed.lastPathComponent])
+    for client in [fixture.library(), library] {
+        let listed = try rows(client)
+        #expect(!listed.contains { $0["title"] as? String == "Privatecalendar" })
+        let id = try #require(listed.first { $0["title"] as? String == "Shareable" }?["id"] as? String)
+        #expect(try run(client, .meeting, ["id": id])["title"] as? String == "Shareable")
+        #expect(try rows(client, .search, ["query": "privatecalendar"]).isEmpty)
+        #expect(try rows(client, .search, ["query": "shareable"]).count == 1)
+    }
 }

@@ -49,6 +49,7 @@ struct Run: ParsableCommand {
             return
         }
         if browse { EngineAccess.enterBrowseOnly() }
+        if background && !browse && !MacKeychain.sandboxed { LaunchAgent.trimLogs() }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
@@ -85,9 +86,7 @@ struct Run: ParsableCommand {
         sigint.resume()
         signal(SIGINT, SIG_IGN)
 
-        FileHandle.standardError.write(Data(
-            "quill up · recordings → \(root.path) · ^C to quit\n".utf8
-        ))
+        FileHandle.standardError.write(Data("quill up · ^C to quit\n".utf8))
         withExtendedLifetime((lock, delegate, sigint)) { app.run() }
     }
 }
@@ -451,7 +450,7 @@ final class AppController {
             alert.runModal()
             return
         }
-        guard let edits = MeetSpeakerEditor.review(transcript, in: dir) else { return }
+        guard let edits = MeetSpeakerEditor.review(transcript, in: dir, player: library.beginSpeakerReview()) else { return }
         pendingTasks += 1
         Task {
             defer { pendingTasks -= 1 }
@@ -504,8 +503,41 @@ final class AppController {
         }
     }
 
+    private var checkingSpace = false
+    private var warnedAboutSpace = false
+    private var nextSpaceCheck = ContinuousClock.now
+
+    private func checkSpace(_ session: RecordingSession) {
+        if !checkingSpace, ContinuousClock.now >= nextSpaceCheck {
+            checkingSpace = true
+            nextSpaceCheck = .now + .seconds(5)
+            Task {
+                defer { checkingSpace = false }
+                let free = await Task.detached(priority: .utility) { TrackStorage.available(at: session.dir) }.value
+                guard self.session === session, let free else { return }
+                if free <= TrackStorage.reserve {
+                    stopSession()
+                    let reason = "Recording stopped because the disk is nearly full. Free space before recording again."
+                    library.failure = reason
+                    notifyUser(title: "quill — low disk space", body: reason)
+                } else if !warnedAboutSpace, free <= TrackStorage.warning {
+                    warnedAboutSpace = true
+                    let warning = "Less than 1 GB free. Clear disk space now to keep recording."
+                    library.failure = warning
+                    notifyUser(title: "quill — low disk space", body: warning)
+                }
+            }
+        }
+    }
+
     private func startFailed(_ error: Error) {
         library.startingDir = nil
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+            let reason = "The disk is nearly full. Free space before recording."
+            library.failure = reason
+            notifyUser(title: "quill — recording failed", body: reason)
+            return
+        }
         library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
         notifyUser(title: "Recording couldn’t start",
@@ -532,6 +564,8 @@ final class AppController {
             return
         }
         session = newSession
+        warnedAboutSpace = false
+        nextSpaceCheck = .now
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
         LiveSignals.shared.recordOnly = newSession.policy == .recordOnly
@@ -539,7 +573,7 @@ final class AppController {
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
         FileHandle.standardError.write(Data(
-            "● recording → \(newSession.dir.path)\(resumed ? " (resumed)" : "")\n".utf8
+            "● recording\(resumed ? " (resumed)" : "")\n".utf8
         ))
 
         _ = detector.recordingStarted()
@@ -775,7 +809,7 @@ final class AppController {
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "○ \(saved ? "stopped" : "interrupted") · \(elapsed) · \(session.dir.path)\n".utf8
+            "○ \(saved ? "stopped" : "interrupted") · \(elapsed)\n".utf8
         ))
         self.session = nil
         ticker?.invalidate()
@@ -856,6 +890,7 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
+        checkSpace(session)
         if session.writeFailed {
             stopSession()
             return

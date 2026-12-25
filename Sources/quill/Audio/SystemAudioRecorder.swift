@@ -51,8 +51,6 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private var monoConverter: AVAudioConverter?
     private var monoFormat: AVAudioFormat?
 
-    /// Start capturing system audio, encoding AAC into `url` (use a .caf extension).
-    /// Until the writer closes, even a nonempty file can report zero frames.
     func start(writingTo url: URL) throws {
         guard !isRecording else { return }
 
@@ -148,18 +146,8 @@ final class SystemAudioRecorder: @unchecked Sendable {
     }
 
     private func makeFile(url: URL, format: AVAudioFormat) throws -> AVAudioFile {
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: format.sampleRate,
-            AVNumberOfChannelsKey: format.channelCount,
-        ]
         do {
-            return try AVAudioFile(
-                forWriting: url,
-                settings: settings,
-                commonFormat: format.commonFormat,
-                interleaved: format.isInterleaved
-            )
+            return try TrackStorage.open(url, format: format)
         } catch {
             throw RecorderError.fileCreationFailed(error)
         }

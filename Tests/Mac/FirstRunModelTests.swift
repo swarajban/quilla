@@ -164,6 +164,60 @@ final class SetupFixture {
         #expect(model.primaryTitle == "Get Started" && !model.needsRestart)
     }
 
+    @Test func sandboxFolderSuggestionsUseRealHomeAndWaitForAGrant() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.model(sandboxed: true)
+        let old = fixture.root.appendingPathComponent("old.json")
+        fixture.file = old
+        try Data(#"{"recordings_dir":"~/Meetings","notes_dir":"~/Vault","summary":null}"#.utf8).write(to: old)
+        model.chooseImport()
+        let plan = try #require(model.plan)
+        #expect(plan.suggestsFolders && !plan.importsAnything)
+        model.applyImport()
+        #expect(model.step == .folders && model.suggestedRecordings == "/Users/example/Meetings")
+        #expect(model.suggestedNotes == "/Users/example/Vault" && !model.needsRestart)
+        #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
+        fixture.folder = fixture.root.appendingPathComponent("Vault")
+        model.pick("notes_dir")
+        #expect(model.needsRestart)
+        model.advance()
+        #expect(model.needsRestart && model.step == .processing)
+        #expect(fixture.config.folder("notes_dir")?.path == fixture.folder?.path)
+        #expect(fixture.config.folder("recordings_dir") == nil)
+    }
+
+    @Test func importingDetectionRequiresRestartAndPreservesUnspecifiedOptions() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        try Data(#"{"mic_voice_processing":true,"meeting_detect":true,"summary":{"enabled":false}}"#.utf8).write(to: fixture.url)
+        let model = fixture.model(sandboxed: true)
+        let old = fixture.root.appendingPathComponent("old.json")
+        fixture.file = old
+        try Data(#"{"meeting_detect":false,"summary":null}"#.utf8).write(to: old)
+        model.chooseImport()
+        let plan = try #require(model.plan)
+        #expect(plan.values.voice && !plan.values.summarize)
+        model.applyImport()
+        #expect(!fixture.config.meetingDetect && model.needsRestart)
+    }
+
+    @Test func grantingTheSamePathAgainStillNeedsARestart() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        let folder = fixture.root.appendingPathComponent("Meetings")
+        fixture.folder = folder
+        try JSONSerialization.data(withJSONObject: [
+            "recordings_dir": folder.path, "mac_bookmarks": ["recordings_dir": "b2xk"]
+        ]).write(to: fixture.url)
+        let model = fixture.model(sandboxed: true)
+        #expect(!model.needsRestart)
+        model.advance()
+        model.pick("recordings_dir")
+        model.advance()
+        #expect(model.step == .processing && model.needsRestart)
+    }
+
     @Test func restartRefusedIfBusyAfterConfirmation() {
         var declined = false
         Relaunch.now(whenIdle: { false }, failed: { declined = true })
@@ -259,7 +313,7 @@ final class SetupFixture {
     window.prepare(model)
     let panel = try #require(window.window)
     let view = try #require(panel.contentView)
-    func render(_ name: String, dark: Bool) async throws {
+    func renderAppearance(_ name: String, dark: Bool) async throws {
         panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         try await Task.sleep(for: .milliseconds(200))
         view.layoutSubtreeIfNeeded()
@@ -269,6 +323,10 @@ final class SetupFixture {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(name).png"))
     }
+    func render(_ name: String) async throws {
+        try await renderAppearance("\(name)-light", dark: false)
+        try await renderAppearance("\(name)-dark", dark: true)
+    }
 
     let old = fixture.root.appendingPathComponent("old.json")
     try JSONSerialization.data(withJSONObject: [
@@ -277,13 +335,12 @@ final class SetupFixture {
         "transcription": ["key_terms": ["Quilla", "Plume"]], "summary": ["provider": "anthropic"],
         "dictation": ["enabled": true],
     ]).write(to: old)
-    try await render("setup-welcome", dark: false)
+    try await render("setup-welcome")
     fixture.file = old
     model.chooseImport()
-    try await render("setup-import", dark: false)
-    try await render("setup-import-dark", dark: true)
+    try await render("setup-import")
     model.applyImport()
-    try await render("setup-folders", dark: false)
+    try await render("setup-folders")
     let recordings = fixture.root.appendingPathComponent("Recordings")
     for index in 1...3 {
         let dir = recordings.appendingPathComponent("2026-01-0\(index)-0900")
@@ -292,23 +349,21 @@ final class SetupFixture {
     }
     fixture.folder = recordings
     model.pick("recordings_dir")
-    try await render("setup-folders-chosen-dark", dark: true)
+    try await render("setup-folders-chosen")
     model.advance()
     #expect(model.step == .processing)
-    try await render("setup-processing", dark: false)
+    try await render("setup-processing")
     model.typed[.anthropic] = "not an anthropic key"
-    try await render("setup-processing-invalid-dark", dark: true)
+    try await render("setup-processing-invalid")
     model.typed[.anthropic] = "sk-ant-synthetic-0123456789abcdef"
     model.advance()
     #expect(model.step == .permissions)
-    try await render("setup-permissions", dark: false)
-    try await render("setup-permissions-dark", dark: true)
+    try await render("setup-permissions")
     model.advance()
-    try await render("setup-login", dark: false)
+    try await render("setup-login")
     model.advance()
     #expect(model.step == .done)
-    try await render("setup-done", dark: false)
-    try await render("setup-done-dark", dark: true)
+    try await render("setup-done")
     panel.close()
     #expect(window.window == nil)
 }
