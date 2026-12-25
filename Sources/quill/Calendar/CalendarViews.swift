@@ -2,12 +2,12 @@ import SwiftUI
 
 struct CalendarSettingsView: View {
     let suggestions: CalendarSuggestions
-    let toggle: (Bool) -> Void
+    let toggle: @MainActor @Sendable (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Suggest meetings from Calendar", isOn: Binding(
-                get: { suggestions.enabled || suggestions.requesting }, set: toggle
+                get: { suggestions.enabled || suggestions.requesting }, set: { toggle($0) }
             )).pointingHand()
             SettingsHint("Choose an event before recording to save its title and guest names on this Mac. Quilla never edits your calendar.")
             if suggestions.requesting {

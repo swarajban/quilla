@@ -22,7 +22,7 @@ final class CalendarIntegration: NSObject {
         let integration = CalendarIntegration(idle: idle, saved: saved)
         Summarizer.context = { CalendarSummary.context(in: $0) }
         SettingsSections.add("calendar", to: .recording, title: "Calendar") {
-            CalendarSettingsView(suggestions: integration.suggestions, toggle: integration.toggle)
+            CalendarSettingsView(suggestions: integration.suggestions, toggle: { integration.toggle($0) })
         }
         RecordingHooks.confirmed = { integration.confirm() }
         RecordingHooks.started = { dir, confirmed in integration.started(in: dir, confirmed: confirmed) }
