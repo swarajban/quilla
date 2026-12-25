@@ -206,4 +206,7 @@ import Testing
     #expect(library.recoveryFailure == nil)
     #expect(try String(contentsOf: calls, encoding: .utf8) == lost.lastPathComponent)
     #expect(library.selected?.title == "Lost recording")
+    #expect(library.recoveryNotice?.contains("10:00") == true)
+    library.select(listed)
+    #expect(library.recoveryNotice == nil)
 }

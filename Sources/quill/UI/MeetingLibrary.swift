@@ -199,11 +199,18 @@ final class MeetingLibrary {
     /// The unlisted folder being added to the library right now, and what went wrong with the last one.
     private(set) var recovering: URL?
     var recoveryFailure: String?
+    var recoveryNotice: String?
     @ObservationIgnored var findUnlisted: @Sendable (URL) -> [MeetingRecovery.Candidate] = { root in
         // Interrupted first recordings are already listed, with their own notice.
-        MeetingRecovery.candidates(in: root).filter { !$0.interrupted }
+        MeetingRecovery.candidates(in: root).filter { candidate in
+            !candidate.interrupted && candidate.audio.allSatisfy { file in
+                guard let modified = try? candidate.dir.appendingPathComponent(file)
+                    .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+                return modified.timeIntervalSinceNow < -180
+            }
+        }
     }
-    @ObservationIgnored var rebuild: @Sendable (URL) throws -> Void = { _ = try MeetingRecovery.rebuild($0) }
+    @ObservationIgnored var rebuild: @Sendable (URL) throws -> Void = { _ = try MeetingRecovery.rebuild($0, liveTranscript: false) }
     @ObservationIgnored private var unlistedTask: Task<Void, Never>?
     @ObservationIgnored private var openWhenListed: URL?
     /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
@@ -326,9 +333,16 @@ final class MeetingLibrary {
                 lookForUnlisted()
                 let restored = restoring.flatMap { positions[$0] }.map { meetings[$0].id }
                 restoring = nil
-                if let added = openWhenListed, positions[added.lastPathComponent] != nil {
+                if let added = openWhenListed, let row = positions[added.lastPathComponent] {
                     openWhenListed = nil
                     select(added)
+                    let seconds = meetings[row].duration
+                    if seconds == 0 {
+                        recoveryNotice = "Added to the library, but the audio may be damaged. Check the files in Finder."
+                    } else if MeetingSidecar.missing("transcript.json", in: added) {
+                        let duration = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
+                        recoveryNotice = "Added to the library. The full recording (\(duration)) still needs transcription. No audio was sent."
+                    }
                 } else if !isLive, !meetings.contains(where: { $0.id == selection }) {
                     select(live?.meeting.id ?? restored ?? meetings.first?.id)
                 } else {
@@ -344,6 +358,7 @@ final class MeetingLibrary {
     }
 
     func select(_ dir: URL?, fromSearch: Bool = false) {
+        recoveryNotice = nil
         if dir != nil { showingActions = false }
         openWhenReady = false
         copied = false
@@ -523,7 +538,8 @@ final class MeetingLibrary {
     /// Add one unlisted recording to the library, because the user asked for that folder: its missing
     /// details are written beside the audio, which is not changed, and nothing is sent anywhere.
     func recover(_ candidate: MeetingRecovery.Candidate) {
-        guard recovering == nil else { return }
+        guard recovering == nil, unlisted.contains(candidate), candidate.dir != startingDir,
+              candidate.dir != live?.meeting.id else { return }
         guard !readOnly else {
             recoveryFailure = "Quilla is read-only right now, so nothing was added."
             return
@@ -535,7 +551,7 @@ final class MeetingLibrary {
             do {
                 try await Task.detached { try rebuild(dir) }.value
                 unlisted.removeAll { $0.dir == dir }
-                if unlisted.isEmpty { showingUnlisted = false }
+                showingUnlisted = false
                 openWhenListed = dir
                 refresh()
             } catch {

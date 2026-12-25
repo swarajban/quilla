@@ -34,7 +34,11 @@ import Testing
     for (name, files) in [("2026-11-02-0915-lost-recording", ["mic.caf", "system.caf"]), ("2026-10-19-1400", ["mic.caf"])] {
         let lost = fixture.root.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: lost, withIntermediateDirectories: false)
-        for file in files { try Data("synthetic".utf8).write(to: lost.appendingPathComponent(file)) }
+        for file in files {
+            let url = lost.appendingPathComponent(file)
+            try Data("synthetic".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: url.path)
+        }
     }
     try MeetingUserData.update(in: materials) { $0.pinned = true }
     try MeetingUserData.update(in: walkthrough) { $0.title = "Exhibition walkthrough with the lighting team" }

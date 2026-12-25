@@ -41,7 +41,7 @@ struct ActionItem: Equatable, Sendable, Identifiable, Codable {
            let listed = object["action_items"] as? [Any] {
             items = listed.compactMap { element in
                 guard let entry = element as? [String: Any],
-                      let text = (entry["text"] as? String).flatMap(MeetingTitle.clean) else { return nil }
+                      let text = (entry["text"] as? String).flatMap(MeetingTitle.cleanLine) else { return nil }
                 let owner = (entry["owner"] as? String).flatMap(MeetingTitle.clean)
                 return Self(text: text, owner: owner, mine: entry["mine"] as? Bool == true,
                             due: (entry["due"] as? String).flatMap(MeetingTitle.clean))
@@ -89,7 +89,7 @@ struct ActionItem: Equatable, Sendable, Identifiable, Codable {
                 due = String(body[open.upperBound...].dropLast()).trimmingCharacters(in: .whitespaces)
                 body = String(body[..<open.lowerBound])
             }
-            guard let text = MeetingTitle.clean(LibraryPassage.plain(Substring(body))) else { continue }
+            guard let text = MeetingTitle.cleanLine(LibraryPassage.plain(Substring(body))) else { continue }
             result.append(Self(text: text, owner: owner, mine: owner.map { me.contains($0.lowercased()) } ?? false,
                                due: due.flatMap(MeetingTitle.clean), done: done))
         }

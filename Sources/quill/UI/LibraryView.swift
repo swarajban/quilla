@@ -146,6 +146,13 @@ struct LibraryView: View {
                             Button("Dismiss") { library.failure = nil }.pointingHand()
                         }.padding().background(Color.rust.opacity(0.1))
                     }
+                    if let notice = library.recoveryNotice {
+                        HStack {
+                            Text(notice)
+                            Spacer()
+                            Button("Dismiss") { library.recoveryNotice = nil }.pointingHand()
+                        }.padding().background(Color.sage.opacity(0.1))
+                    }
                     if let meeting = library.selected {
                         MeetingReader(library: library, meeting: meeting)
                             .id(meeting.id)

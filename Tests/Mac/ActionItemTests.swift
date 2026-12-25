@@ -48,7 +48,7 @@ import Testing
     let fixture = try Fixtures()
     defer { fixture.clean() }
     let dir = try fixture.add("Planning")
-    let long = String(repeating: "a", count: 130)
+    let long = String(repeating: "a", count: 230)
     let markdown = "## Action items\n- [x] **Lee**: Book room\n- **Ari**: Book room\n- **Ari**: Book room\n- \(long)b\n- \(long)c"
     let items = ActionItem.read(in: dir, summary: markdown)
     #expect(items.count == 4 && Set(items.map(\.id)).count == 4)

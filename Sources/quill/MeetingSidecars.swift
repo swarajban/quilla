@@ -113,6 +113,10 @@ enum MeetingTitle {
     /// can come from a model reading untrusted speech); joiners that shape
     /// emoji and scripts are kept.
     static func clean(_ raw: String) -> String? {
+        cleanLine(raw).map { String($0.prefix(limit)) }
+    }
+
+    static func cleanLine(_ raw: String) -> String? {
         var line = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar.properties.generalCategory {
@@ -123,7 +127,7 @@ enum MeetingTitle {
         }
         let words = String(line).split(separator: " ", omittingEmptySubsequences: true)
         let text = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : String(text.prefix(limit))
+        return text.isEmpty ? nil : text
     }
 
     /// A title that outranks the one recorded with the meeting, if any: the
