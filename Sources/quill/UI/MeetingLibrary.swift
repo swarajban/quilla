@@ -183,6 +183,20 @@ final class MeetingLibrary {
     var renaming: URL?
     /// The meeting waiting for the user to confirm moving it to the Trash.
     var trashing: LocalMeeting?
+    /// Folders that hold audio but never got their details, so they are not listed: a recording that was
+    /// cut off before its first clean stop, or one left by an older version. Found after each listing.
+    private(set) var unlisted: [MeetingRecovery.Candidate] = []
+    var showingUnlisted = false
+    /// The unlisted folder being added to the library right now, and what went wrong with the last one.
+    private(set) var recovering: URL?
+    var recoveryFailure: String?
+    @ObservationIgnored var findUnlisted: @Sendable (URL) -> [MeetingRecovery.Candidate] = { root in
+        // Interrupted first recordings are already listed, with their own notice.
+        MeetingRecovery.candidates(in: root).filter { !$0.interrupted }
+    }
+    @ObservationIgnored var rebuild: @Sendable (URL) throws -> Void = { _ = try MeetingRecovery.rebuild($0) }
+    @ObservationIgnored private var unlistedTask: Task<Void, Never>?
+    @ObservationIgnored private var openWhenListed: URL?
     /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
     @ObservationIgnored var restoring: String?
     @ObservationIgnored var remember: (String?) -> Void = { _ in }
@@ -299,9 +313,13 @@ final class MeetingLibrary {
                 reposition()
                 regroup()
                 reindex()
+                lookForUnlisted()
                 let restored = restoring.flatMap { positions[$0] }.map { meetings[$0].id }
                 restoring = nil
-                if !isLive, !meetings.contains(where: { $0.id == selection }) {
+                if let added = openWhenListed, positions[added.lastPathComponent] != nil {
+                    openWhenListed = nil
+                    select(added)
+                } else if !isLive, !meetings.contains(where: { $0.id == selection }) {
                     select(live?.meeting.id ?? restored ?? meetings.first?.id)
                 } else {
                     read()
@@ -438,6 +456,45 @@ final class MeetingLibrary {
             matches[dir] = LocalMeeting.Match(hit.kind)
         }
         select(dir, fromSearch: true)
+    }
+
+    private func lookForUnlisted() {
+        unlistedTask?.cancel()
+        let root = root, find = findUnlisted
+        unlistedTask = Task {
+            let found = await Task.detached(priority: .utility) { find(root) }.value
+            guard !Task.isCancelled else { return }
+            let listed = Set(meetings.map(\.id)).union([startingDir, live?.meeting.id].compactMap { $0 })
+            let fresh = found.filter { !listed.contains($0.dir) }
+            if fresh != unlisted { unlisted = fresh }
+            if fresh.isEmpty { showingUnlisted = false }
+        }
+    }
+
+    /// Add one unlisted recording to the library, because the user asked for that folder: its missing
+    /// details are written beside the audio, which is not changed, and nothing is sent anywhere.
+    func recover(_ candidate: MeetingRecovery.Candidate) {
+        guard recovering == nil else { return }
+        guard !readOnly else {
+            recoveryFailure = "Quilla is read-only right now, so nothing was added."
+            return
+        }
+        let dir = candidate.dir, rebuild = rebuild
+        recovering = dir
+        recoveryFailure = nil
+        Task {
+            do {
+                try await Task.detached { try rebuild(dir) }.value
+                unlisted.removeAll { $0.dir == dir }
+                if unlisted.isEmpty { showingUnlisted = false }
+                openWhenListed = dir
+                refresh()
+            } catch {
+                recoveryFailure = (error as? LocalizedError)?.errorDescription
+                    ?? "Couldn’t add that recording. Check access to your recordings folder."
+            }
+            recovering = nil
+        }
     }
 
     /// Take a meeting whose folder is no longer there (removed or renamed in Finder) out of the list and

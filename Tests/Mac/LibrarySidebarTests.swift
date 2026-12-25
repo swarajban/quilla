@@ -151,3 +151,59 @@ import Testing
     try await listed(first)
     #expect(first.results.isEmpty)
 }
+
+@MainActor @Test func unlistedRecordingsAreOfferedNeverProcessed() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let listed = try fixture.add("Budget review")
+    let lost = fixture.root.appendingPathComponent("2026-11-02-0915-lost-recording", isDirectory: true)
+    try FileManager.default.createDirectory(at: lost, withIntermediateDirectories: false)
+    try Data("audio".utf8).write(to: lost.appendingPathComponent("mic.caf"))
+    let candidate = MeetingRecovery.Candidate(dir: lost, started: fixture.now.addingTimeInterval(-86_400), audio: ["mic.caf"],
+                                              liveWords: 1240, interrupted: false)
+    let already = MeetingRecovery.Candidate(dir: listed, started: fixture.now, audio: ["mic.caf"], liveWords: 0, interrupted: false)
+    let calls = fixture.root.appendingPathComponent("calls.txt")
+    let library = MeetingLibrary(root: fixture.root, index: nil)
+    library.findUnlisted = { _ in [candidate, already] }
+    library.rebuild = { dir in
+        try Data(dir.lastPathComponent.utf8).write(to: calls)
+        let meta: [String: Any] = ["started": ISO8601DateFormatter().string(from: candidate.started), "duration_seconds": 600]
+        try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+    }
+    func settle(_ ready: () -> Bool) async throws {
+        for _ in 0..<400 where !ready() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(ready())
+    }
+    library.refresh()
+    try await settle { !library.loading && library.unlisted == [candidate] }
+    // Finding it changes nothing: no details written, nothing added to the list, nothing run.
+    #expect(try FileManager.default.contentsOfDirectory(atPath: lost.path) == ["mic.caf"])
+    #expect(library.results.map(\.id) == [listed] && !FileManager.default.fileExists(atPath: calls.path))
+
+    library.showingUnlisted = true
+    library.readOnly = true
+    library.recover(candidate)
+    #expect(library.recoveryFailure?.contains("read-only") == true && library.recovering == nil)
+    #expect(!FileManager.default.fileExists(atPath: calls.path))
+    library.readOnly = false
+
+    library.rebuild = { _ in throw MeetingRecovery.Failure.notRecoverable }
+    library.recover(candidate)
+    #expect(library.recovering == lost)
+    try await settle { library.recovering == nil }
+    #expect(library.recoveryFailure == MeetingRecovery.Failure.notRecoverable.errorDescription && library.unlisted == [candidate])
+    #expect(library.showingUnlisted && library.results.map(\.id) == [listed])
+
+    library.rebuild = { dir in
+        try Data(dir.lastPathComponent.utf8).write(to: calls)
+        let meta: [String: Any] = ["started": ISO8601DateFormatter().string(from: candidate.started), "duration_seconds": 600]
+        try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+    }
+    library.findUnlisted = { _ in [] }
+    library.recover(candidate)
+    try await settle { library.recovering == nil && !library.loading && library.selection == lost }
+    #expect(library.results.map(\.id) == [listed, lost] && library.unlisted.isEmpty && !library.showingUnlisted)
+    #expect(library.recoveryFailure == nil)
+    #expect(try String(contentsOf: calls, encoding: .utf8) == lost.lastPathComponent)
+    #expect(library.selected?.title == "Lost recording")
+}

@@ -29,6 +29,11 @@ import Testing
     _ = try meeting("Summer programme review", 24 * 12, 62, notes: "June is confirmed; July depends on the gallery schedule.")
     let materials = try meeting("Materials library", 24 * 45, 12, notes: "Catalogue the oak and brass samples before the move.")
     _ = try meeting("Volunteer briefing", 24 * 400, 40)
+    for (name, files) in [("2026-11-02-0915-lost-recording", ["mic.caf", "system.caf"]), ("2026-10-19-1400", ["mic.caf"])] {
+        let lost = fixture.root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: lost, withIntermediateDirectories: false)
+        for file in files { try Data("synthetic".utf8).write(to: lost.appendingPathComponent(file)) }
+    }
     try MeetingUserData.update(in: materials) { $0.pinned = true }
     try MeetingUserData.update(in: walkthrough) { $0.title = "Exhibition walkthrough with the lighting team" }
 
@@ -72,7 +77,25 @@ import Testing
     try await settle { !library.loading && library.document != nil && library.previews.count == 7 }
     #expect(library.sections.map(\.title).prefix(5) == ["Pinned", "Today", "Yesterday", "Previous 7 Days", "Previous 30 Days"])
     #expect(library.selection == cinema && library.results.first?.id == materials)
+    try await settle { library.unlisted.count == 2 }
+    #expect(library.unlisted.map(\.audio.count) == [2, 1] && library.results.count == 10)
     try await render("grouped")
+    let sheet = NSHostingView(rootView: UnlistedRecordings(library: library))
+    let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    panel.contentView = sheet
+    panel.setContentSize(sheet.fittingSize)
+    panel.orderFront(nil)
+    for dark in [false, true] {
+        panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        try await Task.sleep(for: .milliseconds(300))
+        sheet.layoutSubtreeIfNeeded()
+        sheet.displayIfNeeded()
+        let bitmap = try #require(sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds))
+        sheet.cacheDisplay(in: sheet.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:]))
+            .write(to: output.appendingPathComponent("sidebar-unlisted-\(dark ? "dark" : "light").png"))
+    }
+    panel.orderOut(nil)
 
     library.query = "projector"
     try await settle { !library.searching }

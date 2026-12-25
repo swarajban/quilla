@@ -218,6 +218,21 @@ private struct Sidebar: View {
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
             history
+            if !library.unlisted.isEmpty {
+                Divider()
+                Button { library.showingUnlisted = true } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "tray")
+                        Text(library.unlisted.count == 1 ? "1 recording isn’t listed" : "\(library.unlisted.count) recordings aren’t listed")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                    }
+                    .font(.system(size: 12)).foregroundStyle(Color.muted)
+                    .padding(.horizontal, 20).frame(height: 34).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).pointingHand()
+                .help("Folders with audio but no meeting details. See them and add the ones you want.")
+            }
             Divider()
             HStack {
                 Button(action: library.openFolder) { Label("Recordings", systemImage: "folder") }
@@ -237,6 +252,7 @@ private struct Sidebar: View {
             guard library.indexing > 0, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
             busy = library.indexing > 0
         }
+        .sheet(isPresented: $library.showingUnlisted) { UnlistedRecordings(library: library) }
         .confirmationDialog(
             library.trashing.map { "Move “\($0.title)” to the Trash?" } ?? "",
             isPresented: Binding(get: { library.trashing != nil }, set: { if !$0 { library.trashing = nil } }),
