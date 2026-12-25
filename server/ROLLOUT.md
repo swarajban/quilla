@@ -74,4 +74,23 @@ Repeat the private sign-in and library checks before resuming writes. Do not dro
 
 An image rollback does **not** undo writes or deletions. If storage is damaged or attached incorrectly, stop here: preserve the original volume and any later writes. Restoring a snapshot to a **separate** volume and reconciling later changes requires an explicit recovery decision. Never overwrite the only copy.
 
+## Capacity rehearsal (local Docker, no Fly connection)
+
+From `server/` on a Linux host with Docker and cgroup v2, build and run two **synthetic** checks. Each starts a fresh local container on a random loopback port and removes it afterward. The client runs outside the container. No user data, credentials, provider keys or mounted volumes are required.
+
+```sh
+docker build -t quilla-budget-local .
+node bench/memory.mjs
+node bench/memory.mjs --large
+```
+
+Measured with the repository Dockerfile (Node 24.24.0 Alpine), 1 CPU, 512 MiB RAM and no swap. Each run first uploaded 2,000 three-hour synthetic meetings, then streamed one NDJSON snapshot alongside four concurrent search loops (25 hits, alternating dense and late matches) and two ongoing replacement upload loops. Every original row and revision was verified in the download. Peak RSS is Linux `/proc/1/status` `VmHWM` across the entire server process, including SQLite and the worker thread.
+
+| Transcript per meeting | Export bytes | Search pages / uploads during load | Load time | Peak RSS | Data directory after load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 KiB | 265,102,890 | 31–32 / 123–137 | 7.9–8.8 s | 158.1–159.3 MiB | 336.7–341.5 MiB |
+| 256 KiB | 529,742,890 | 35–36 / 269–282 | 18.6–19.6 s | 189.0–192.0 MiB | 740.1–745.1 MiB |
+
+Ranges cover two runs per size. All four had zero cgroup OOM events. **No additional Node or Fly memory flags needed for this workload.** Keep `memory = "512mb"` and the default Node heap sizing. The harness fails at 384 MiB peak RSS to leave headroom. Process RSS excludes reclaimable filesystem cache; cgroup usage including cache may approach the full limit. The repeated prose, local disk and loopback timings are not a production capacity guarantee or a test of simultaneous maximum-size bodies. Check free disk separately: prolonged snapshot reads can retain a large WAL while uploads continue.
+
 CLI references: [releases](https://fly.io/docs/flyctl/releases/), [deploy](https://fly.io/docs/flyctl/deploy/), [snapshots](https://fly.io/docs/flyctl/volumes-snapshots-create/), [staged secrets](https://fly.io/docs/flyctl/secrets-import/).
