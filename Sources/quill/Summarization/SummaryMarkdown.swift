@@ -92,14 +92,13 @@ enum SummaryMarkdown {
         var out = text
         // Obsidian embeds: ![[target]] → target
         out = out.replacingOccurrences(
-            of: #"!\[\[([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
-        // No image of any spelling: inline, nested brackets, reference-style.
-        out = out.replacingOccurrences(of: #"!+(?=\[)"#, with: "", options: .regularExpression)
+            of: #"!\[\[([^\[\]]*)\]\]"#, with: "$1", options: .regularExpression)
         // Reference definitions that point at the web, which would otherwise
         // turn a harmless-looking [text][ref] back into a link.
         out = out.replacingOccurrences(
             of: #"(?m)^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "", options: .regularExpression)
-        // Inline links to the web: [text](address) → text
+        // No image of any spelling (inline, nested brackets, reference-style),
+        // and inline links to the web: [text](address) → text
         out = unlinked(out)
         // HTML elements (incl. <img>), comments and web autolinks: drop the tag
         let name = #"(?i:\#(elements))"#
@@ -112,7 +111,7 @@ enum SummaryMarkdown {
         let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
         let autolink = #"<\#(web)[^\s<>]*>"#
         out = out.replacingOccurrences(
-            of: [image, tag, flagTag, attributedTag, autolink, #"<[!?][^>]*>"#].joined(separator: "|"),
+            of: [image, tag, flagTag, attributedTag, autolink, #"<[!?][^<>]*>"#].joined(separator: "|"),
             with: "", options: .regularExpression)
         // An address in angle brackets is contact detail, not markup.
         out = out.replacingOccurrences(
@@ -140,19 +139,40 @@ enum SummaryMarkdown {
         "time", "title", "tr", "track", "tt", "u", "ul", "use", "var", "video", "wbr",
     ].sorted { $0.count > $1.count }.joined(separator: "|") + #")(?![A-Za-z0-9:-]"#
 
-    /// Unwrap inline links whose destination is a web address, however the
-    /// text is bracketed and however the address is parenthesized. A bracket
-    /// followed by parentheses that hold anything else is not touched.
+    /// One pass over the text, linear in its length whatever it holds: drop
+    /// every `!` that would make a bracket an image, and unwrap inline links
+    /// whose destination is a web address, however the text is bracketed and
+    /// however the address is parenthesized. A bracket followed by
+    /// parentheses that hold anything else is not touched.
     private static func unlinked(_ text: String) -> String {
         let characters = Array(text)
-        var out = [Character]()
-        out.reserveCapacity(characters.count)
+        // The parenthesis that closes each opening one, found once for the
+        // whole text so that a page of unclosed "](" costs nothing extra.
+        var closes = [Int: Int](), open = [Int](), newlines = [Int](repeating: 0, count: characters.count + 1)
         var index = 0
         while index < characters.count {
             let character = characters[index]
+            newlines[index + 1] = newlines[index] + (character.isNewline ? 1 : 0)
+            if character == "\\", index + 1 < characters.count {
+                newlines[index + 2] = newlines[index + 1] + (characters[index + 1].isNewline ? 1 : 0)
+                index += 2
+                continue
+            }
+            if character == "(" { open.append(index) } else if character == ")", let start = open.popLast() { closes[start] = index }
+            index += 1
+        }
+
+        var out = [Character]()
+        out.reserveCapacity(characters.count)
+        index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if character == "[" {
+                while out.last == "!" { out.removeLast() }
+            }
             guard character == "]", index + 1 < characters.count, characters[index + 1] == "(",
-                  let close = closing(characters, from: index + 1),
-                  isWeb(String(characters[(index + 2)..<close])) else {
+                  let close = closes[index + 1], close - index <= 4_000, newlines[close] - newlines[index] <= 2,
+                  isWeb(characters[(index + 2)..<close]) else {
                 out.append(character)
                 index += 1
                 continue
@@ -169,29 +189,19 @@ enum SummaryMarkdown {
         return String(out)
     }
 
-    /// The index of the parenthesis that closes the one at `open`.
-    private static func closing(_ characters: [Character], from open: Int) -> Int? {
-        var depth = 0, index = open, lines = 0
-        while index < characters.count, index - open < 4_000 {
-            switch characters[index] {
-            case "\\": index += 1
-            case "(": depth += 1
-            case ")":
-                depth -= 1
-                if depth == 0 { return index }
-            case "\n", "\r\n":
-                lines += 1
-                if lines > 2 { return nil }
-            default: break
-            }
-            index += 1
-        }
-        return nil
-    }
-
-    private static func isWeb(_ destination: String) -> Bool {
-        let start = destination.drop { $0.isWhitespace || $0 == "<" }
-        return String(start.prefix(40)).range(of: "^" + web, options: .regularExpression) != nil
+    /// Whether a link destination leaves the machine. The same rule as `web`.
+    private static func isWeb(_ destination: ArraySlice<Character>) -> Bool {
+        let start = destination.drop { $0.isWhitespace || $0 == "<" }.prefix(24)
+        guard let first = start.first else { return false }
+        let slashes: Set<Character> = ["/", "\\"]
+        if slashes.contains(first), start.dropFirst().first.map(slashes.contains) == true { return true }
+        let lowered = String(start).lowercased()
+        if ["www.", "mailto:", "tel:", "sms:", "data:", "javascript:", "vbscript:", "blob:", "obsidian:"]
+            .contains(where: lowered.hasPrefix) { return true }
+        guard first.isASCII, first.isLetter else { return false }
+        let scheme = start.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) }
+        let rest = start.dropFirst(scheme.count)
+        return rest.first == ":" && rest.dropFirst().first.map(slashes.contains) == true
     }
 
     /// Some models wrap the whole reply in one code fence. A reply that is a
