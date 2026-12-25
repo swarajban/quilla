@@ -38,6 +38,9 @@ enum DiagnosticsProbe {
         facts.recordings = DiagnosticFacts.Folder(path: root.path, usable: exists && files.isWritableFile(atPath: root.path))
         facts.rootOverride = rootOverride
         facts.folderGuidance = Config.folders?.guidance
+        if facts.folderGuidance == nil {
+            facts.folderGuidance = await MainActor.run { FirstRunWindow.shared.renewalWarning }
+        }
         facts.notes = Config.notesDir().map {
             DiagnosticFacts.Folder(path: $0.path, usable: DoctorReport.canUse(folder: $0))
         }

@@ -207,6 +207,15 @@ private final class ConfigFixture {
         #expect(try Data(contentsOf: first) == broken)
     }
 
+    @Test func savingKeepsUnrelatedSettingsBackups() throws {
+        let fixture = try ConfigFixture()
+        let backup = fixture.root.appendingPathComponent(".settings-backup")
+        let contents = Data("keep".utf8)
+        try contents.write(to: backup)
+        try SettingsFile(url: fixture.url).write(["meeting_detect": true])
+        #expect(try Data(contentsOf: backup) == contents)
+    }
+
     @Test func savingClearsTemporaryFilesFromInterruptedSaves() throws {
         let fixture = try ConfigFixture()
         let files = FileManager.default
@@ -281,6 +290,25 @@ private final class ConfigFixture {
             .hasPrefix("The recordings folder, meeting detection and dictation take effect"))
     }
 
+    @Test func renewalPreservesChangedGrantsAndMalformedSettings() throws {
+        let fixture = try ConfigFixture()
+        let original: [String: Any] = ["recordings_dir": "/Original", "mac_bookmarks": ["recordings_dir": "YQ=="]]
+        let access = FolderAccess(json: original) { _, outdated in
+            outdated = true
+            return fixture.root
+        }
+        for (key, value) in [("recordings_dir", "/Other" as Any),
+                             ("mac_bookmarks", ["recordings_dir": "Yg=="] as Any),
+                             ("meeting_detect", "invalid" as Any)] {
+            var changed = original
+            changed[key] = value
+            let before = try JSONSerialization.data(withJSONObject: changed)
+            try before.write(to: fixture.url)
+            #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access) { _ in "Yw==" })
+            #expect(try Data(contentsOf: fixture.url) == before)
+        }
+    }
+
     @Test func staleFolderBookmarksAreRenewedWithoutAskingAgain() throws {
         let fixture = try ConfigFixture()
         let recordings = fixture.root.appendingPathComponent("Meetings")
@@ -300,6 +328,10 @@ private final class ConfigFixture {
         #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: false), bookmark: fresh))
         #expect(try Data(contentsOf: fixture.url) == before)
         #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: true)) { _ in throw SettingsError.bookmark })
+        #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: true)) { folder in
+            guard folder == recordings else { throw SettingsError.bookmark }
+            return try fresh(folder)
+        })
         #expect(try Data(contentsOf: fixture.url) == before)
         #expect(access(stale: true).guidance == nil)
 
