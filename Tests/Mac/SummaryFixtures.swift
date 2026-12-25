@@ -134,9 +134,62 @@ actor ScriptedProvider: TextCompleting {
         self.reply = { _, _ in reply }
     }
 
-    func complete(system: String, user: String) throws -> String {
+    func complete(system: String, user: String, progress: (@Sendable (String) -> Void)?) throws -> Completion {
         let call = Call(system: system, user: user)
         calls.append(call)
-        return try reply(call, calls.count)
+        let text = try reply(call, calls.count)
+        progress?(String(text.prefix(text.count / 2)))
+        progress?(text)
+        return Completion(text: text)
     }
+}
+
+/// A network that never leaves the process: it records each request and
+/// answers with a status and the body in the pieces a test chooses.
+final class ScriptedTransport: ChatTransport {
+    struct Reply: Sendable {
+        var status = 200
+        var retryAfter: Double?
+        var chunks = [Data]()
+
+        static func stream(_ lines: [String], every size: Int = 23) -> Self {
+            let body = Data((lines.joined(separator: "\n\n") + "\n\n").utf8)
+            return Self(chunks: stride(from: 0, to: body.count, by: size).map { body.subdata(in: $0..<min($0 + size, body.count)) })
+        }
+
+        static func json(_ status: Int = 200, _ object: [String: Any], retryAfter: Double? = nil) -> Self {
+            Self(status: status, retryAfter: retryAfter, chunks: [try! JSONSerialization.data(withJSONObject: object)])
+        }
+    }
+
+    private let sent = Recorder<URLRequest>()
+    private let reply: @Sendable (Int) throws -> Reply
+
+    init(_ reply: @escaping @Sendable (Int) throws -> Reply) {
+        self.reply = reply
+    }
+
+    var requests: [URLRequest] { sent.values }
+    var bodies: [[String: Any]] {
+        requests.map { (try? JSONSerialization.jsonObject(with: $0.httpBody ?? Data()) as? [String: Any]) ?? [:] }
+    }
+    var streamed: [Bool] { bodies.map { $0["stream"] as? Bool == true } }
+
+    func send(_ request: URLRequest, onData: (@Sendable (Data) -> Void)?) async throws -> ChatResponse {
+        sent.add(request)
+        let reply = try reply(requests.count)
+        var response = ChatResponse(status: reply.status, retryAfter: reply.retryAfter)
+        for chunk in reply.chunks {
+            response.body.append(chunk)
+            if reply.status == 200 { onData?(chunk) }
+        }
+        return response
+    }
+}
+
+/// Collects values from callbacks that may run anywhere.
+final class Recorder<Value: Sendable>: Sendable {
+    private let stored = Locked([Value]())
+    var values: [Value] { stored.withLock { $0 } }
+    func add(_ value: Value) { stored.withLock { $0.append(value) } }
 }

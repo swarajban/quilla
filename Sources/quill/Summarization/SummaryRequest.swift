@@ -28,6 +28,8 @@ struct SummaryRequest: Sendable {
     /// instructions; the safety clause still rides along.
     var customPrompt: String?
     var timeZone: TimeZone = .current
+    /// Receives the summary so far, in its stored form, as it is written.
+    var progress: (@Sendable (String) -> Void)?
 
     /// The request for a meeting folder: the transcript plus what the folder
     /// and the user's settings add to it.

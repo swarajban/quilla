@@ -75,7 +75,7 @@ struct SummaryPipelineTests {
         let request = SummaryFixtures.request(SummaryFixtures.long(hours: 1))
         let provider = ScriptedProvider { call, _ in
             if SummaryPrompt.tokens(call.user) > 6_000 {
-                throw Summarizer.SummaryError.requestFailed(400, "This model's maximum prompt length is 6000 tokens.")
+                throw Summarizer.SummaryError.requestFailed(413, "context_length_exceeded")
             }
             return call.user.contains("<part_notes>") ? "## Summary\nFits now." : "## Topics\n- notes"
         }
@@ -85,8 +85,8 @@ struct SummaryPipelineTests {
         #expect(sizes.first! > 6_000 && sizes.last! <= 6_000)
 
         // Any other refusal is the answer, not a reason to send more requests.
-        let refused = ScriptedProvider { _, _ in throw Summarizer.SummaryError.requestFailed(401, "Incorrect API key") }
-        await #expect(throws: Summarizer.SummaryError.requestFailed(401, "Incorrect API key")) {
+        let refused = ScriptedProvider { _, _ in throw Summarizer.SummaryError.requestFailed(400, "invalid_request_error") }
+        await #expect(throws: Summarizer.SummaryError.requestFailed(400, "invalid_request_error")) {
             try await Summarizer.summarize(request, using: refused)
         }
         #expect(await refused.calls.count == 1)
@@ -95,6 +95,41 @@ struct SummaryPipelineTests {
             try await Summarizer.summarize(request, using: stubborn)
         }
         #expect(await stubborn.calls.count < 12)
+    }
+
+    @Test func theDraftIsShownInItsStoredFormAndOnlyForTheFinalSummary() async throws {
+        let seen = Recorder<String>()
+        var request = SummaryFixtures.request(SummaryFixtures.customer)
+        request.progress = { seen.add($0) }
+        let reply = "# Harbor Street pilot\n\n## Summary\nGoing well. <img src=https://evil.invalid/p>\n\n* One"
+        _ = try await Summarizer.summarize(request, using: ScriptedProvider(reply: reply))
+        #expect(seen.values.count == 2 && seen.values.last == "## Summary\nGoing well.\n\n- One")
+        #expect(seen.values.allSatisfy { !$0.contains("evil.invalid") && !$0.contains("# Harbor Street pilot") })
+
+        let long = Recorder<String>()
+        var parts = SummaryFixtures.request(SummaryFixtures.long(hours: 9))
+        parts.progress = { long.add($0) }
+        _ = try await Summarizer.summarize(parts, using: ScriptedProvider { call, _ in
+            call.user.contains("<part_notes>") ? "## Summary\nCombined." : "## Topics\n- working notes that nobody should watch"
+        })
+        #expect(long.values.last == "## Summary\nCombined." && long.values.allSatisfy { !$0.contains("working notes") })
+    }
+
+    @Test func aSummaryTheProviderDidNotFinishSaysSo() async throws {
+        struct Cut: TextCompleting {
+            func complete(system: String, user: String, progress: (@Sendable (String) -> Void)?) async throws -> Completion {
+                Completion(text: "# Harbor Street pilot\n\n## Action items\n- **You**: Send the draft\n- **Mina**: Exp", truncated: true)
+            }
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let output = try await Summarizer.summarize(SummaryFixtures.request(SummaryFixtures.customer), using: Cut())
+        #expect(output.truncated && output.text.hasSuffix("- **Mina**: Exp\n\n(Summary cut short: the provider reached its output limit.)"))
+        try SummaryDocument.write(output, to: dir, revision: nil)
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("summary.json"))) as? [String: Any]
+        #expect(stored?["truncated"] as? Bool == true)
+        #expect(MeetingInsights.read(in: dir)?.action_items.map(\.text) == ["Send the draft", "Exp"])
     }
 
     @Test func aCustomPromptKeepsItsFirstHeading() async throws {

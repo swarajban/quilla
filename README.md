@@ -272,6 +272,7 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `summary.json` | LLM meeting summary — provider provenance + the summary text |
 | `summary.md` | the same summary rendered for reading |
 | `insights.json` | a short title and the action items, decisions and open questions read out of that summary |
+| `summary.error.json` | why the last summary attempt produced none, in a sentence; removed when one succeeds |
 | `transcribe.log` | transcription + summary progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -388,8 +389,14 @@ a two-sentence gist, then decisions, action items (with the owner and the
 date when one was stated), open questions, and a section for each topic.
 It is written only from what was said, in the meeting's language, and uses
 the speaker names in the transcript ("You" is the person recording).
-Summaries are best-effort — a failure only adds a line to `transcribe.log`,
-and disabling them never affects recording or transcripts.
+Summaries are best-effort: disabling them never affects recording or
+transcripts. The reply is streamed, a dropped connection, a busy provider or
+a rate limit is retried twice with a pause, and a refusal (a rejected key, an
+unknown model, an account out of credit) is not retried. When no summary
+could be written, `summary.error.json` says why in one sentence and
+`transcribe.log` records the HTTP status and the provider's error code.
+Provider error messages are never logged, and a summary the provider cut
+off at its output limit says so in its last line.
 
 A recording with next to nothing in it is not sent anywhere. A meeting too
 long for one request (roughly four hours of speech) is read in parts and the

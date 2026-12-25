@@ -18,9 +18,12 @@ enum Summarizer {
         var parts = 1
         /// Whether the user's own notes shaped this summary.
         var notes = false
+        /// Whether the provider ran out of output tokens before it finished.
+        var truncated = false
 
         init(text: String, provider: String, model: String, title: String? = nil,
-             template: String? = nil, parts: Int = 1, notes: Bool = false) {
+             template: String? = nil, parts: Int = 1, notes: Bool = false, truncated: Bool = false) {
+            self.truncated = truncated
             self.text = text
             self.provider = provider
             self.model = model
@@ -37,29 +40,61 @@ enum Summarizer {
         case requestFailed(Int, String)
         case emptyResponse
         case tooShort(words: Int)
+        case unreachable(String)
+        case outOfTokens
 
         var description: String {
             switch self {
             case .missingKey(let provider):
                 return "no API key for \(provider) — add \"api_keys\": {\"\(provider)\": \"...\"} to ~/.config/quill/config.json or export \(provider.uppercased())_API_KEY"
             case .unsupportedProvider(let p): return "unknown summary provider \"\(p)\""
-            case .requestFailed(let s, let body):
-                return "summary request failed (HTTP \(s)): \(body)"
+            case .requestFailed(let s, let code):
+                // Only the status and the provider's own error code are ever
+                // printed: an error message can quote the request back.
+                let detail = code.isEmpty ? "HTTP \(s)" : "HTTP \(s), \(code)"
+                switch s {
+                case 401, 403: return "the summary provider rejected the API key (\(detail))"
+                case 404: return "the summary provider does not know this model (\(detail)); check summary.model"
+                case 413: return "the meeting is too long for the summary provider (\(detail))"
+                case 429: return "the summary provider is rate limiting this key or the account is out of credit (\(detail))"
+                case 500...599: return "the summary provider had a problem (\(detail))"
+                default: return "summary request failed (\(detail))"
+                }
             case .emptyResponse: return "summary provider returned no text"
+            case .unreachable(let reason): return "couldn't reach the summary provider: \(reason)"
+            case .outOfTokens: return "the summary provider ran out of output tokens before writing anything"
             case .tooShort(let words):
                 return "nothing to summarize (\(words) word\(words == 1 ? "" : "s") in the transcript); no request was sent"
+            }
+        }
+
+        /// A sentence for the person, where the log line would not help them.
+        var advice: String {
+            switch self {
+            case .missingKey(let provider): return "No API key for \(provider == "xai" ? "xAI" : provider.capitalized). Add one in Settings."
+            case .requestFailed(401, _), .requestFailed(403, _): return "The provider rejected the API key. Check it in Settings."
+            case .requestFailed(404, _): return "The provider does not know this model. Check the model in Settings."
+            case .requestFailed(413, _): return "This meeting is too long for the provider to summarize."
+            case .requestFailed(429, _): return "The provider is rate limiting this key, or the account is out of credit."
+            case .requestFailed(500...599, _): return "The provider had a problem. Try again in a few minutes."
+            case .unreachable: return "Couldn’t reach the provider. Check the connection and try again."
+            case .outOfTokens, .emptyResponse: return "The provider returned nothing. Try again, or try another model."
+            case .tooShort: return "There was too little in this recording to summarize."
+            case .unsupportedProvider, .requestFailed: return "The summary request failed. See transcribe.log in the meeting folder."
             }
         }
 
         /// The provider refused the request for its size, so reading the
         /// meeting in smaller parts can still succeed.
         var isTooLong: Bool {
-            guard case .requestFailed(let status, let body) = self, status == 400 || status == 413 else { return false }
-            let text = body.lowercased()
-            return status == 413 || ["context", "too long", "too large", "too many tokens", "maximum prompt", "prompt length"]
-                .contains { text.contains($0) }
+            if case .requestFailed(413, _) = self { return true }
+            return false
         }
     }
+
+    /// Appended to a summary the provider did not finish, so a list that
+    /// stops mid-way is never mistaken for the whole of it.
+    static let cutShort = "(Summary cut short: the provider reached its output limit.)"
 
     /// Supplies calendar context for a meeting folder. Unset by default, so
     /// nothing beyond the transcript and the user's notes is sent unless a
@@ -75,16 +110,10 @@ enum Summarizer {
             throw SummaryError.missingKey(providerName)
         }
 
-        let provider: TextCompleting
-        switch providerName {
-        case "xai":
-            provider = XAICompleter(model: request.model, apiKey: key)
-        case "anthropic":
-            provider = AnthropicCompleter(model: request.model, apiKey: key)
-        default:
+        guard let api = ChatProvider.API(rawValue: providerName) else {
             throw SummaryError.unsupportedProvider(providerName)
         }
-        return try await summarize(request, using: provider)
+        return try await summarize(request, using: ChatProvider(api: api, model: request.model, apiKey: key))
     }
 
     /// The whole summary pipeline against any provider: one request for a
@@ -98,14 +127,21 @@ enum Summarizer {
         let characters = turns.reduce(0) { $0 + $1.text.count }
         guard words >= 12 || characters >= 80 else { throw SummaryError.tooShort(words: words) }
 
+        let custom = request.customPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        // The person watching sees the summary in its stored form as it is
+        // written: sanitized, and without the title line.
+        let draft = request.progress.map { progress in
+            { @Sendable (text: String) in progress(SummaryMarkdown.clean(text, titled: !custom).body) }
+        }
         var budget = budget
         while true {
             let parts = SummaryPrompt.parts(turns, budget: budget)
             do {
-                let reply: String
+                let reply: Completion
                 if parts.count <= 1 {
                     reply = try await provider.complete(
-                        system: SummaryPrompt.system(request), user: SummaryPrompt.user(request, turns: turns))
+                        system: SummaryPrompt.system(request), user: SummaryPrompt.user(request, turns: turns),
+                        progress: draft)
                 } else {
                     var notes = [String]()
                     for index in parts.indices {
@@ -113,19 +149,20 @@ enum Summarizer {
                         let written = try await provider.complete(
                             system: SummaryPrompt.partSystem(
                                 part: index + 1, of: parts.count, notes: user.contains("<my_notes>")),
-                            user: user)
-                        notes.append(SummaryMarkdown.clean(written, titled: false).body)
+                            user: user, progress: nil)
+                        notes.append(SummaryMarkdown.clean(written.text, titled: false).body)
                     }
                     reply = try await provider.complete(
                         system: SummaryPrompt.system(request, parts: true),
-                        user: SummaryPrompt.combineUser(request, parts: parts, notes: notes, all: turns))
+                        user: SummaryPrompt.combineUser(request, parts: parts, notes: notes, all: turns),
+                        progress: draft)
                 }
-                let custom = request.customPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                let cleaned = SummaryMarkdown.clean(reply, titled: !custom)
+                let cleaned = SummaryMarkdown.clean(reply.text, titled: !custom)
                 guard !cleaned.body.isEmpty else { throw SummaryError.emptyResponse }
-                return Output(text: cleaned.body, provider: request.destination.rawValue, model: request.model,
+                return Output(text: cleaned.body + (reply.truncated ? "\n\n" + cutShort : ""), provider: request.destination.rawValue, model: request.model,
                               title: cleaned.title, template: custom ? nil : request.template.id,
-                              parts: max(parts.count, 1), notes: SummaryPrompt.hasNotes(request))
+                              parts: max(parts.count, 1), notes: SummaryPrompt.hasNotes(request),
+                              truncated: reply.truncated)
             } catch let error as SummaryError where error.isTooLong && parts.count < 16 && budget > 2_000 {
                 let largest = parts.map { $0.reduce(0) { $0 + SummaryPrompt.tokens($1.line) + 1 } }.max() ?? budget
                 budget = min(budget, largest) / 2
@@ -136,118 +173,6 @@ enum Summarizer {
     static func sanitize(_ text: String) -> String {
         SummaryMarkdown.sanitize(text)
     }
-}
-
-/// A chat-model client. Both implementations are plain structs carrying
-/// model + key, so they're Sendable and stateless.
-protocol TextCompleting: Sendable {
-    func complete(system: String, user: String) async throws -> String
-}
-
-// MARK: - xAI (OpenAI-compatible chat completions)
-
-struct XAICompleter: TextCompleting {
-    let model: String
-    let apiKey: String
-
-    func complete(system: String, user: String) async throws -> String {
-        let url = URL(string: "https://api.x.ai/v1/chat/completions")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let body: [String: Any] = [
-            "model": model,
-            "max_tokens": 8192,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": user],
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let data = try await send(request)
-        guard
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let choices = json["choices"] as? [[String: Any]],
-            let message = choices.first?["message"] as? [String: Any],
-            let text = message["content"] as? String,
-            !text.isEmpty
-        else { throw Summarizer.SummaryError.emptyResponse }
-        return text
-    }
-
-    func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await HTTPClient.session().data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw Summarizer.SummaryError.requestFailed(-1, "no HTTP response")
-        }
-        guard http.statusCode == 200 else {
-            throw Summarizer.SummaryError.requestFailed(http.statusCode, errorBody(data))
-        }
-        return data
-    }
-}
-
-// MARK: - Anthropic (Messages API)
-
-struct AnthropicCompleter: TextCompleting {
-    let model: String
-    let apiKey: String
-
-    func complete(system: String, user: String) async throws -> String {
-        let url = URL(string: "https://api.anthropic.com/v1/messages")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        let body: [String: Any] = [
-            "model": model,
-            "max_tokens": 8192,
-            "system": system,
-            "messages": [
-                ["role": "user", "content": user],
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let data = try await send(request)
-        guard
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let content = json["content"] as? [[String: Any]],
-            let text = content.first(where: { $0["type"] as? String == "text" })?["text"] as? String,
-            !text.isEmpty
-        else { throw Summarizer.SummaryError.emptyResponse }
-        return text
-    }
-
-    func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await HTTPClient.session().data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw Summarizer.SummaryError.requestFailed(-1, "no HTTP response")
-        }
-        guard http.statusCode == 200 else {
-            throw Summarizer.SummaryError.requestFailed(http.statusCode, errorBody(data))
-        }
-        return data
-    }
-}
-
-/// Best-effort extraction of a provider's error message from a non-2xx body.
-private func errorBody(_ data: Data) -> String {
-    if
-        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let message = json["message"] as? String
-            ?? (json["error"] as? String)
-            ?? (json["error"] as? [String: Any])?["message"] as? String
-    {
-        return message
-    }
-    let raw = String(data: data, encoding: .utf8) ?? ""
-    return String(raw.prefix(300))
 }
 
 /// Canonical summary artifact. summary.json records provenance (provider,
@@ -262,6 +187,7 @@ struct SummaryDocument: Codable {
     var template: String?
     var parts: Int?
     var notes: Bool?
+    var truncated: Bool?
 
     static func write(_ output: Summarizer.Output, to dir: URL, revision: UUID?) throws {
         let doc = SummaryDocument(
@@ -270,7 +196,7 @@ struct SummaryDocument: Codable {
             created_at: ISO8601DateFormatter().string(from: Date()),
             summary: output.text, recordingRevision: revision,
             template: output.template, parts: output.parts > 1 ? output.parts : nil,
-            notes: output.notes ? true : nil
+            notes: output.notes ? true : nil, truncated: output.truncated ? true : nil
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -293,6 +219,37 @@ struct SummaryDocument: Codable {
             insights.recordingRevision = revision
             do { try insights.write(to: dir) } catch { try? FileManager.default.removeItem(at: url) }
         }
+    }
+
+    /// Keep the current summary before a new one replaces it at the person's
+    /// request: summary.md, summary.json and insights.json become
+    /// `.previous` files, and a `.previous` already there is kept under the
+    /// time it was set aside, so no summary is ever lost. Returns the text
+    /// that was current.
+    static func archive(in dir: URL, now: Date = Date()) -> String? {
+        let fm = FileManager.default
+        let current = try? String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = format.string(from: now)
+        for name in ["summary.md", "summary.json", MeetingInsights.file] {
+            let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            let file = dir.appendingPathComponent(name)
+            let previous = dir.appendingPathComponent("\(stem).previous.\(ext)")
+            guard current != nil else { continue }
+            if fm.fileExists(atPath: previous.path) {
+                var older = dir.appendingPathComponent("\(stem).previous-\(stamp).\(ext)")
+                var count = 2
+                while fm.fileExists(atPath: older.path) {
+                    older = dir.appendingPathComponent("\(stem).previous-\(stamp)-\(count).\(ext)")
+                    count += 1
+                }
+                try? fm.moveItem(at: previous, to: older)
+            }
+            if fm.fileExists(atPath: file.path) { try? fm.copyItem(at: file, to: previous) }
+        }
+        return current
     }
 
     /// Move the summary of an earlier revision aside, with its insights, and

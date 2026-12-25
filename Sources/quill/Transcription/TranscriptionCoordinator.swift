@@ -345,21 +345,10 @@ actor TranscriptionCoordinator {
               meta.isCurrent(in: dir) else { return }
         let model = Config.summaryModelResolved(for: destination)
         log(dir, "summarizing with \(destination.rawValue)/\(model)")
-        let start = Date()
-        do {
-            let output = try await generateSummary(.meeting(
-                transcript, in: dir, meta: meta.snapshot, destination: destination, model: model))
-            guard meta.isCurrent(in: dir) else { return }
-            try SummaryDocument.write(output, to: dir, revision: meta.revision)
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary done in \(ms)ms (\(output.provider)/\(output.model)"
-                + (output.parts > 1 ? ", read in \(output.parts) parts)" : ")"))
-        } catch Summarizer.SummaryError.tooShort(let words) {
-            log(dir, "summary skipped: \(Summarizer.SummaryError.tooShort(words: words))")
-        } catch {
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary failed after \(ms)ms: \(error)")
-        }
+        let result = await SummaryRun.run(
+            transcript, in: dir, meta: meta.snapshot, revision: meta.revision, destination: destination, model: model,
+            generate: generateSummary, isCurrent: { meta.isCurrent(in: dir) })
+        for line in result.log { log(dir, line) }
     }
 
     private func retireSummary(in dir: URL, revision: UUID?) -> String? {
