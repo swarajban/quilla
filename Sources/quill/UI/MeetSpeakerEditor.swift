@@ -31,6 +31,7 @@ struct MeetSpeakerEditor: View {
     @State private var expanded = Set<Int>()
     @State private var status = "Optional: download this call’s Meet transcript as plain text in Google Docs."
     @State private var sampling: Int?
+    @State private var listens = 0
 
     /// The names in a meeting folder's calendar context that could be a speaker's.
     static func participants(in dir: URL) -> [String] {
@@ -174,17 +175,21 @@ struct MeetSpeakerEditor: View {
     private func listen(to i: Int) {
         guard let player else { return }
         if sampling == i, player.playing {
+            listens += 1
             player.pause()
             sampling = nil
             return
         }
         let turn = review.edits.original.segments[i]
         sampling = i
+        listens += 1
+        let listen = listens
         player.play(from: Double(turn.start_ms) / 1000)
         let length = Double(max(1000, turn.end_ms - turn.start_ms)) / 1000 / Double(player.speed) + 0.4
         Task {
             try? await Task.sleep(for: .seconds(length))
-            guard sampling == i else { return }
+            // Only the latest listen may stop playback: an earlier one's timer must not cut this one short.
+            guard listens == listen else { return }
             player.pause()
             sampling = nil
         }
