@@ -30,6 +30,13 @@ final class MenuBarController: NSObject {
     /// The chosen shortcut and whether the system accepted it.
     var shortcut: () -> (choice: RecordShortcut, registered: Bool) = { (.off, true) }
     var onShortcut: ((RecordShortcut) -> Void)?
+    private let askAgainItem = NSMenuItem(title: "Ask Again About", action: nil, keyEquivalent: "")
+    private let promptItem = NSMenuItem(title: "Show Meeting Prompt", action: #selector(MenuBarController.togglePrompt), keyEquivalent: "")
+    var promptEnabled: (() -> Bool)?
+    var onTogglePrompt: (() -> Void)?
+    /// Apps the user asked never to be prompted about, and how to undo that.
+    var ignoredApps: () -> [String] = { [] }
+    var onAskAgain: ((String) -> Void)?
     private let levelsItem = NSMenuItem()
     private let levels = LevelsView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
 
@@ -152,6 +159,14 @@ final class MenuBarController: NSObject {
 
         dismissMeetingItem.isHidden = true
         menu.addItem(dismissMeetingItem)
+        promptItem.target = self
+        promptItem.isHidden = true
+        promptItem.toolTip = "Offer to record in a floating panel when a meeting is detected"
+        menu.addItem(promptItem)
+        askAgainItem.submenu = NSMenu()
+        askAgainItem.isHidden = true
+        askAgainItem.toolTip = "Apps you chose not to be asked about when they use the microphone"
+        menu.addItem(askAgainItem)
 
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
@@ -355,6 +370,23 @@ final class MenuBarController: NSObject {
     @objc private func toggleClicked() { onToggle?() }
     @objc private func startNowClicked() { onStartNow?() }
     @objc private func keepClicked() { onKeepRecording?() }
+    @objc private func askAgainClicked(_ sender: NSMenuItem) { onAskAgain?(sender.title) }
+
+    @objc private func togglePrompt() {
+        onTogglePrompt?()
+        promptItem.state = promptEnabled?() == true ? .on : .off
+    }
+
+    private func rebuildAskAgainMenu() {
+        let apps = ignoredApps()
+        askAgainItem.isHidden = apps.isEmpty
+        askAgainItem.submenu?.removeAllItems()
+        for app in apps {
+            let item = NSMenuItem(title: app, action: #selector(askAgainClicked(_:)), keyEquivalent: "")
+            item.target = self
+            askAgainItem.submenu?.addItem(item)
+        }
+    }
     @objc private func shortcutClicked(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let choice = RecordShortcut(rawValue: raw) else { return }
         onShortcut?(choice)
@@ -450,6 +482,9 @@ extension MenuBarController: NSMenuDelegate {
             }
             rebuildMicMenu()
             rebuildShortcutMenu()
+            rebuildAskAgainMenu()
+            promptItem.isHidden = promptEnabled == nil
+            promptItem.state = promptEnabled?() == true ? .on : .off
             if let menu = statusItem.menu {
                 for item in extras { menu.removeItem(item) }
                 extras = extraItems()
