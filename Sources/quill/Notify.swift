@@ -74,7 +74,15 @@ enum Notify {
 
     /// The pipeline finished a meeting; clicking the banner opens it.
     static func notesReady(_ dir: URL) {
-        send(title: "Notes ready", body: title(of: dir), values: [meetingKey: dir.path])
+        send(title: completionTitle(in: dir), body: title(of: dir), values: [meetingKey: dir.path])
+    }
+
+    static func completionTitle(in dir: URL) -> String {
+        guard let raw = MeetingSidecar.object("meta.json", in: dir)?["recordingRevision"] as? String,
+              let revision = UUID(uuidString: raw),
+              let summary = Transcript.currentSummary(in: dir, revision: revision),
+              !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Transcript ready" }
+        return "Notes ready"
     }
 
     /// The meeting's displayed title (the user's rename first), read from its
