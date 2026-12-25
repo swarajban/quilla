@@ -4,8 +4,8 @@ extension MeetingLibrary {
     func copyContent(to pasteboard: NSPasteboard = .general) {
         let text = copyText
         guard !text.isEmpty else { return }
-        pasteboard.clearContents()
-        copied = pasteboard.setString(text, forType: .string)
+        let rich = transcriptVisible ? MeetingExport.rich(turns: segments) : MeetingExport.rich(markdown: text)
+        copied = MeetingExport.copy(text, rich: rich, to: pasteboard)
     }
 }
 
