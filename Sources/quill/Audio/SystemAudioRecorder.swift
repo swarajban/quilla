@@ -51,9 +51,8 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private var monoConverter: AVAudioConverter?
     private var monoFormat: AVAudioFormat?
 
-    /// Start capturing system audio, encoding AAC into `url` (use a .caf
-    /// extension — CAF needs no finalization pass, so a crash mid-meeting
-    /// loses nothing already written).
+    /// Start capturing system audio, encoding AAC into `url` (use a .caf extension).
+    /// Until the writer closes, even a nonempty file can report zero frames.
     func start(writingTo url: URL) throws {
         guard !isRecording else { return }
 

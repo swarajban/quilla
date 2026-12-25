@@ -89,8 +89,8 @@ final class MicRecorder: @unchecked Sendable {
     private var voiceAbandoned = false
     private static let livenessInterval = 2.0
 
-    /// Start capturing the mic, encoding AAC into `url` (use a .caf extension
-    /// — CAF needs no finalization pass, so a crash loses nothing written).
+    /// Start capturing the mic, encoding AAC into `url` (use a .caf extension).
+    /// Until the writer closes, even a nonempty file can report zero frames.
     func start(writingTo url: URL) throws {
         guard !isRecording else { return }
         self.url = url

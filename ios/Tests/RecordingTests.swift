@@ -356,6 +356,187 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     #expect(try store.load().isEmpty)
 }
 
+@Test func microphoneLevelHandlesSilenceClippingAndIncompleteSamples() {
+    #expect(AudioWindow.level(Data()) == 0)
+    #expect(AudioWindow.level(Data(count: 4800)) == 0)
+    #expect(AudioWindow.level(Data([0, 128, 255])) == 10)
+    #expect(AudioWindow.level(Data([0, 4])) > AudioWindow.level(Data([0, 1])))
+}
+
+@Test(arguments: [true, false]) @MainActor
+func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: Bool) async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let first = MockStream()
+    let rejected = MockStream(ready: false)
+    let recovered = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic,
+                            rotateAfterMs: rotation ? 1000 : 60_000, retryDelay: .zero)
+    var attempts = 0
+    recorder.start {
+        attempts += 1
+        return attempts == 1 ? first : attempts == 2 ? rejected : recovered
+    }
+    try await until { recorder.phase == .live }
+    mic.continuation?.yield(Data(count: 48_000))
+    try await until { first.sent.count == 1 }
+    first.channel.continuation.yield(event(#"{"type":"transcript.partial","start":0,"duration":1,"text":"Kept.","is_final":true,"speech_final":true}"#))
+    try await until { recorder.meeting.hasText }
+    if !rotation { first.channel.continuation.finish() }
+    if !rotation { try await until { attempts == 2 } }
+    let frame = Data(repeating: 4, count: 4800)
+    mic.continuation?.yield(frame)
+    try await until { attempts == 2 }
+    rejected.channel.continuation.yield(event(#"{"type":"error","message":"busy"}"#))
+    try await until { attempts == 3 && !recovered.sent.isEmpty }
+    #expect(recorder.phase == .live && mic.starts == 1 && rejected.closed)
+    #expect(recovered.sent == [frame] && recorder.meeting.transcript == "[00:00:00] Kept.")
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+}
+
+@Test func informationalFramesDoNotInterruptTranscription() throws {
+    var transcript = Transcript(offset: 0)
+    try transcript.apply(delta)
+    for frame in [created, event(#"{"type":"speech.started"}"#), event(#"{"type":"ping"}"#),
+                  event(#"{"type":"transcript.partial"}"#)] {
+        #expect(try !transcript.apply(frame))
+    }
+    #expect(transcript.interimText == "Hi")
+    try transcript.apply(final)
+    try transcript.apply(event(#"{"type":"transcript.done"}"#))
+    #expect(transcript.done && transcript.text == "[00:00:01] Hello.")
+}
+
+@Test func overlappingFinalExtendingConfirmedSpeechIsKeptOnce() throws {
+    var transcript = Transcript(offset: 0)
+    try transcript.apply(event(#"{"type":"transcript.partial","start":1,"duration":2,"text":"One.","is_final":true,"speech_final":true}"#))
+    let next = event(#"{"type":"transcript.partial","start":2.9,"duration":1.5,"text":"Two.","is_final":true,"speech_final":true}"#)
+    #expect(try transcript.apply(next))
+    #expect(try !transcript.apply(next))
+    #expect(try !transcript.apply(event(#"{"type":"transcript.partial","start":3,"duration":1,"text":"Late.","is_final":true,"speech_final":true}"#)))
+    #expect(transcript.confirmedThrough == 4400 && transcript.text == "[00:00:01] One.\n[00:00:02] Two.")
+}
+
+@Test @MainActor func microphoneRefusalAfterHandshakeReportsFailureWithoutClaimingCapture() async throws {
+    final class RefusingMic: Microphone {
+        var prepared = false
+        func authorize() async throws { prepared = true }
+        func start(onFailure: @escaping @MainActor @Sendable (Error) -> Void) throws -> AsyncStream<Data> {
+            throw MicError.unavailable
+        }
+        func stop() { prepared = false }
+    }
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = RefusingMic()
+    let stream = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    var notices = 0
+    recorder.onAlert = { if $0 == .stopped { notices += 1 } }
+    recorder.start {
+        #expect(mic.prepared)
+        return stream
+    }
+    try await until { recorder.phase == .idle }
+    #expect(notices == 1 && stream.closed && !mic.prepared)
+    #expect(recorder.notice != nil && recorder.elapsed == 0)
+    #expect(try store.load().isEmpty)
+}
+
+@Test @MainActor func interruptionDrainsCapturedSpeechAndPreservesWarning() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let stream = MockStream()
+    stream.autoComplete = false
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    recorder.start { stream }
+    try await until { recorder.phase == .live }
+    let frame = Data(repeating: 32, count: 4800)
+    mic.continuation?.yield(frame)
+    mic.failure?(MicError.interrupted)
+    #expect(recorder.phase == .finishing && mic.continuation == nil)
+    mic.failure?(MicError.interrupted)
+    try await until { stream.endCount == 1 }
+    #expect(stream.sent == [frame])
+    stream.channel.continuation.yield(final)
+    stream.channel.continuation.yield(done)
+    try await until { recorder.phase == .idle }
+    let saved = try #require(store.load().first)
+    #expect(saved.transcript == "[00:00:01] Hello.")
+    #expect(saved.interrupted && saved.mayHaveGaps == true)
+    #expect(recorder.notice?.contains("interrupted") == true)
+    #expect(recorder.inputLevel == 0 && recorder.bufferedSeconds == 0)
+}
+
+@Test @MainActor func offlineMeterReportsRetainedAudioAndActualLoss() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let stream = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .seconds(30))
+    var alerts = [Recorder.Alert]()
+    recorder.onAlert = { alerts.append($0) }
+    recorder.start { stream }
+    try await until { recorder.phase == .live }
+    stream.channel.continuation.finish()
+    try await until { recorder.link == .reconnecting }
+    let frame = Data(repeating: 32, count: 48_000)
+    for _ in 0..<30 { mic.continuation?.yield(frame) }
+    try await until { recorder.elapsed == 30_000 }
+    #expect(recorder.inputLevel > 0 && recorder.bufferedSeconds == 30 && !recorder.droppedAudio)
+    #expect(alerts.isEmpty)
+    for _ in 0..<3 { mic.continuation?.yield(frame) }
+    try await until { recorder.elapsed == 33_000 }
+    #expect(recorder.bufferedSeconds == 30 && recorder.droppedAudio)
+    recorder.stop()
+    #expect(recorder.phase == .idle && recorder.inputLevel == 0)
+    #expect(alerts == [.audioLost])
+}
+
+@Test @MainActor func routeChangeRequiresExplicitResumeAndIgnoresStaleCallback() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    var interruptions = 0
+    recorder.onAlert = { if $0 == .stopped { interruptions += 1 } }
+    mic.permission = false
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .idle }
+    #expect(recorder.microphoneDenied && interruptions == 0)
+    mic.permission = true
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .live }
+    #expect(!recorder.microphoneDenied)
+    let oldCallback = try #require(mic.failure)
+    oldCallback(MicError.routeChanged)
+    try await until { recorder.phase == .idle }
+    #expect(recorder.notice?.contains("input changed") == true && mic.starts == 1)
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .live }
+    oldCallback(MicError.routeChanged)
+    #expect(recorder.phase == .live && mic.starts == 2)
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+    #expect(interruptions == 1)
+}
+
+@Test @MainActor func stalledMicrophoneNotifiesOnceAndFinishesConnectedStream() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let stream = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: MockMic())
+    var notices = 0
+    recorder.onAlert = { if $0 == .stopped { notices += 1 } }
+    recorder.start { stream }
+    try await until { recorder.phase == .live }
+    try await until(timeout: .seconds(10)) { recorder.phase == .idle }
+    #expect(notices == 1 && recorder.meeting.interrupted && stream.endCount == 1)
+}
+
 @Test @MainActor func cancelAndRejectedHandshakeNeverStartMicOrExposeProviderErrors() async throws {
     let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.directory) }
