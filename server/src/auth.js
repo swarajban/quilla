@@ -20,17 +20,22 @@ export function auth({ OWNER_KEY, DEVICE_TOKENS, LIBRARY_DEVICE_TOKENS, AGENT_TO
     return req.get("cookie")?.match(/(?:^|;\s*)__Host-quilla=([\da-f]{64})(?:;|$)/)?.[1];
   }
   function bearer(tokens, readTokens = []) {
-    const allowed = tokens.map(hash);
-    const readable = readTokens.map(hash);
+    const allowed = [...tokens, ...readTokens].map((key, i) => ({
+      digest: hash(key), libraryReader: i >= tokens.length, quotas: new Map(),
+    }));
     return (req, res, next) => {
       const token = req.get("authorization")?.match(/^Bearer ([\w-]{32,128})$/i)?.[1];
       if (token) {
         const digest = hash(token);
-        let write = false, read = false;
-        for (const expected of allowed) write = timingSafeEqual(digest, expected) || write;
-        for (const expected of readable) read = timingSafeEqual(digest, expected) || read;
-        res.locals.libraryReader = read;
-        if (write || read) return next();
+        let match;
+        for (const credential of allowed) {
+          if (timingSafeEqual(digest, credential.digest)) match = credential;
+        }
+        if (match) {
+          res.locals.libraryReader = match.libraryReader;
+          res.locals.quotas = match.quotas;
+          return next();
+        }
       }
       res.set("WWW-Authenticate", "Bearer").sendStatus(401);
     };

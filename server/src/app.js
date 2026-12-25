@@ -34,9 +34,14 @@ export function createApp(library, env, request = fetch) {
       "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin",
       "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Cross-Origin-Opener-Policy": "same-origin",
       "X-Robots-Tag": "noindex, nofollow",
       "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     });
+    if (origin.protocol === "https:") res.set("Strict-Transport-Security", "max-age=31536000");
     if (req.get("origin") && req.get("origin") !== origin.origin) return res.sendStatus(403);
     next();
   });
@@ -45,7 +50,7 @@ export function createApp(library, env, request = fetch) {
   for (const font of ["dm-sans", "newsreader"]) {
     const path = `node_modules/@fontsource-variable/${font}`;
     app.get(`/assets/${font}.woff2`, (_req, res) =>
-      res.sendFile(file(`${path}/files/${font}-latin-wght-normal.woff2`)));
+      res.set("Cache-Control", "public, max-age=604800").sendFile(file(`${path}/files/${font}-latin-wght-normal.woff2`)));
     app.get(`/assets/${font}-license`, (_req, res) => res.sendFile(file(`${path}/LICENSE`)));
   }
 
@@ -97,7 +102,7 @@ export function createApp(library, env, request = fetch) {
     res.sendStatus(204);
   });
   app.post("/api/realtime-token", smallJson, ai.realtime);
-  app.post("/api/summarize", json, ai.summarize);
+  app.post("/api/summarize", express.json({ limit: "3mb", inflate: false }), ai.summarize);
   app.all("/mcp", access.agent, smallJson, (req, res, next) => {
     if (req.method !== "POST") return res.set("Allow", "POST").sendStatus(405);
     next();
