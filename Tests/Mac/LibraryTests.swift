@@ -173,6 +173,33 @@ import Testing
     try await render("light")
     try await render("dark", dark: true)
     try await render("compact", small: true)
+    let file = try #require(app.mainMenu?.item(withTitle: "File")?.submenu)
+    let pin = try #require(file.items.first { $0.action.map { NSStringFromSelector($0) } == "pin" })
+    let pinAction = try #require(pin.action)
+    #expect(delegate.validateMenuItem(pin) && pin.title == "Pin Meeting")
+    #expect(app.sendAction(pinAction, to: pin.target, from: pin))
+    #expect(library.selected?.pinned == true && library.sections.first?.title == "Pinned")
+    #expect(delegate.validateMenuItem(pin) && pin.title == "Unpin Meeting")
+    #expect(app.sendAction(pinAction, to: pin.target, from: pin))
+    #expect(library.selected?.pinned == false && library.sections.first?.title == "Today")
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(MeetingSidecar.user).path))
+    for title in ["Rename Meeting…", "Show in Finder", "Move to Trash…"] {
+        let item = try #require(file.item(withTitle: title))
+        #expect(delegate.validateMenuItem(item))
+    }
+    #expect(app.helpMenu?.title == "Help" && app.mainMenu?.items.last?.title == "Help")
+    let views = try #require(app.mainMenu?.item(withTitle: "View")?.submenu)
+    let asSummary = try #require(views.item(withTitle: "Summary")), asTranscript = try #require(views.item(withTitle: "Transcript"))
+    #expect(asTranscript.keyEquivalent == "2" && asTranscript.keyEquivalentModifierMask == [.command, .option])
+    let transcriptAction = try #require(asTranscript.action), summaryAction = try #require(asSummary.action)
+    #expect(app.sendAction(transcriptAction, to: asTranscript.target, from: asTranscript))
+    _ = delegate.validateMenuItem(asTranscript)
+    _ = delegate.validateMenuItem(asSummary)
+    #expect(library.transcriptVisible && asTranscript.state == .on && asSummary.state == .off)
+    #expect(app.sendAction(summaryAction, to: asSummary.target, from: asSummary))
+    _ = delegate.validateMenuItem(asSummary)
+    #expect(!library.transcriptVisible && asSummary.state == .on)
+    library.showTranscript = nil
     let find = try #require(app.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Find in Transcript"))
     let action = try #require(find.action)
     #expect(app.sendAction(action, to: find.target, from: find))
@@ -214,6 +241,17 @@ import Testing
     library.select(first.dir)
     try await eventually { library.document != nil }
     try await render("interrupted", dark: true)
+    let go = try #require(app.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Go to Meeting or Command…"))
+    let goAction = try #require(go.action)
+    #expect(go.keyEquivalent == "k" && !delegate.palette.isOpen)
+    #expect(app.sendAction(goAction, to: go.target, from: go) && delegate.palette.isOpen)
+    #expect(delegate.palette.items.contains { $0.id == "action.settings" })
+    #expect(delegate.palette.items.contains { $0.kind == .meeting })
+    delegate.palette.query = "trash"
+    #expect(delegate.palette.items.first?.id == "action.trash")
+    delegate.palette.query = "stop rec"
+    #expect(delegate.palette.items.isEmpty)
+    #expect(app.sendAction(goAction, to: go.target, from: go) && !delegate.palette.isOpen)
     delegate.prepareToQuit = { false }
     #expect(delegate.applicationShouldTerminate(app) == .terminateLater)
     delegate.prepareToQuit = { true }
