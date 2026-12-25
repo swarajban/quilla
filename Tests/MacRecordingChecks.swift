@@ -107,6 +107,12 @@ final class MacRecordingChecks {
             case .prompt:
                 // The detector's question: a panel that is never key. One
                 // real click on Record must start at once, with no start panel.
+                let previous = MeetingPrompts.enabled
+                defer { MeetingPrompts.enabled = previous }
+                MeetingPrompts.enabled = false
+                controller.askAboutMeeting("Zoom")
+                precondition(prompts.isEmpty)
+                MeetingPrompts.enabled = true
                 controller.askAboutMeeting("Zoom")
                 try await waitFor("prompt: not shown") { prompts.count == 1 }
                 try await Task.sleep(for: .milliseconds(600))

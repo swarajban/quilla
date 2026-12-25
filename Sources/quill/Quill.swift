@@ -226,6 +226,11 @@ final class AppController {
             MeetingPrompts.ignored = ignored
         }
         if detectsMeetings {
+            menuBar.promptEnabled = { MeetingPrompts.enabled }
+            menuBar.onTogglePrompt = { [weak self] in
+                MeetingPrompts.enabled.toggle()
+                if !MeetingPrompts.enabled { self?.prompt.close() }
+            }
             Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
             }
@@ -667,6 +672,7 @@ final class AppController {
         menuBar.setBlinking(true, style: .meeting)
         menuBar.setMeetingHint(true)
         menuBar.updateMeetingDismiss(visible: true)
+        guard MeetingPrompts.enabled else { return }
         prompt.show(
             app: app,
             record: { [weak self] in

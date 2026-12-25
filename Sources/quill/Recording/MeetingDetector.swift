@@ -23,6 +23,7 @@ struct MeetingDetector: Equatable, Sendable {
     private(set) var asking: String?
     private var askedAt: Date?
     private var busySince: Date?
+    private var candidate: String?
     private var freeSince: Date?
     /// This stretch was asked about, answered, or recorded; stay quiet.
     private var settled = false
@@ -35,6 +36,8 @@ struct MeetingDetector: Equatable, Sendable {
             change = withdraw()
         }
         guard let app = apps.first else {
+            busySince = nil
+            candidate = nil
             let since = freeSince ?? now
             freeSince = since
             guard now.timeIntervalSince(since) >= Self.episodeEnd else { return change }
@@ -48,6 +51,10 @@ struct MeetingDetector: Equatable, Sendable {
         // while it goes on must not ask to record it.
         if !idle { settled = true }
         guard !settled else { return change }
+        if candidate != app {
+            candidate = app
+            busySince = now
+        }
         let since = busySince ?? now
         busySince = since
         guard now.timeIntervalSince(since) >= Self.sustain else { return change }
@@ -89,6 +96,12 @@ struct MeetingDetector: Equatable, Sendable {
 /// Apps the user never wants to be asked about.
 enum MeetingPrompts {
     private static let key = "meetingPromptIgnoredApps"
+    private static let enabledKey = "showsMeetingPrompt"
+
+    static var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+    }
 
     static var ignored: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
