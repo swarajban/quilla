@@ -200,6 +200,14 @@ import Testing
     _ = delegate.validateMenuItem(asSummary)
     #expect(!library.transcriptVisible && asSummary.state == .on)
     library.showTranscript = nil
+    let asActions = try #require(views.item(withTitle: "Action Items"))
+    let actionsAction = try #require(asActions.action)
+    try await eventually { !library.actionItems.isEmpty }
+    #expect(delegate.validateMenuItem(asActions) && asActions.state == .off && library.actionItems.count == 3)
+    #expect(app.sendAction(actionsAction, to: asActions.target, from: asActions) && library.showingActions)
+    #expect(delegate.validateMenuItem(asActions) && asActions.state == .on)
+    #expect(app.sendAction(summaryAction, to: asSummary.target, from: asSummary) && !library.showingActions)
+    library.showTranscript = nil
     let find = try #require(app.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Find in Transcript"))
     let action = try #require(find.action)
     #expect(app.sendAction(action, to: find.target, from: find))
