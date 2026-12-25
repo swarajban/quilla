@@ -232,6 +232,13 @@ class ExportTests(unittest.TestCase):
                 patch.dict(self.environment, CI_APP_STORE_SIGNED_APP_PATH=str(self.export / "Quilla.app")):
             self.exported()
 
+    def test_empty_product_variables_and_dangling_links_do_not_fail_a_good_export(self):
+        (self.export / "Dangling.log").symlink_to(self.export / "missing")
+        with patch.dict(self.environment, CI_BUNDLE_ID="", CI_TEAM_ID=""):
+            lines = self.exported()
+        self.assertIn("  Dangling.log (%d bytes)" % (self.export / "Dangling.log").lstat().st_size, lines)
+        self.assertTrue(lines[-2].startswith("Verified Apple's App Store export"))
+
     def test_export_path_may_name_the_installer_itself(self):
         with patch.dict(self.environment, CI_APP_STORE_SIGNED_APP_PATH=str(self.export / "Quilla.pkg")):
             self.assertIn("  Quilla.pkg (9 bytes)", self.exported())
