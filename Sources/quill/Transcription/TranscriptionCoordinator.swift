@@ -255,6 +255,7 @@ actor TranscriptionCoordinator {
         let completed = Set(previous?.completedFiles ?? (previous == nil ? [] : meta.legacyFiles))
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
+        var fresh = [Transcript.Segment]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -314,7 +315,7 @@ actor TranscriptionCoordinator {
                 }
             }
             let offset = TimeInterval(track.offsetMs) / 1000
-            merged += segments.map {
+            fresh += segments.map {
                 let voice = remote ? labels.number(for: $0.voice) : nil
                 return Transcript.Segment(
                     speaker: remote ? Transcript.remote(voice) : track.speaker,
@@ -325,6 +326,13 @@ actor TranscriptionCoordinator {
             }
         }
         guard !failed else { throw Incomplete.tracks }
+        // Only what was transcribed just now is tidied; turns published by an
+        // earlier leg stay exactly as they are.
+        let cleaned = TranscriptCleanup.apply(fresh)
+        if cleaned.echoes > 0 {
+            log(dir, "left out \(cleaned.echoes) microphone segment(s) that repeated the other side (speaker bleed)")
+        }
+        merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }
 
         return Transcript(
