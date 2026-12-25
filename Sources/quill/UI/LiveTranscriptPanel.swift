@@ -1,9 +1,10 @@
 import AppKit
 
 /// Floating always-on-top panel showing the meeting transcript as it streams
-/// in — the live counterpart to transcript.md. Refreshed by the caller (once
-/// a second while recording); renders the full segment list each pass, which
-/// stays cheap even for hour-long meetings (~10k words).
+/// in — the live counterpart to transcript.md. The caller hands over a new
+/// snapshot when more words are locked; text that is already shown stays in
+/// place (so it can be selected and scrolled back through) and only the new
+/// part is appended. It follows the newest words only while scrolled to the end.
 @MainActor
 final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
     private let textView: NSTextView
@@ -21,6 +22,9 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
+        textView.minSize = .zero
+        // Classic layout: the document height is exact, so "at the end" is too.
+        _ = textView.layoutManager
         scroll.documentView = textView
 
         super.init(
@@ -29,7 +33,7 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        title = "quill — live transcript"
+        title = "Live transcript"
         isFloatingPanel = true
         level = .floating
         contentView = scroll
@@ -41,7 +45,8 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         let out = NSMutableAttributedString()
         let speakerFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let bodyFont = NSFont.systemFont(ofSize: 13)
-        for segment in segments {
+        for (index, segment) in segments.enumerated() {
+            if index > 0 { out.append(NSAttributedString(string: "\n\n", attributes: [.font: bodyFont])) }
             out.append(NSAttributedString(
                 string: "\(segment.speaker): ",
                 attributes: [
@@ -51,13 +56,30 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
                 ]
             ))
             out.append(NSAttributedString(
-                string: "\(segment.text)\n\n",
+                string: segment.text,
                 attributes: [.font: bodyFont, .foregroundColor: NSColor.labelColor]
             ))
         }
-        textView.textStorage?.setAttributedString(out)
-        textView.scrollToEndOfDocument(nil)
+        guard let storage = textView.textStorage, storage.string != out.string else { return }
+        let following = atEnd
+        if out.string.hasPrefix(storage.string) {
+            storage.append(out.attributedSubstring(from: NSRange(location: storage.length, length: out.length - storage.length)))
+        } else {
+            storage.setAttributedString(out)
+        }
+        if following { textView.scrollToEndOfDocument(nil) }
     }
+
+    /// The text on screen, for checks.
+    var shown: String { textView.string }
+
+    private var pinned = false
+    private var atEnd: Bool { textView.visibleRect.maxY >= textView.bounds.maxY - 24 }
+
+    // Resizing keeps the newest words in view when they were in view before.
+    func windowWillStartLiveResize(_ notification: Notification) { pinned = atEnd }
+    func windowDidResize(_ notification: Notification) { if pinned { textView.scrollToEndOfDocument(nil) } }
+    func windowDidEndLiveResize(_ notification: Notification) { pinned = false }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()
