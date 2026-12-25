@@ -117,11 +117,18 @@ private struct LiveTranscript: View {
     let segments: [Transcript.Segment]
     let status: LiveStatus
     @State private var following = true
+    /// When this view last scrolled to the newest words by itself.
+    @State private var pinned = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Position: Equatable {
         let offset: CGFloat
         let remaining: CGFloat
+    }
+
+    private func pin(_ proxy: ScrollViewProxy) {
+        pinned = Date()
+        proxy.scrollTo("latest", anchor: .bottom)
     }
 
     var body: some View {
@@ -161,22 +168,26 @@ private struct LiveTranscript: View {
                     if new.remaining < 8 {
                         // At the very end, however it got there.
                         following = true
+                    } else if Date().timeIntervalSince(pinned) < 0.3 {
+                        // Still settling after our own scroll, which can land a
+                        // little short while row heights are estimates. That is
+                        // not the reader leaving.
                     } else if abs(new.offset - old.offset) > 0.5 {
                         // The reader moved: keep following only near the end.
                         following = new.remaining < 60
                     } else if following {
                         // The transcript grew underneath: stay on the newest words.
-                        proxy.scrollTo("latest", anchor: .bottom)
+                        pin(proxy)
                     }
                 }
                 .onChange(of: segments, initial: true) {
-                    if following { proxy.scrollTo("latest", anchor: .bottom) }
+                    if following { pin(proxy) }
                 }
                 .overlay(alignment: .bottom) {
                     if !following {
                         Button {
                             following = true
-                            proxy.scrollTo("latest", anchor: .bottom)
+                            pin(proxy)
                         } label: {
                             Label("Jump to latest", systemImage: "arrow.down")
                                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)

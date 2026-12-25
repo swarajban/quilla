@@ -281,6 +281,8 @@ final class AppController {
         if starting { quitAfterStart = true; return false }
         if quitWait != nil { return false }
         stopSession()
+        // Every notepad with an edit still waiting, mounted in a view or not.
+        NotesStore.flushAll()
         guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit else {
             dictation.stop()
             return true
