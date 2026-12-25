@@ -68,6 +68,7 @@ private func defaults() -> UserDefaults {
         var choice = ProcessingChoice(values)
         #expect(choice.transcription == .xai && choice.summary == .xai && choice.keys == [.xai])
         #expect(choice.disclosure.contains("Audio goes to xAI") && choice.disclosure.contains("transcript goes to xAI"))
+        #expect(choice.disclosure.contains("meeting notes"))
 
         choice.summary = .anthropic
         #expect(choice.keys == [.xai, .anthropic])

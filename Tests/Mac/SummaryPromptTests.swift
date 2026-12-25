@@ -137,6 +137,10 @@ struct SummaryPromptTests {
         #expect(user.contains("<my_notes>\n# Harbor St pilot\n- pilot"))
         let shown = user.components(separatedBy: line.trimmingCharacters(in: .whitespaces)).count - 1
         #expect(shown > 100 && user.contains("\n[\(2_000 - shown) more lines of notes not shown]\n</my_notes>"))
+        let turns = SummaryPrompt.turns(request.transcript.segments)
+        let part = SummaryPrompt.partUser(request, parts: [turns], index: 0, all: turns)
+        #expect(SummaryPrompt.tokens(part) < SummaryPrompt.notesBudget + 600)
+        #expect(part.contains("\n[\(2_000 - shown) more lines of notes not shown]\n</my_notes>"))
         request.notes = "one line"
         #expect(SummaryPrompt.notes(request) == "one line")
     }

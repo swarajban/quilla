@@ -239,7 +239,10 @@ enum SummaryPrompt {
 
     /// The notes as quoted for the final summary, within the budget.
     static func notes(_ request: SummaryRequest) -> String {
-        let lines = clean(request.notes ?? "", lines: true).split(separator: "\n", omittingEmptySubsequences: false)
+        boundedNotes(clean(request.notes ?? "", lines: true).split(separator: "\n", omittingEmptySubsequences: false))
+    }
+
+    private static func boundedNotes(_ lines: [Substring]) -> String {
         var kept = [Substring](), size = 0
         for line in lines {
             size += tokens(String(line)) + 1
@@ -301,15 +304,15 @@ enum SummaryPrompt {
     /// go with the first part, so every note reaches exactly one reader.
     private static func notes(_ notes: String?, from: Int?, until: Int?) -> String {
         guard let notes else { return "" }
-        var kept = [String]()
+        var kept = [Substring]()
         for line in clean(notes, lines: true).split(separator: "\n", omittingEmptySubsequences: true) {
             if let at = stamp(line) {
-                if at * 1000 >= from ?? .min, at * 1000 < until ?? .max { kept.append(String(line)) }
+                if at * 1000 >= from ?? .min, at * 1000 < until ?? .max { kept.append(line) }
             } else if from == nil {
-                kept.append(String(line))
+                kept.append(line)
             }
         }
-        return kept.joined(separator: "\n")
+        return boundedNotes(kept)
     }
 
     /// Seconds for a line that starts with a `[m:ss]` or `[h:mm:ss]` time.

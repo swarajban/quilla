@@ -42,8 +42,8 @@ struct SummaryTemplateSettings: View {
                 Button("New Template…") { create() }.pointingHand()
                 Button("Show Templates Folder") { reveal() }.pointingHand()
             }
-            SettingsHint("A template is a plain text file: a “# Name” line, then the sections you want, in your own words. "
-                + "You can pick another one when you start a meeting. Custom instructions replace any template.")
+            SettingsHint("Choose another template when you start a meeting. Custom instructions override templates. "
+                + "When summaries are on, your provider receives the transcript and any meeting notes.")
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(Color.rust)
             }
