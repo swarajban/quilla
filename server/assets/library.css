@@ -144,6 +144,16 @@ h1 { font: 520 clamp(37px, 4vw, 53px)/1.08 var(--serif); letter-spacing: -.04em;
 .toolbar button[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
 #copy { margin-left: auto; font-size: 13px; font-weight: 470; }
 section { font-size: 16.5px; line-height: 1.75; color: var(--body); }
+#meeting-details:not(:empty) { background: var(--linen); border-radius: 12px; padding-inline: 16px; margin-bottom: 28px; }
+#meeting-details details + details { border-top: 1px solid var(--line); }
+#meeting-details summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+#meeting-details summary::marker { color: var(--accent); font-size: 12px; }
+#meeting-details summary span { margin-left: 8px; color: var(--muted); font-size: 14px; font-weight: 500; }
+#meeting-details ul { margin: 0; padding-left: 20px; }
+#meeting-details small { margin-top: 2px; font-size: 14px; }
+#meeting-details :is(p,li,small) { white-space: pre-wrap; }
+#meeting-details button { min-height: 44px; color: var(--accent); font-size: 14px; margin-bottom: 4px; }
+#meeting-details button:hover { text-decoration: underline; }
 #notes :is(h1,h2,h3,h4,h5,h6) {
   font: 570 26px/1.22 var(--serif); margin: 1.5em 0 .48em;
   letter-spacing: -.025em; color: var(--ink);
