@@ -13,30 +13,40 @@ enum AskText {
     ]
 
     /// Lowercased, accent-folded, lightly stemmed words with stopwords removed.
+    /// Works on bytes: a library's worth of transcripts goes through here
+    /// before the first library question is answered.
     static func tokens(_ text: String) -> [String] {
         var out = [String]()
-        var word = String.UnicodeScalarView()
+        var word = [UInt8]()
+        word.reserveCapacity(32)
         var ascii = true
         func flush() {
-            defer { word.removeAll(keepingCapacity: true); ascii = true }
             guard !word.isEmpty else { return }
-            var token = String(word)
-            if !ascii { token = token.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
-            token = stem(token)
-            if token.count > 1 || token.first?.isNumber == true, !stopwords.contains(token) { out.append(token) }
+            defer {
+                word.removeAll(keepingCapacity: true)
+                ascii = true
+            }
+            if !ascii {
+                let folded = String(decoding: word, as: UTF8.self).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                word = Array(folded.utf8)
+            }
+            stem(&word)
+            guard word.count > 1 || (48...57).contains(word[0]) else { return }
+            let token = String(decoding: word, as: UTF8.self)
+            if !stopwords.contains(token) { out.append(token) }
         }
         for scalar in text.unicodeScalars {
             let value = scalar.value
             if value < 128 {
                 if (97...122).contains(value) || (48...57).contains(value) {
-                    word.append(scalar)
+                    word.append(UInt8(value))
                 } else if (65...90).contains(value) {
-                    word.append(Unicode.Scalar(value + 32)!)
+                    word.append(UInt8(value + 32))
                 } else {
                     flush()
                 }
             } else if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
-                word.append(scalar)
+                word.append(contentsOf: String(scalar).utf8)
                 ascii = false
             } else {
                 flush()
@@ -46,18 +56,25 @@ enum AskText {
         return out
     }
 
+    private static let endings: [(suffix: [UInt8], longer: Int, drop: Int, add: [UInt8])] = [
+        (Array("ing".utf8), 5, 3, []), (Array("ion".utf8), 5, 3, []), (Array("ions".utf8), 6, 4, []),
+        (Array("ies".utf8), 4, 3, Array("y".utf8)), (Array("ed".utf8), 4, 2, []), (Array("es".utf8), 3, 2, []),
+    ]
+
     /// Enough stemming that "decisions" finds "decided" and "items" finds "item".
-    static func stem(_ word: String) -> String {
-        let count = word.utf8.count
-        if count > 5, word.hasSuffix("ing") { return String(word.dropLast(3)) }
-        if count > 5, word.hasSuffix("ion") { return String(word.dropLast(3)) }
-        if count > 6, word.hasSuffix("ions") { return String(word.dropLast(4)) }
-        if count > 4, word.hasSuffix("ies") { return String(word.dropLast(3)) + "y" }
-        if count > 4, word.hasSuffix("ed") { return String(word.dropLast(2)) }
-        if count > 3, word.hasSuffix("es") { return String(word.dropLast(2)) }
-        if count > 3, word.hasSuffix("s"), !word.hasSuffix("ss") { return String(word.dropLast()) }
-        if count > 4, word.hasSuffix("e") { return String(word.dropLast()) }
-        return word
+    static func stem(_ word: inout [UInt8]) {
+        let count = word.count
+        for ending in endings where count > ending.longer && word.suffix(ending.suffix.count).elementsEqual(ending.suffix) {
+            word.removeLast(ending.drop)
+            word += ending.add
+            return
+        }
+        guard let last = word.last else { return }
+        if count > 3, last == 115, word[count - 2] != 115 {
+            word.removeLast()
+        } else if count > 4, last == 101 {
+            word.removeLast()
+        }
     }
 }
 

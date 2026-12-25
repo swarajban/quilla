@@ -160,6 +160,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.paper.ignoresSafeArea())
+                .askPanel(library: library)
             }
         }
         .foregroundStyle(Color.type).tint(Color.rust)

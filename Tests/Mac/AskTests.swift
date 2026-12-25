@@ -62,65 +62,30 @@ struct AskFolder {
 }
 
 struct AskPolicyTests {
-    @Test(arguments: [
-        ("xai", "anthropic", SummaryDestination.anthropic, nil, AskAccess.allowed),
-        ("parakeet", "xai", .xai, nil, .allowed),
-        ("recordOnly", "disabled", .anthropic, nil, .excluded(.recordOnly)),
-        ("recordOnly", "anthropic", .anthropic, "anthropic", .excluded(.recordOnly)),
-        ("xai", "disabled", .anthropic, "anthropic", .excluded(.summariesOff)),
-        ("xai", "xai", .anthropic, "anthropic", .excluded(.pinned(to: .xai))),
-        ("xai", "anthropic", .xai, nil, .excluded(.pinned(to: .anthropic))),
-        ("xai", nil, .anthropic, nil, .unpinned),
-        (nil, nil, .anthropic, nil, .unpinned),
-        (nil, nil, .anthropic, "anthropic", .allowed),
-        (nil, nil, .anthropic, "xai", .unpinned),
-        (nil, nil, .xai, "anthropic", .unpinned),
-        ("recordOnly", nil, .anthropic, "anthropic", .excluded(.recordOnly)),
-        ("xai", "openai", .anthropic, "anthropic", .excluded(.unreadable)),
-        ("whisper", "anthropic", .anthropic, nil, .excluded(.unreadable)),
-        ("xai", "", .anthropic, "anthropic", .excluded(.unreadable)),
-        ("xai", "anthropic", .disabled, "anthropic", .excluded(.unreadable)),
-    ] as [(String?, String?, SummaryDestination, String?, AskAccess)])
-    func accessFollowsThePinnedPolicy(transcription: String?, summary: String?, provider: SummaryDestination,
-                                      consent: String?, expected: AskAccess) {
-        let meta = AskMeta(transcription: transcription, summary: summary)
-        #expect(AskAccess.decide(meta, provider: provider, consent: consent) == expected)
-    }
-
-    @Test func missingOrOddMetadataFailsClosed() throws {
-        let folder = try AskFolder()
-        defer { folder.clean() }
-        #expect(AskAccess.decide(nil, provider: .anthropic, consent: "anthropic") == .excluded(.unreadable))
-        let dir = try folder.meeting("plain")
-        #expect(AskMeta.read(in: dir) == AskMeta(transcription: "xai", summary: "anthropic"))
-        let legacy = try folder.meeting("legacy", transcription: nil, summary: nil)
-        #expect(AskMeta.read(in: legacy) == AskMeta())
-        // A pinned key holding something other than a string is not "unpinned".
-        let odd = try folder.meeting("odd")
-        try Data(#"{"summary_destination": null, "transcription_policy": 3}"#.utf8).write(to: odd.appendingPathComponent("meta.json"))
-        #expect(AskAccess.decide(AskMeta.read(in: odd), provider: .anthropic, consent: "anthropic") == .excluded(.unreadable))
-        try Data(#"{"summary_destination": true}"#.utf8).write(to: odd.appendingPathComponent("meta.json"))
-        #expect(AskAccess.decide(AskMeta.read(in: odd), provider: .anthropic, consent: "anthropic") == .excluded(.unreadable))
-        try Data("not json".utf8).write(to: odd.appendingPathComponent("meta.json"))
-        #expect(AskMeta.read(in: odd) == nil)
-        // A symlinked meta.json is not followed.
-        let linked = folder.root.appendingPathComponent("linked", isDirectory: true)
-        try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: linked.appendingPathComponent("meta.json"),
-                                                   withDestinationURL: dir.appendingPathComponent("meta.json"))
-        #expect(AskMeta.read(in: linked) == nil)
-    }
-
-    @Test func everyExclusionExplainsItself() {
-        let reasons: [AskAccess.Reason] = [.recordOnly, .summariesOff, .pinned(to: .xai), .unreadable]
-        for reason in reasons {
-            #expect(reason.explanation(provider: .anthropic).hasSuffix("."))
-            #expect(!reason.short.isEmpty)
-        }
-        #expect(AskAccess.Reason.pinned(to: .xai).explanation(provider: .anthropic).contains("xAI"))
-        #expect(AskAccess.Reason.pinned(to: .xai).explanation(provider: .anthropic).contains("Anthropic"))
+    /// Whether a meeting's text may be sent is MeetingPolicy's decision; Ask only words the counts and the provider state.
+    @Test func wordsExclusionsAndProviderStates() {
+        let refusals: [MeetingPolicy.Refusal] = [.recording, .interrupted, .unreadable, .recordOnly, .summariesOff, .pinned(to: "xai")]
+        #expect(Set(refusals.map(\.counted)).count == refusals.count)
+        #expect(MeetingPolicy.Refusal.pinned(to: "xai").counted == "recorded for xAI")
+        #expect(SummaryDestination.anthropic.askName == "Anthropic" && SummaryDestination.xai.askName == "xAI")
         #expect(AskProviderState.off.explanation != nil && AskProviderState.missingKey(.xai).explanation?.contains("xAI") == true)
         #expect(AskProviderState.ready(.xai, model: "m").explanation == nil)
+    }
+
+    @Test func asksMeetingPolicyAboutTheMeeting() throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        let scope = { (dir: URL) in AskMeetingScope(dir: dir, title: "t", started: Date()) }
+        #expect(scope(try folder.meeting("pinned")).access(provider: .anthropic) == .allowed(pinned: true))
+        #expect(scope(try folder.meeting("other")).access(provider: .xai) == .refused(.pinned(to: "anthropic")))
+        #expect(scope(try folder.meeting("off", transcription: "recordOnly", summary: "disabled")).access(provider: .anthropic) == .refused(.recordOnly))
+        let legacy = try folder.meeting("legacy", transcription: nil, summary: nil)
+        let ask = MeetingPolicy.Ask(dir: legacy, kind: .text, provider: "anthropic")
+        #expect(scope(legacy).access(provider: .anthropic) == .needsConsent(ask))
+        try MeetingPolicy.grant(ask)
+        #expect(scope(legacy).access(provider: .anthropic) == .allowed(pinned: false))
+        #expect(scope(legacy).access(provider: .xai) == .needsConsent(.init(dir: legacy, kind: .text, provider: "xai")))
+        #expect(AskFile.revision(in: legacy) == nil)
     }
 }
 
@@ -362,6 +327,22 @@ struct AskCitationTests {
             .text("Rows are held "), .cite(AskRef(turn: 4)), .text(" and doors open early "), .cite(AskRef(turn: 5)),
             .text(". Invented. See "), .cite(AskRef(meeting: 2, turn: 14)), .text(" and. A [draft] stays."),
         ])
+    }
+
+    @Test func copiesAnAnswerWithoutItsTags() {
+        let answer = "Rows are **held** [T4][T5].\n- Doors open early [M2.T14]\n- A [draft] stays"
+        #expect(AskMarkup.plain(answer) == "Rows are **held**.\n- Doors open early\n- A [draft] stays")
+    }
+
+    @Test func aCitationFindsItsTurnAfterTheTranscriptShifts() {
+        let dir = URL(fileURLWithPath: "/tmp/meeting")
+        let starts = [9_000, 18_600, 31_000, 41_000, 49_000]
+        #expect(AskJump(meeting: dir, turn: 3, startMs: 41_000).index(in: starts) == 3)
+        // The transcript was published again with a turn inserted earlier.
+        #expect(AskJump(meeting: dir, turn: 2, startMs: 41_000).index(in: starts) == 3)
+        // The exact start is gone: the nearest turn, never out of range.
+        #expect(AskJump(meeting: dir, turn: 9, startMs: 40_000).index(in: starts) == 3)
+        #expect(AskJump(meeting: dir, turn: 0, startMs: 0).index(in: []) == nil)
     }
 
     @Test func buildsBlocksForThePanel() {
