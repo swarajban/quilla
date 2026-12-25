@@ -44,7 +44,14 @@ private actor Batch: TranscriptionEngine {
     func prepare() {}
     func transcribe(_ audio: URL, diarize: Bool) throws -> [TranscriptSegment] {
         requests[audio.lastPathComponent] = diarize
-        return try XAISttEngine.segments(Data("{\"words\":\(words)}".utf8), diarize: diarize)
+        let segments = try XAISttEngine.segments(Data("{\"words\":\(words)}".utf8), diarize: diarize)
+        // The microphone carries the user's own words at those times. A
+        // word-for-word copy of the call would be speaker bleed, which the
+        // pipeline now leaves out.
+        guard audio.lastPathComponent.hasPrefix("mic") else { return segments }
+        return segments.enumerated().map {
+            TranscriptSegment(start: $1.start, end: $1.end, text: "own words \($0)", voice: $1.voice)
+        }
     }
     func release() {}
 }
