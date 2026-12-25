@@ -179,7 +179,7 @@ struct HomeView: View {
                 if connection != nil {
                     Button { showLibrary = true } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "books.vertical.fill").font(.title2).foregroundStyle(Color.pine)
+                            Image(systemName: "books.vertical.fill").font(.title2).foregroundStyle(Color.rust)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Browse library").font(.headline)
                                 Text("Search saved meetings from Mac and iPhone")

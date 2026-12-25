@@ -252,7 +252,7 @@ private struct ReadingLine: View {
                     .font(.headline).accessibilityAddTraits(.isHeader)
             } else if text.hasPrefix("- ") || text.hasPrefix("* ") {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("•").foregroundStyle(Color.pine)
+                    Text("•").foregroundStyle(Color.rust)
                     Text(String(text.dropFirst(2)))
                 }
             } else {
