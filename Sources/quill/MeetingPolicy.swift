@@ -150,6 +150,7 @@ enum MeetingPolicy {
     /// The person confirmed `ask`. Recorded in the meeting's consent.json,
     /// which only ever gains entries; nothing else in the folder changes.
     static func grant(_ ask: Ask) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try gate.withLock { _ in
             var json = consent(in: ask.dir) ?? [:]
             var kind = json[ask.kind.rawValue] as? [String: Any] ?? [:]

@@ -65,6 +65,7 @@ final class DictationController {
     /// without a daemon restart. If macOS kills the process on grant instead,
     /// the LaunchAgent's KeepAlive brings us right back.
     func start() {
+        guard !EngineAccess.browseOnly else { return }
         if Config.dictationHotkey() != "right_option" {
             log("dictation: unsupported hotkey — using right-option hold")
         }
