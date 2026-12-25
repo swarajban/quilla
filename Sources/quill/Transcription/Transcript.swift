@@ -24,6 +24,7 @@ struct Transcript: Codable, Equatable {
     var originalWrite: Date?
     var recordingRevision: UUID?
     var completedFiles: [String]?
+    var unreadableTracks: [String]?
 
     var voiceCount: Int { segments.compactMap(\.voice).max() ?? 0 }
 
@@ -72,6 +73,9 @@ struct Transcript: Codable, Equatable {
 
     private func rendered(title: String) -> String {
         var lines = ["# \(title)", "", "engine: \(engine) (\(model))", ""]
+        if let unreadableTracks, !unreadableTracks.isEmpty {
+            lines += ["> Partial transcript. Could not read: \(unreadableTracks.joined(separator: ", ")).", ""]
+        }
         for seg in segments {
             lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")
             lines.append("")

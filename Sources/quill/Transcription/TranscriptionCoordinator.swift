@@ -213,7 +213,6 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 guard try await transcribe(dir, policy: engines.policy()) else { continue }
-                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
                 log(dir, "transcription failed: \(error)")
@@ -263,6 +262,14 @@ actor TranscriptionCoordinator {
         if mirrorNotes(from: dir, revision: meta.revision, prior: prior) {
             WorkLedger.finish(.transcript, for: dir)
         }
+        if prepared == nil {
+            if transcript.unreadableTracks != nil {
+                notifyUser(title: "quill — partial transcript",
+                           body: "Some recovered audio was unreadable. Only the available tracks were transcribed.")
+            } else {
+                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
+            }
+        }
         return true
     }
 
@@ -283,6 +290,7 @@ actor TranscriptionCoordinator {
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
         var fresh = [Transcript.Segment]()
+        var unreadable = [String]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -293,7 +301,7 @@ actor TranscriptionCoordinator {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
                 log(dir, "missing track \(track.file)")
-                failed = true
+                if meta.recovered { unreadable.append(track.file) } else { failed = true }
                 continue
             }
             // One bad track (empty, truncated) shouldn't cost us the other's
@@ -312,6 +320,10 @@ actor TranscriptionCoordinator {
                     for segment in trackSegments { _ = labels.number(for: segment.voice) }
                 }
                 for gap in entry.gaps.sorted(by: { $0.from < $1.from }) {
+                    if meta.recovered, (MeetingRecovery.audioSeconds(audio) ?? 0) <= 0 {
+                        unreadable.append(track.file)
+                        break
+                    }
                     let key = "\(track.file):\(gap.from)-\(gap.to)"
                     do {
                         if let saved = progress.results[key] {
@@ -337,6 +349,14 @@ actor TranscriptionCoordinator {
                     progress.save(segments, for: track.file, in: dir)
                 } catch {
                     log(dir, "failed \(track.file): \(error)")
+                    if meta.recovered {
+                        switch error {
+                        case XAISttEngine.EngineError.unreadableAudio, ParakeetEngine.EngineError.unreadableAudio:
+                            unreadable.append(track.file)
+                            continue
+                        default: break
+                        }
+                    }
                     failed = true
                     continue
                 }
@@ -352,7 +372,7 @@ actor TranscriptionCoordinator {
                 )
             }
         }
-        guard !failed else { throw Incomplete.tracks }
+        guard !failed, unreadable.isEmpty || !fresh.isEmpty else { throw Incomplete.tracks }
         // Only what was transcribed just now is tidied; turns published by an
         // earlier leg stay exactly as they are.
         let cleaned = TranscriptCleanup.apply(fresh)
@@ -367,7 +387,8 @@ actor TranscriptionCoordinator {
             model: engine.model,
             created_at: ISO8601DateFormatter().string(from: Date()),
             segments: merged, meetTrackCount: meta.meet ? meta.tracks.count : nil,
-            recordingRevision: meta.revision, completedFiles: meta.tracks.map(\.file)
+            recordingRevision: meta.revision, completedFiles: meta.tracks.map(\.file).filter { !unreadable.contains($0) },
+            unreadableTracks: unreadable.isEmpty ? nil : unreadable
         )
     }
 
