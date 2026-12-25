@@ -83,6 +83,16 @@ private func styles(_ text: String) -> [String] {
     ])
 }
 
+@Test func searchWordsAreFoundInTheSummaryBlocks() {
+    let blocks = Markdown.blocks("## Decisions\n- **Keep** the screen low\n\n| Owner | Task |\n|---|---|\n| Ari | Café sound check |\n\nRain plan with the gallery.")
+    #expect(blocks.count == 4)
+    #expect(Markdown.first(holding: ["cafe"], in: blocks) == 2)
+    #expect(Markdown.first(holding: ["KEEP the"], in: blocks) == 1)
+    #expect(Markdown.first(holding: ["gallery", "decisions"], in: blocks) == 0)
+    #expect(Markdown.first(holding: [], in: blocks) == nil && Markdown.first(holding: ["zebra"], in: blocks) == nil)
+    #expect(Markdown.words(of: blocks[2]) == "Owner Task\nAri Café sound check")
+}
+
 @Test func inlineStylesLeaveOrdinaryPunctuationAlone() {
     #expect(styles("**Ari** will *confirm* `the_rig` ~~Friday~~ Thursday") ==
             ["b:Ari", " will ", "i:confirm", " ", "c:the_rig", " ", "s:Friday", " Thursday"])
@@ -227,12 +237,18 @@ Who signs off on the ~~Friday~~ Thursday sound check?
     #expect(runs.first { $0.0 == "https://example.com/p" }?.2 == URL(string: "https://example.com/p"))
     #expect(runs.filter { $0.2 != nil }.count == 1)
 
+    let marked = MarkdownText.styled("Keep the **screen** low, Screen two", marks: ["screen", ""])
+    let yellow = marked.runs.filter { $0[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] != nil }
+    #expect(yellow.map { String(marked[$0.range].characters) } == ["screen", "Screen"])
+    #expect(MarkdownText.styled("Keep the screen low").runs.allSatisfy { $0[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] == nil })
+
     guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
     let output = URL(fileURLWithPath: destination, isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     _ = NSApplication.shared
     let page = ScrollView {
-        MarkdownText(markdown: richSummary, redundantTitle: "Summary").padding(.horizontal, 48).padding(.vertical, 32)
+        MarkdownText(markdown: richSummary, redundantTitle: "Summary", marks: ["projector", "rain plan"])
+            .padding(.horizontal, 48).padding(.vertical, 32)
     }
     .frame(width: 780, height: 1080).background(Color.paper).foregroundStyle(Color.type).tint(Color.rust)
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 1080), styleMask: [.titled],
