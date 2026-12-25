@@ -42,7 +42,8 @@ private struct Unlisted {
     let dir = try fixture.folder("2026-08-06-0230p-team-sync", sidecar: sidecar)
     let before = try fixture.contents(dir)
     #expect(try await LocalMeeting.scan(fixture.root).isEmpty)
-    #expect(StreamingIndex.read(from: dir) == nil)
+    // The strict reader keeps everything before the torn tail too.
+    #expect(StreamingIndex.read(from: dir)?.values.reduce(0) { $0 + $1.words.count } == 8)
 
     let found = try #require(MeetingRecovery.candidates(in: fixture.root).first)
     #expect(found.dir == dir && found.audio == ["mic.caf", "system.caf"] && found.liveWords == 8 && !found.interrupted)
