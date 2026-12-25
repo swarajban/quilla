@@ -112,7 +112,7 @@ struct MacPointerChecks {
         try await Task.sleep(for: .milliseconds(200))
         check("Enabled Record")
         try await move("Search", 110, 166, .iBeam)
-        try await move("Meeting row", 115, 310)
+        try await move("Meeting row", 115, 330)
         library.select(library.results.last?.id)
         try await Task.sleep(for: .milliseconds(300))
         try await move("Scrolled meeting row", 120, 560)
