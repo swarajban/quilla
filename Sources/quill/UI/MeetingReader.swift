@@ -10,6 +10,7 @@ struct MeetingReader: View {
     private var document: LocalMeeting.Document? { library.document }
     private var processing: Bool { !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) }
     private var transcript: Bool { library.transcriptVisible }
+    private var notes: Bool { library.showNotes }
     private var segments: [Transcript.Segment] { library.segments }
 
     var body: some View {
@@ -34,7 +35,9 @@ struct MeetingReader: View {
                     Text("Showing the previous version. The resumed recording hasn’t finished processing.")
                         .foregroundStyle(Color.rust).padding(.top, 12)
                 }
-                if transcript {
+                if notes {
+                    NotesPane(dir: meeting.id).padding(.leading, 8 - inset).padding(.top, 8)
+                } else if transcript {
                     transcriptView
                 } else if let document, !document.summary.isEmpty {
                     ScrollView {
@@ -56,6 +59,7 @@ struct MeetingReader: View {
             .frame(maxWidth: .infinity)
         }
         .onChange(of: transcript) { library.copied = false }
+        .onChange(of: library.focusFind) { if library.focusFind { library.showNotes = false } }
         .onChange(of: library.isLive) { follow = true; library.copied = false }
         .task(id: library.isLive) { await player.load(library.isLive ? nil : meeting.id) }
         .onChange(of: library.live != nil || library.starting, initial: true) {
@@ -105,12 +109,16 @@ struct MeetingReader: View {
     private var actions: some View {
         HStack(spacing: 22) {
             if live == nil {
-                ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript) {
+                ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript && !notes) {
                     library.showTranscript = false
+                    library.showNotes = false
                 }
-                ReaderTab(name: "Transcript", symbol: "waveform", current: transcript) {
+                ReaderTab(name: "Transcript", symbol: "waveform", current: transcript && !notes) {
                     library.showTranscript = true
+                    library.showNotes = false
                 }
+                ReaderTab(name: "Notes", symbol: "square.and.pencil", current: notes) { library.showNotes = true }
+                    .help("Your own notes for this meeting")
             } else {
                 Label("Live transcript", systemImage: "waveform")
                     .foregroundStyle(Color.rust).fontWeight(.semibold)
@@ -143,6 +151,7 @@ struct MeetingReader: View {
             }
             .pointingHand().disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
             .help(transcript ? "Copy full transcript (⇧⌘C)" : "Copy summary (⇧⌘C)")
+            .opacity(notes ? 0 : 1).allowsHitTesting(!notes).accessibilityHidden(notes)
         }
         .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).frame(height: 44)
     }

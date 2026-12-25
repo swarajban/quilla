@@ -62,6 +62,8 @@ final class RecordingSession: @unchecked Sendable {
     // Resume support: a resumed session writes new track files into the
     // existing folder and appends to meta.json rather than replacing it.
     private let resumeOriginStart: Date?
+    /// Zero on the meeting's clock: transcript and note times count from here.
+    var timelineStart: Date { resumeOriginStart ?? startedAt }
     private let library: LibraryMeeting?
     private let marker: CaptureMarker
     /// What the ledger held for this folder before a resume replaced it.
