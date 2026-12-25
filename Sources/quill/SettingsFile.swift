@@ -22,12 +22,14 @@ struct SettingsFile {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ENOENT { return nil }
-            throw SettingsError.file
+            throw errno == ELOOP ? SettingsError.link : SettingsError.file
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-              info.st_nlink == 1 else { throw SettingsError.file }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
+            throw SettingsError.file
+        }
+        guard info.st_nlink == 1 else { throw SettingsError.link }
         return try handle.readToEnd() ?? Data()
     }
 

@@ -3,6 +3,7 @@ import Foundation
 enum SettingsError: String, Error {
     case malformed = "The configuration is malformed. Repair it outside Quilla, then reopen Settings."
     case file = "Can’t access the configuration safely. Check its permissions and try again."
+    case link = "The configuration is a link, or has a second name elsewhere. Quilla only edits a plain file of its own: change the original outside Quilla."
     case conflict = "Settings changed elsewhere. Close and reopen this window before saving."
     case busy = "Wait for recording, processing, sync or dictation to finish before saving."
     case credential = "Enter a key or token without spaces or control characters."

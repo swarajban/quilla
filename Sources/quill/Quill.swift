@@ -186,7 +186,7 @@ final class AppController {
             menuBar.showUnavailable()
             return
         }
-        library.failure = Config.problem()?.notice ?? Config.folders?.guidance
+        library.failure = DoctorReport.notice()
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
