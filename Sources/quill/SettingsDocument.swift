@@ -127,6 +127,30 @@ struct SettingsDocument {
         return source
     }
 
+    /// What this draft changes that only takes effect the next time Quilla
+    /// starts, in the words Settings uses to say so.
+    func restartReasons(_ draft: SettingsValues) -> [String] {
+        var reasons: [String] = []
+        if draft.recordings != initial.recordings || draft.bookmarks["recordings_dir"] != nil {
+            reasons.append("the recordings folder")
+        }
+        if sandboxed && (draft.notes != initial.notes || draft.bookmarks["notes_dir"] != nil) {
+            reasons.append("the folder for summary copies")
+        }
+        if draft.detection != initial.detection { reasons.append("meeting detection") }
+        if !sandboxed && (draft.dictate != initial.dictate || draft.hotkey != initial.hotkey) {
+            reasons.append("dictation")
+        }
+        return reasons
+    }
+
+    static func restartNotice(_ reasons: [String]) -> String {
+        let list = reasons.count < 2 ? reasons.joined()
+            : reasons.dropLast().joined(separator: ", ") + " and " + (reasons.last ?? "")
+        return list.prefix(1).uppercased() + list.dropFirst()
+            + (reasons.count == 1 ? " takes" : " take") + " effect the next time Quilla starts. Everything else is already in use."
+    }
+
     func save(_ draft: SettingsValues, currentMic: String?, idle: Bool, setMic: (String?) -> Void) throws -> Bool {
         guard draft != initial else { return false }
         guard idle else { throw SettingsError.busy }
