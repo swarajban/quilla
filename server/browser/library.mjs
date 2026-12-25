@@ -277,6 +277,32 @@ test("find phrases locally across transcript parts, wrap and clear without chang
   assert.deepEqual(requests, []);
 });
 
+test("short result previews and the opened reader both show late hits", async t => {
+  const text = `[0:03] Me: A new collection.\n${"[0:12] Studio: Collection. ".repeat(510)}\n[9:56] Me: Confirm the bindery reservation.`;
+  const page = await fixture(t, text, {
+    summary: `## Collection direction\n\n${"The first print run is on hold. ".repeat(10)}Review the **terracotta** cover at noon.`,
+  });
+  await page.fill("#query", "terracotta");
+  await page.waitForSelector("#results p mark");
+  const visible = await page.locator("#results p").first().evaluate(node => {
+    const match = node.querySelector("mark").getBoundingClientRect();
+    const preview = node.getBoundingClientRect();
+    return match.top >= preview.top && match.bottom <= preview.bottom + 1;
+  });
+  assert.ok(visible);
+  assert.doesNotMatch(await page.textContent("#results p"), /##|\*\*/);
+  await render(page, "snippet");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await render(page, "snippet-phone");
+  await page.fill("#query", "collection bindery");
+  await page.waitForSelector("#results a");
+  await page.click("#results a");
+  await page.waitForSelector("#words mark");
+  const hit = page.locator("#words mark", { hasText: "bindery" });
+  assert.ok((await hit.boundingBox()).y < 780);
+  assert.equal(await page.locator("#words mark").count(), 501);
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });

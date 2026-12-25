@@ -138,7 +138,7 @@ export function renderTranscript(words, item, { target, match, highlight, copyLi
       }
       body.replaceChildren(fragment);
     }
-    if (!active) highlight(body);
+    if (!active) highlight(body, match?.key);
   }
   paint();
   return finder.dispose;
