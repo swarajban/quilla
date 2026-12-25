@@ -45,6 +45,9 @@ Keychain protects storage, not a compromised running device.
    edit the title and optionally **Generate summary**. **Save to library** sends
    text and metadata, then removes the local draft after success. Returning to
    **Meetings** without saving keeps the draft under **On this iPhone**.
+   Search local drafts by title, summary or transcript without contacting
+   the server. The Share menu in a draft lets you send just its summary or
+   transcript to a destination you choose. Sharing does not remove the draft.
 6. Tap **Browse library** to request your saved meetings. Reading requires
    an updated server and a token explicitly enabled for library reads
    (`LIBRARY_DEVICE_TOKENS` instead of `DEVICE_TOKENS`). A write-only token

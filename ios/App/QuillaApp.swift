@@ -34,6 +34,10 @@ private struct RenderScene: View {
             Color.paper.ignoresSafeArea()
             if scene == "library" || scene == "reader" {
                 LibraryPreview(detail: scene == "reader")
+            } else if scene == "drafts" {
+                HomeView()
+            } else if scene == "review" {
+                MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
             } else if scene == "denied" {
                 let _ = recorder.previewDeniedPermission()
                 MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
@@ -123,6 +127,12 @@ struct HomeView: View {
             }
         }
         .task {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["QUILLA_RENDER"] == "drafts" {
+                hasKey = true
+                return
+            }
+            #endif
             do {
                 connection = try Keychain.connection()
                 hasKey = try Keychain.transcriptionKey() != nil
@@ -247,6 +257,15 @@ struct HomeView: View {
         .task(id: draftQuery) {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["QUILLA_RENDER"] == "drafts" {
+                drafts = DraftIndex(rows: [
+                    DraftRow(Meeting(title: "Garden walk", durationMs: 754000, interrupted: true)),
+                    DraftRow(Meeting(title: "Station signs", durationMs: 321000, syncPending: true))
+                ])
+                return
+            }
+            #endif
             do {
                 if !draftQuery.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
                 let result = try await store.index(query: draftQuery)
