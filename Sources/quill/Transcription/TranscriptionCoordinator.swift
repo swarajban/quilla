@@ -255,6 +255,7 @@ actor TranscriptionCoordinator {
         let completed = Set(previous?.completedFiles ?? (previous == nil ? [] : meta.legacyFiles))
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
+        var fresh = [Transcript.Segment]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -275,7 +276,7 @@ actor TranscriptionCoordinator {
             // not: a silent side (the system track of an in-person meeting)
             // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
-               meta.revision == nil || entry.finished,
+               (meta.revision == nil && !meta.recovered) || entry.finished,
                entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
@@ -314,7 +315,7 @@ actor TranscriptionCoordinator {
                 }
             }
             let offset = TimeInterval(track.offsetMs) / 1000
-            merged += segments.map {
+            fresh += segments.map {
                 let voice = remote ? labels.number(for: $0.voice) : nil
                 return Transcript.Segment(
                     speaker: remote ? Transcript.remote(voice) : track.speaker,
@@ -325,6 +326,13 @@ actor TranscriptionCoordinator {
             }
         }
         guard !failed else { throw Incomplete.tracks }
+        // Only what was transcribed just now is tidied; turns published by an
+        // earlier leg stay exactly as they are.
+        let cleaned = TranscriptCleanup.apply(fresh)
+        if cleaned.echoes > 0 {
+            log(dir, "marked \(cleaned.echoes) microphone segment(s) as probably repeating the other side (speaker bleed); nothing was removed")
+        }
+        merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }
 
         return Transcript(
@@ -569,6 +577,7 @@ struct SessionMeta {
 
     let tracks: [Track]
     let snapshot: Data
+    let recovered: Bool
     let meet: Bool
     let policy: TranscriptionPolicy?
     let summary: SummaryDestination
@@ -643,7 +652,8 @@ struct SessionMeta {
         let summary = (json["summary_destination"] as? String).flatMap(SummaryDestination.init(rawValue:))
         let revision = (json["recordingRevision"] as? String).flatMap(UUID.init(uuidString:))
         guard json["recordingRevision"] == nil || revision != nil else { throw MetaError.unreadable(url) }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true,
+        return SessionMeta(tracks: tracks, snapshot: data, recovered: json["recovered"] as? Bool == true,
+                           meet: json["google_meet"] as? Bool == true,
                            policy: policy, summary: summary ?? .disabled, revision: revision,
                            emptyTracks: Set(json["empty_tracks"] as? [String] ?? []),
                            legacyFiles: json["legacy_files"] as? [String] ?? [])

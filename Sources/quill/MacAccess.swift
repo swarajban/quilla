@@ -97,7 +97,8 @@ struct FolderAccess {
         if notesUnavailable {
             return "Notes mirroring paused. Choose the notes folder again in Settings → Recording, then restart Quilla."
         }
-        return stale ? "Renew folder access in Settings → Recording, then restart Quilla." : nil
+        // A stale bookmark still opened its folder; launch renews it quietly.
+        return nil
     }
 
     static func bookmark(_ url: URL) throws -> String {
