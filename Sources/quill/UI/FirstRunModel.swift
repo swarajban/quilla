@@ -64,8 +64,8 @@ enum Relaunch {
 
     @MainActor static func explain() {
         let alert = NSAlert()
-        alert.messageText = "Quilla couldn’t restart by itself"
-        alert.informativeText = "Quit Quilla and open it again to finish. Your settings are saved."
+        alert.messageText = "Restart Quilla later"
+        alert.informativeText = "Your settings are saved. Wait until recording, processing and sync have finished, then quit and reopen Quilla."
         alert.runModal()
     }
 
