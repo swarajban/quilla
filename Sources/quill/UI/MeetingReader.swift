@@ -118,6 +118,11 @@ struct MeetingReader: View {
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.rust)
             .buttonStyle(.plain)
             ReaderTitle(library: library, meeting: meeting, editable: live == nil && !library.readOnly)
+            if live == nil, let notice = document?.transcript?.partialNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Color.rust)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 17) {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
@@ -135,6 +140,13 @@ struct MeetingReader: View {
     }
 
     private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            actionRow
+            actionRow.labelStyle(.iconOnly)
+        }
+    }
+
+    private var actionRow: some View {
         HStack(spacing: 14) {
             if live == nil {
                 ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript && !notes) {
@@ -150,6 +162,7 @@ struct MeetingReader: View {
             } else {
                 Label("Live transcript", systemImage: "waveform")
                     .foregroundStyle(Color.rust).fontWeight(.semibold)
+                    .help("Live transcript").accessibilityLabel("Live transcript")
                 if live?.stream != nil {
                     Button(follow ? "Following live" : "Follow live",
                            systemImage: follow ? "checkmark.circle.fill" : "arrow.down.circle") {
@@ -167,6 +180,7 @@ struct MeetingReader: View {
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .pointingHand().help("Review Google Meet speaker names")
+                    .accessibilityLabel("Review Google Meet speaker names")
             }
             AskButton().labelStyle(.iconOnly)
             Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
@@ -180,6 +194,7 @@ struct MeetingReader: View {
             }
             .pointingHand().disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
             .help(transcript ? "Copy full transcript (⇧⌘C)" : "Copy summary (⇧⌘C)")
+            .accessibilityLabel(transcript ? "Copy full transcript" : "Copy summary")
             .opacity(notes ? 0 : 1).allowsHitTesting(!notes).accessibilityHidden(notes)
         }
         .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).frame(height: 44)
@@ -249,6 +264,7 @@ private struct ReaderTab: View {
         }
         .pointingHand().onHover { hovered = $0 }
         .padding(.horizontal, -7)
+        .help(name).accessibilityLabel(name)
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

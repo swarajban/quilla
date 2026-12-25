@@ -228,10 +228,13 @@ actor LibrarySync {
     func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
         guard CaptureMarker.state(in: dir) == .clear,
               try Data(contentsOf: dir.appendingPathComponent("meta.json")) == metadata else { return false }
+        if transcript.unreadableTracks != nil, ["transcript.json", "transcript.md", "transcript.previous.json"].contains(where: {
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
+        }) { throw CocoaError(.fileWriteFileExists) }
         let previous = Receipt.read(dir)
         prepare(dir)
         do {
-            try transcript.write(to: dir)
+            try transcript.write(to: dir, replacing: transcript.unreadableTracks == nil)
         } catch {
             if let previous {
                 previous.write(dir)

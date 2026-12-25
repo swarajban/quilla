@@ -85,9 +85,8 @@ enum MeetingWork {
         case .allowed, .needsConsent: break
         }
         let files = meta.tracks.map(\.file).filter { !meta.emptyTracks.contains($0) }
-        guard !files.isEmpty, files.allSatisfy({
-            FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
-        }) else { return .untranscribed(.missingAudio) }
+        let present = files.filter { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        guard !present.isEmpty, meta.recovered || present.count == files.count else { return .untranscribed(.missingAudio) }
         if case .needsConsent(let ask) = decision { return .untranscribed(.consent(ask)) }
         return .untranscribed(nil)
     }
