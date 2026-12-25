@@ -107,7 +107,26 @@ import Testing
     try await listed(first)
     #expect(first.trashNote(first.results[0]).contains("Trash") && !first.trashNote(first.results[0]).contains("web library"))
     try Data("{}".utf8).write(to: oldest.appendingPathComponent("library-sync.json"))
-    #expect(first.trashNote(first.results[0]).contains("web library"))
+    #expect(first.trashNote(first.results[0]).contains("Not removed: the copy already synced to your web library"))
+    let vault = fixture.root.appendingPathComponent(".vault", isDirectory: true)
+    try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: false)
+    first.notesMirror = { vault.appendingPathComponent("quill-summary-\($0).md") }
+    #expect(!first.trashNote(first.results[0]).contains("notes folder"))
+    let mirror = vault.appendingPathComponent("quill-summary-\(oldest.lastPathComponent).md")
+    try Data("mirrored".utf8).write(to: mirror)
+    #expect(first.trashNote(first.results[0]).hasSuffix("and the summary copy in your notes folder (\(mirror.lastPathComponent))."))
+    first.notesMirror = { _ in nil }
+    #expect(!first.trashNote(first.results[0]).contains("notes folder"))
+    first.notesMirror = { vault.appendingPathComponent("quill-summary-\($0).md") }
+
+    // Work the engine still has queued or in flight for a folder blocks the Trash; so does nothing else.
+    var forgotten = [String]()
+    first.removed = { forgotten.append($0.lastPathComponent) }
+    first.busy = { $0 == recent.lastPathComponent }
+    #expect(first.trashBlocker(first.results[1])?.contains("syncing") == true && first.trashBlocker(first.results[0]) == nil)
+    first.trash(recent)
+    #expect(FileManager.default.fileExists(atPath: recent.path) && forgotten.isEmpty)
+    first.busy = { _ in false }
 
     first.select(recent)
     first.resumable = recent
@@ -115,9 +134,9 @@ import Testing
     #expect(first.results.map(\.id) == [oldest, middle] && first.selection == middle && first.resumable == nil)
     #expect(!FileManager.default.fileExists(atPath: recent.path))
     #expect(FileManager.default.fileExists(atPath: trashed.appendingPathComponent(recent.lastPathComponent).path))
-    #expect(first.failure == nil)
+    #expect(first.failure == nil && forgotten == [recent.lastPathComponent])
     first.trash(middle)
-    #expect(first.selection == oldest)
+    #expect(first.selection == oldest && forgotten.count == 2)
     first.query = "canopy"
     try await listed(first)
     first.recycle = { _ in throw CocoaError(.fileWriteNoPermission) }
@@ -126,6 +145,8 @@ import Testing
     first.recycle = { try FileManager.default.removeItem(at: $0) }
     first.trash(oldest)
     #expect(first.results.isEmpty && first.selection == nil && first.sections.isEmpty)
+    // The notes-folder copy is named in the confirmation and never deleted by Quilla.
+    #expect(try Data(contentsOf: mirror) == Data("mirrored".utf8) && forgotten.count == 3)
     first.refresh()
     try await listed(first)
     #expect(first.results.isEmpty)

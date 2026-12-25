@@ -191,6 +191,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
                           run: { library.openFolder() }),
             PaletteAction(id: "refresh", title: "Refresh Meetings", symbol: "arrow.clockwise", keywords: "reload rescan",
                           run: { library.refresh() }),
+            PaletteAction(id: "reindex", title: "Rebuild Search Index", symbol: "arrow.triangle.2.circlepath",
+                          keywords: "reindex repair search", run: { library.rebuildIndex() }),
             PaletteAction(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,", keywords: "preferences",
                           run: { [weak self] in self?.openSettings() }),
         ]
@@ -215,8 +217,9 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             item.title = past?.pinned == true ? "Unpin Meeting" : "Pin Meeting"
             return editable != nil
         case #selector(trash):
-            // While a field is being typed in, ⌘⌫ belongs to the text.
-            return !(window?.firstResponder is NSText) && past.map { library.trashBlocker($0) == nil } ?? false
+            // ⌘⌫ belongs to whatever text is being typed, in this window or any other (Settings, the start panel).
+            let typing = NSApp.keyWindow?.firstResponder is NSText || window?.firstResponder is NSText
+            return !typing && past.map { library.trashBlocker($0) == nil } ?? false
         case #selector(copyContent):
             return window?.isKeyWindow == true && (library.transcriptVisible
                 ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)

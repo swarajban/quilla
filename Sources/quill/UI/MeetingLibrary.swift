@@ -186,6 +186,16 @@ final class MeetingLibrary {
     /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
     @ObservationIgnored var restoring: String?
     @ObservationIgnored var remember: (String?) -> Void = { _ in }
+    /// Whether the engine still has work queued or in flight for this folder (transcription waiting its
+    /// turn, an upload under way). Set by the app controller; such a meeting cannot be moved to the Trash.
+    @ObservationIgnored var busy: (String) -> Bool = { _ in false }
+    /// Called after a meeting left the library because the user moved it to the Trash or its folder was
+    /// removed in Finder, so whoever remembers that folder (the meeting offered for Resume) can forget it.
+    @ObservationIgnored var removed: (URL) -> Void = { _ in }
+    /// Where this meeting's summary is mirrored in the notes folder, when one is configured.
+    @ObservationIgnored var notesMirror: (String) -> URL? = { folder in
+        Config.notesDir()?.appendingPathComponent("quill-summary-\(folder).md")
+    }
     /// Called after the user renames a meeting or clears its rename, with its folder and the title now shown,
     /// for whoever mirrors titles elsewhere. Never called for automatic title changes.
     @ObservationIgnored var titleChanged: (URL, String) -> Void = { _, _ in }
@@ -217,6 +227,7 @@ final class MeetingLibrary {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var indexTask: Task<Void, Never>?
+    @ObservationIgnored private var repaired = false
     /// Passes of the search index still under way; search results may be incomplete until it is zero.
     private(set) var indexing = 0
     @ObservationIgnored private let index: LibraryIndex?
@@ -377,14 +388,22 @@ final class MeetingLibrary {
         if !meeting.interrupted, processing.contains(meeting.id.lastPathComponent) {
             return "Wait until this meeting has finished processing."
         }
+        if busy(meeting.id.lastPathComponent) { return "Wait until this meeting has finished processing and syncing." }
         return nil
     }
 
-    /// What moving this meeting to the Trash takes with it, for the confirmation.
+    /// What moving this meeting to the Trash takes with it and, plainly, what it leaves behind.
     func trashNote(_ meeting: LocalMeeting) -> String {
-        let synced = !MeetingSidecar.missing("library-sync.json", in: meeting.id)
+        let folder = meeting.id.lastPathComponent
+        var stays = [String]()
+        if !MeetingSidecar.missing("library-sync.json", in: meeting.id) {
+            stays.append("the copy already synced to your web library, which connected agents can still read")
+        }
+        if let mirror = notesMirror(folder), !MeetingSidecar.missing(mirror.lastPathComponent, in: mirror.deletingLastPathComponent()) {
+            stays.append("the summary copy in your notes folder (\(mirror.lastPathComponent))")
+        }
         return "Its recording, transcript, summary and notes move to the Trash together. You can put them back from the Trash in Finder."
-            + (synced ? " This only removes it from this Mac: the copy already synced to your web library is not removed." : "")
+            + (stays.isEmpty ? "" : " Not removed: \(stays.joined(separator: ", and ")).")
     }
 
     /// Move a meeting's whole folder to the Trash. Only ever called for one
@@ -444,6 +463,7 @@ final class MeetingLibrary {
             select(next?.id)
         }
         reindex()
+        removed(dir)
         return true
     }
 
@@ -485,10 +505,35 @@ final class MeetingLibrary {
         indexing += 1
         indexTask = Task(priority: .utility) {
             await earlier?.value
-            let changed = (try? await index.sync(list, only: folders)) ?? false
+            var changed = false
+            do {
+                changed = try await index.sync(list, only: folders)
+            } catch is CancellationError {
+            } catch {
+                // A cache that went bad after it was opened is emptied and read again, once per launch,
+                // rather than leaving search on the slow path for good.
+                if !repaired {
+                    repaired = true
+                    if (try? await index.reset()) != nil { changed = (try? await index.sync(list)) ?? false }
+                }
+            }
             if changed || previews.isEmpty, let lines = try? await index.previews(), lines != previews { previews = lines }
             indexing -= 1
         }
+    }
+
+    /// Throw the search index away and read every meeting again. Only on request; the index is a cache.
+    func rebuildIndex() {
+        guard let index else { return }
+        let earlier = indexTask
+        indexing += 1
+        indexTask = Task(priority: .utility) {
+            await earlier?.value
+            try? await index.reset()
+            indexing -= 1
+        }
+        reindex()
+        if !term.isEmpty { search() }
     }
 
     func search() {
