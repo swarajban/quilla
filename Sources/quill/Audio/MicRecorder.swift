@@ -50,6 +50,11 @@ final class MicRecorder: @unchecked Sendable {
     private var livenessFrames = 0
     private var livenessPeak: Float = 0
     private var livenessSettled = false
+    /// Live-transcription audio held back until the liveness check decides
+    /// this capture is the real one. If it restarts raw, the file starts over
+    /// at possibly another sample rate, and a stream that had already been
+    /// fed would keep the abandoned second and the old rate on its clock.
+    private var heldForSink: [Data] = []
     /// Set when the zero-frame watchdog trips: skip the menu selection and
     /// bind the system default instead — a dead selected device must never
     /// silently cost a meeting's mic track.
@@ -382,6 +387,7 @@ final class MicRecorder: @unchecked Sendable {
             livenessFrames = 0
             livenessPeak = 0
             livenessSettled = false
+            heldForSink = []
             installVoiceTap(on: input, format: monoFormat)
         } else {
             try installRawTap(on: input, inputFormat: inputFormat, monoFormat: monoFormat)
@@ -438,7 +444,13 @@ final class MicRecorder: @unchecked Sendable {
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
             }
             if let sink = self.pcm16Sink, let pcm = Self.int16Data(from: buffer) {
-                sink(pcm)
+                if self.livenessSettled {
+                    for held in self.heldForSink { sink(held) }
+                    self.heldForSink = []
+                    sink(pcm)
+                } else {
+                    self.heldForSink.append(pcm)
+                }
             }
         }
     }
@@ -506,6 +518,7 @@ final class MicRecorder: @unchecked Sendable {
         firstBufferAt = nil
         // The silent second is discarded with its file; the track starts over.
         framesWritten = 0
+        heldForSink = []
         if let url {
             try? FileManager.default.removeItem(at: url)
         }

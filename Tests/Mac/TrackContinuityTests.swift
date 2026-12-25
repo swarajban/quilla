@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import quill
@@ -87,4 +88,35 @@ import Testing
     var nothing = [Float]()
     [Float]().withUnsafeBufferPointer { idle.process($0, into: &nothing) }
     #expect(nothing.isEmpty && MonoResampler(from: 0, to: 48_000).step == 1)
+}
+
+/// Not an assertion about Quilla's code: a measurement, printed into the
+/// test log, of whether an AAC track that was never closed can be read back.
+/// That is the state a crash leaves, and what Interrupted recordings and
+/// recovery depend on. Look for the "UNFINALIZED-TRACK" line in the job log.
+@Test func unfinalizedTrackReadbackIsMeasured() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("quilla-probe-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000.0, AVNumberOfChannelsKey: 1]
+    let writer = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096))
+    buffer.frameLength = 4_096
+    for block in 0..<352 {
+        for frame in 0..<4_096 {
+            buffer.floatChannelData?[0][frame] = Float(sin(Double(block * 4_096 + frame) * 440 * 2 * Double.pi / 48_000)) * 0.25
+        }
+        try writer.write(from: buffer)
+    }
+    // Still open: nothing has finalized the file.
+    let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    let seconds: Double
+    do {
+        let reader = try AVAudioFile(forReading: url)
+        seconds = Double(reader.length) / reader.processingFormat.sampleRate
+    } catch {
+        seconds = -1
+    }
+    print("UNFINALIZED-TRACK written=30.0s bytesOnDisk=\(bytes) readableSeconds=\(seconds)")
+    withExtendedLifetime(writer) {}
 }
