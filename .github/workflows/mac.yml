@@ -4,9 +4,12 @@ on:
   pull_request:
     paths:
       - .github/workflows/mac.yml
+      - .github/scripts/warnings.sh
       - Package.swift
       - Package.resolved
-      - bin/**
+      - bin/package-app.sh
+      - bin/replace-app.swift
+      - bin/Quilla.icns
       - Sources/**
       - Tests/**
       - macos/**
@@ -28,7 +31,9 @@ concurrency:
 
 # One job on purpose: hosted Macs are slow to arrive, so every pull request waits for one runner, not three.
 # The app steps run for package, source, test and packaging-script changes; the distribution steps run for
-# anything the native Mac project builds. A push to master only refreshes the dependency cache.
+# anything the native Mac project builds. A source change is archived once, by the staged rehearsal; the
+# direct archive of the checked-in project runs only when the project, its packages or this workflow change.
+# A push to master only refreshes the dependency cache.
 jobs:
   mac:
     # GitHub hands out macOS 15 and macOS 26 runners from separate pools, and either one alone leaves jobs
@@ -54,20 +59,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
-          app=true distribution=true
+          app=true distribution=true project=true
           if [[ -z "$PULL_REQUEST" ]]; then
-            distribution=false
+            distribution=false project=false
           elif gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate \
               --jq '.[] | .filename, (.previous_filename // empty) | select(endswith(".md") | not)' \
               > "$RUNNER_TEMP/changed"; then
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|bin/|Sources/|Tests/)' \
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|bin/(package-app\.sh|replace-app\.swift|Quilla\.icns)$|Sources/|Tests/)' \
               "$RUNNER_TEMP/changed" || app=false
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
               "$RUNNER_TEMP/changed" || distribution=false
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|macos/|bin/Quilla\.icns$)' \
+              "$RUNNER_TEMP/changed" || project=false
           fi
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
-          echo "App checks: $app. Distribution checks: $distribution."
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+          echo "App checks: $app. Distribution checks: $distribution. Direct project archive: $project."
       - name: Check Mac provisioning rules and Xcode Cloud hooks with synthetic profiles and installers
         if: steps.changes.outputs.distribution == 'true'
         run: python3 -B -m unittest -v macos.test_verify macos.test_cloud macos.test_encryption macos.test_notes
@@ -95,19 +103,24 @@ jobs:
           key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
       - name: Build and smoke-test quill
         if: steps.changes.outputs.app == 'true'
+        shell: bash
         run: |
-          swift build --only-use-versions-from-resolved-file --product quill
+          swift build --only-use-versions-from-resolved-file --product quill 2>&1 | tee "$RUNNER_TEMP/build.log"
           .build/debug/quill --help
           .build/debug/quill run --help | grep -F -- --background
           plutil -lint Sources/quill/Info.plist
           iconutil -c iconset bin/Quilla.icns -o "$RUNNER_TEMP/Quilla.iconset"
       - name: Test Meet speakers and the native Mac library
         if: steps.changes.outputs.app == 'true'
+        shell: bash
         env:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
         run: |
-          swift test --only-use-versions-from-resolved-file
+          swift test --only-use-versions-from-resolved-file 2>&1 | tee "$RUNNER_TEMP/test.log"
           test -s "$QUILL_RENDER_DIR/interrupted.png"
+      - name: Stop on compiler warnings in the app’s sources
+        if: steps.changes.outputs.app == 'true'
+        run: .github/scripts/warnings.sh "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/test.log"
       - name: Exercise native pointer tracking in an active Mac window
         if: steps.changes.outputs.app == 'true'
         timeout-minutes: 2
@@ -160,7 +173,7 @@ jobs:
           path: ${{ runner.temp }}/mac-library/*.png
           if-no-files-found: error
           retention-days: 3
-      - name: Discover and archive the checked-in Mac project without signing
+      - name: Discover the checked-in Mac project
         if: steps.changes.outputs.distribution == 'true'
         shell: bash
         run: |
@@ -184,11 +197,19 @@ jobs:
           jq -e --arg team "$team" --arg bundle "$bundle" '
             .DEVELOPMENT_TEAM == $team and .CODE_SIGN_STYLE == "Automatic" and
             .PRODUCT_BUNDLE_IDENTIFIER == $bundle' "$RUNNER_TEMP/settings.json"
+      - name: Archive the checked-in Mac project directly without signing
+        if: steps.changes.outputs.project == 'true'
+        shell: bash
+        run: |
+          project=macos/Quilla.xcodeproj
+          lock="$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          bundle=com.swarajban.quilla.ios
           archive="$RUNNER_TEMP/Direct.xcarchive"
           xcodebuild -quiet -project "$project" -scheme QuillaMac \
             -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/DirectDerivedData" -archivePath "$archive" \
-            CODE_SIGNING_ALLOWED=NO archive
+            CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee "$RUNNER_TEMP/direct-archive.log"
+          .github/scripts/warnings.sh "$RUNNER_TEMP/direct-archive.log"
           git diff --exit-code HEAD -- Package.resolved "$lock"
           app="$archive/Products/Applications/Quilla.app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$bundle"
@@ -197,8 +218,11 @@ jobs:
           lipo "$app/Contents/MacOS/Quilla" -verify_arch arm64
       - name: Rehearse staged archive and installer layout with a synthetic bundle override
         if: steps.changes.outputs.distribution == 'true'
+        shell: bash
         run: |
-          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER" com.example.quilla
+          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER" com.example.quilla 2>&1 |
+            tee "$RUNNER_TEMP/rehearsal.log"
+          .github/scripts/warnings.sh "$RUNNER_TEMP/rehearsal.log"
           app="$RUNNER_TEMP/QuillaMac/rehearsal/Quilla.app"
           "$app/Contents/MacOS/Quilla" run --help | grep -F -- --background
           iconutil -c iconset "$app/Contents/Resources/Quilla.icns" -o "$RUNNER_TEMP/Rehearsal.iconset"
