@@ -8,6 +8,8 @@ import Observation
 final class LiveSignals {
     static let shared = LiveSignals()
 
+    /// The recording's elapsed time as shown everywhere, such as "12:34".
+    var elapsed = "0:00"
     /// Meter values, 0…1.
     var microphone: Float = 0
     var system: Float = 0
@@ -17,6 +19,6 @@ final class LiveSignals {
     @ObservationIgnored var keepRecording: () -> Void = {}
 
     func reset() {
-        (microphone, system, stopsIn) = (0, 0, nil)
+        (microphone, system, stopsIn, elapsed) = (0, 0, nil, "0:00")
     }
 }

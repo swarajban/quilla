@@ -183,6 +183,7 @@ final class AppController {
     // ever asks; the menu-bar blink and the prompt are how it asks.
     private var detector = MeetingDetector()
     private let prompt = MeetingPrompt()
+    private let pill = RecordingPill()
 
     init(root: URL, ready: Bool) {
         self.root = root
@@ -231,6 +232,11 @@ final class AppController {
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
         LiveSignals.shared.keepRecording = { [weak self] in self?.keepRecording() }
+        menuBar.pillEnabled = { RecordingPill.enabled }
+        menuBar.onTogglePill = { [weak self] in
+            RecordingPill.enabled.toggle()
+            self?.showPillIfWanted()
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -505,6 +511,7 @@ final class AppController {
         status.quitsWhenDone = false
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
+        showPillIfWanted()
         ticker = Self.every(1) { [weak self] in self?.tick() }
         levelTimer = Self.every(0.1) { [weak self] in self?.readLevels() }
         if session?.streaming != nil {
@@ -523,6 +530,17 @@ final class AppController {
         }
         RunLoop.main.add(timer, forMode: .common)
         return timer
+    }
+
+    /// The optional always-on-top indicator, while a recording is in progress.
+    private func showPillIfWanted() {
+        guard session != nil, RecordingPill.enabled else { return pill.close() }
+        pill.show(
+            stop: { [weak self] in self?.stopSession() },
+            open: { [weak self] in
+                self?.onShow?()
+                if let live = self?.library.live { self?.library.select(live.meeting.id) }
+            })
     }
 
     private func readLevels() {
@@ -739,6 +757,7 @@ final class AppController {
         (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
         menuBar.showLevels(microphone: 0, system: 0)
         LiveSignals.shared.reset()
+        pill.close()
         menuBar.setBlinking(false)
         (status.stream, status.quiet, status.stopsIn) = (nil, false, nil)
         status.phase = saved ? .finishing : .idle
@@ -813,6 +832,7 @@ final class AppController {
         status.stream = session.streaming?.stateDescription
         status.phase = .recording(seconds: Int(Date().timeIntervalSince(session.startedAt)))
         library.live?.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
+        LiveSignals.shared.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         library.live?.stream = session.streaming?.stateDescription
         refreshLiveTranscript()
     }
