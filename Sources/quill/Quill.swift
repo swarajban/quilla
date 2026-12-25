@@ -219,6 +219,20 @@ final class AppController {
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
+        library.removed = { [weak self] dir in
+            guard let self, self.resumable?.dir.standardizedFileURL == dir.standardizedFileURL else { return }
+            self.resumable = nil
+            self.library.resumable = nil
+        }
+        library.busy = { [weak self] name in
+            guard let self else { return true }
+            return self.pendingTasks > 0 || self.transcription.isProcessing ||
+                ActiveCaptures.contains(self.root.appendingPathComponent(name, isDirectory: true))
+        }
+        library.titleChanged = { [transcription] dir, _ in
+            let title = Notify.title(of: dir)
+            Task { await transcription.titleChanged(dir, to: title) }
+        }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
         Notify.register(category: Self.silenceCategory, action: "keepRecording", title: "Keep Recording") { [weak self] _ in
