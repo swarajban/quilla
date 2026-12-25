@@ -65,7 +65,7 @@ final class RecordingSession: @unchecked Sendable {
     /// Zero on the meeting's clock: transcript and note times count from here.
     var timelineStart: Date { resumeOriginStart ?? startedAt }
     private let library: LibraryMeeting?
-    private let marker: CaptureMarker
+    private var marker: CaptureMarker
     /// What the ledger held for this folder before a resume replaced it.
     private let priorWork: WorkLedger.Entry?
     /// Marks this folder as being recorded for as long as capture lasts.
@@ -235,6 +235,7 @@ final class RecordingSession: @unchecked Sendable {
             streaming = stream
         }
         do {
+            try marker.pin(.init(audio: policy.rawValue, text: summary.rawValue), in: dir)
             try system.start(writingTo: dir.appendingPathComponent(systemFile))
             try mic.start(writingTo: dir.appendingPathComponent(micFile))
         } catch {
