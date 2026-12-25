@@ -65,6 +65,18 @@ private struct Meeting {
     #expect(kept.tick() == .speaking)
 }
 
+@Test func missingBuffersDoNotEraseQuietAudioOrAdvanceTheCountdown() {
+    var meeting = Meeting()
+    #expect(meeting.pass(260) == .stopping(in: 40))
+    meeting.clock += 600
+    #expect(meeting.tick(0) == .stopping(in: 40))
+    for _ in 0..<600 {
+        meeting.clock += 1
+        #expect(meeting.tick(0) == .stopping(in: 40))
+    }
+    #expect(meeting.pass(40) == .stop)
+}
+
 @Test func sleepIsNotSilence() {
     var meeting = Meeting()
     #expect(meeting.pass(10) == .speaking)

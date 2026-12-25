@@ -10,12 +10,14 @@ struct LiveStatus: Equatable, Sendable {
     let detail: String?
     let tone: Tone
 
-    init(stream: String?, quiet: Bool, stopsIn: Int? = nil) {
+    init(stream: String?, quiet: Bool, stopsIn: Int? = nil, recordOnly: Bool = false) {
         let later = "Audio is still recording. Anything missed is filled in after you stop."
-        if let stopsIn {
+        if recordOnly {
+            (text, detail, tone) = ("Recording audio only", "Transcription is off. Your notes stay on this Mac.", .steady)
+        } else if let stopsIn {
             (text, detail, tone) = ("Stopping in \(RecorderStatus.clock(stopsIn))", "There has been no sound for a while.", .attention)
         } else if quiet {
-            (text, detail, tone) = ("Quiet for a while", "If it stays silent, Quilla counts down before it stops.", .attention)
+            (text, detail, tone) = ("Quiet for a while", "Check your microphone if someone is speaking.", .attention)
         } else {
             switch stream {
             case nil: (text, detail, tone) = ("Recording audio", "The transcript is written after you stop.", .steady)

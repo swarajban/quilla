@@ -6,7 +6,9 @@ struct LiveMeetingView: View {
     let live: MeetingLibrary.Live
 
     private let signals = LiveSignals.shared
-    private var status: LiveStatus { LiveStatus(stream: live.stream, quiet: live.quiet, stopsIn: signals.stopsIn) }
+    private var status: LiveStatus {
+        LiveStatus(stream: live.stream, quiet: live.quiet, stopsIn: signals.stopsIn, recordOnly: signals.recordOnly)
+    }
 
     var body: some View {
         content.onChange(of: library.focusFind, initial: true) { library.focusFind = false }
@@ -24,7 +26,7 @@ struct LiveMeetingView: View {
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 0) {
-                        title("Live transcript", symbol: "waveform").padding(.leading, 22)
+                        title(signals.recordOnly ? "Audio" : "Live transcript", symbol: "waveform").padding(.leading, 22)
                         state.padding(.horizontal, 22).padding(.bottom, 10)
                         LiveTranscript(segments: live.segments, status: status)
                     }

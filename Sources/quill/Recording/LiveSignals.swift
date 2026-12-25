@@ -7,6 +7,7 @@ import Observation
 @MainActor @Observable
 final class LiveSignals {
     static let shared = LiveSignals()
+    var recordOnly = false
 
     /// Meter values, 0…1.
     var microphone: Float = 0
@@ -17,6 +18,7 @@ final class LiveSignals {
     @ObservationIgnored var keepRecording: () -> Void = {}
 
     func reset() {
+        recordOnly = false
         (microphone, system, stopsIn) = (0, 0, nil)
     }
 }

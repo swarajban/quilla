@@ -7,6 +7,9 @@ import Testing
     #expect(LiveStatus(stream: "live", quiet: false).text == "Transcribing live")
     #expect(LiveStatus(stream: "live", quiet: false).detail == nil)
     #expect(LiveStatus(stream: nil, quiet: false).detail == "The transcript is written after you stop.")
+    let audioOnly = LiveStatus(stream: nil, quiet: false, recordOnly: true)
+    #expect(audioOnly.text == "Recording audio only")
+    #expect(audioOnly.detail?.contains("Transcription is off") == true)
     #expect(LiveStatus(stream: "off", quiet: false).tone == .waiting)
     for stream in ["degraded", "reconnecting…", "anything new"] {
         let status = LiveStatus(stream: stream, quiet: false)
