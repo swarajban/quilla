@@ -120,6 +120,19 @@ struct SummaryPromptTests {
         #expect(quoted.contains("Invited: A B"))
     }
 
+    @Test func aPastedDocumentInTheNotesIsCutAtALineNotSentWhole() {
+        var request = SummaryFixtures.request(SummaryFixtures.customer)
+        let line = "- " + String(repeating: "pilot ", count: 20)
+        request.notes = (["# Harbor St pilot"] + Array(repeating: line, count: 2_000)).joined(separator: "\n")
+        let user = SummaryPrompt.user(request, turns: SummaryPrompt.turns(request.transcript.segments))
+        #expect(SummaryPrompt.tokens(user) < SummaryPrompt.notesBudget + 600)
+        #expect(user.contains("<my_notes>\n# Harbor St pilot\n- pilot"))
+        let shown = user.components(separatedBy: line.trimmingCharacters(in: .whitespaces)).count - 1
+        #expect(shown > 100 && user.contains("\n[\(2_000 - shown) more lines of notes not shown]\n</my_notes>"))
+        request.notes = "one line"
+        #expect(SummaryPrompt.notes(request) == "one line")
+    }
+
     @Test func tokenEstimatesCoverLatinAndCJKText() {
         #expect(SummaryPrompt.tokens("") == 0)
         #expect(SummaryPrompt.tokens(String(repeating: "a", count: 400)) == 100)
@@ -171,5 +184,33 @@ struct SummaryPromptTests {
         }
         #expect(SummaryPrompt.stamp("[1:02:10] late") == 3730 && SummaryPrompt.stamp("[x] task") == nil)
         #expect(SummaryPrompt.stamp("[ ] box") == nil && SummaryPrompt.stamp("[12] twelve") == nil)
+    }
+
+    @Test func everySampleCanBePreviewedWithoutSendingAnything() throws {
+        #expect(SummarySamples.all.map(\.id) == ["customer", "standup", "spanish", "sound-check", "hostile"])
+        for sample in SummarySamples.all {
+            let request = SummarySamples.request(sample, template: .general, notes: true, destination: .xai, model: "synthetic")
+            let preview = SummarySamples.preview(request)
+            #expect(preview.hasPrefix("===== instructions =====\n" + SummaryPrompt.role))
+            #expect(preview.contains("===== meeting =====\nMeeting date: ") && preview.contains("<transcript>\n[0:00] You: "))
+            #expect(preview.contains("<my_notes>") == (sample.notes != nil))
+            #expect(preview.hasSuffix("tokens in, 1 request(s)"))
+        }
+        #expect(SummarySamples.sample("customer")?.segments == SummaryFixtures.customer && SummarySamples.sample("nope") == nil)
+    }
+
+    @Test func aReplyIsReportedTheWayTheAppWillShowIt() {
+        let cleaned = SummaryMarkdown.clean(SummaryFixtures.customerReply, titled: true)
+        let report = SummarySamples.report(
+            .init(text: cleaned.body, provider: "xai", model: "synthetic", title: cleaned.title, truncated: true), seconds: 3.26)
+        #expect(report.hasPrefix("===== title =====\nHarbor Street pilot and ledger sync\n\n===== summary.md =====\n## Summary\n"))
+        #expect(report.contains("""
+        ===== action items the app will show =====
+        - [You] Send the draft ledger sync spec — due Tuesday
+        - [You] Ask the hardware team whether the scanners work in the cold room
+        - [no owner] Paste-free export for Mina
+        """))
+        #expect(report.hasSuffix("===== run =====\nxai/synthetic, 3.3 s, 1 request part(s), CUT SHORT at the output limit"))
+        #expect(SummarySamples.report(.init(text: "Plain.", provider: "xai", model: "m"), seconds: 1).contains("(none)\n\n===== summary.md"))
     }
 }

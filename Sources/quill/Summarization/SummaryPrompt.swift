@@ -205,7 +205,7 @@ enum SummaryPrompt {
     static func user(_ request: SummaryRequest, turns: [Turn]) -> String {
         var blocks = [header(request, turns: turns)]
         if let context = context(request.context) { blocks.append(context) }
-        if hasNotes(request) { blocks.append(block("my_notes", clean(request.notes ?? "", lines: true))) }
+        if hasNotes(request) { blocks.append(block("my_notes", notes(request))) }
         blocks.append(block("transcript", turns.map(\.line).joined(separator: "\n")))
         return blocks.joined(separator: "\n\n")
     }
@@ -225,12 +225,29 @@ enum SummaryPrompt {
     static func combineUser(_ request: SummaryRequest, parts: [[Turn]], notes: [String], all: [Turn]) -> String {
         var blocks = [header(request, turns: all)]
         if let context = context(request.context) { blocks.append(context) }
-        if hasNotes(request) { blocks.append(block("my_notes", clean(request.notes ?? "", lines: true))) }
+        if hasNotes(request) { blocks.append(block("my_notes", self.notes(request))) }
         for (index, part) in parts.enumerated() {
             blocks.append("Part \(index + 1) of \(parts.count), \(span(part)).\n"
                 + block("part_notes", clean(notes[index], lines: true)))
         }
         return blocks.joined(separator: "\n\n")
+    }
+
+    /// Estimated tokens the person's notes may take in one request. Notes
+    /// are meant to be a page or two; a pasted document is cut at a line.
+    static let notesBudget = 6_000
+
+    /// The notes as quoted for the final summary, within the budget.
+    static func notes(_ request: SummaryRequest) -> String {
+        let lines = clean(request.notes ?? "", lines: true).split(separator: "\n", omittingEmptySubsequences: false)
+        var kept = [Substring](), size = 0
+        for line in lines {
+            size += tokens(String(line)) + 1
+            if size > notesBudget { break }
+            kept.append(line)
+        }
+        guard kept.count < lines.count else { return kept.joined(separator: "\n") }
+        return (kept + ["[\(lines.count - kept.count) more lines of notes not shown]"]).joined(separator: "\n")
     }
 
     static func hasNotes(_ request: SummaryRequest) -> Bool {

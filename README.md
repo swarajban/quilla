@@ -447,7 +447,10 @@ request. It is written for new summaries only; meetings recorded earlier are
 never re-summarized on their own. The exact prompts are pinned in
 `Tests/Fixtures/Summaries/`, and `swift test --filter Summary` runs the whole
 pipeline against synthetic meetings and a scripted provider, without a key
-and without a network.
+and without a network. To judge real output with your own key,
+`quill summary-eval --sample customer --send` sends one invented sample
+meeting (never a recording) and prints what came back; without `--send` it
+only prints what would be sent. See [docs/summaries.md](docs/summaries.md).
 
 ## Dictation
 
