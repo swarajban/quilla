@@ -8,6 +8,7 @@ const wide = matchMedia("(min-width: 800px)");
 const date = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
 let current, nextOffset, lastDay, searchTimer, copyTimer, listing, reading;
+let openFirst = false;
 
 async function load(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -80,14 +81,17 @@ async function list(offset = 0) {
   listing?.abort();
   const controller = listing = new AbortController();
   $("#more").hidden = true;
+  $("#retry-list").hidden = true;
   $("#status").textContent = "Loading meetings…";
   try {
     const page = await load("list", { query: input.value, offset }, controller.signal);
+    if (controller.signal.aborted) return;
     if (!offset) {
       results.replaceChildren();
       lastDay = null;
       $("nav").scrollTop = 0;
     }
+    const previousCount = results.querySelectorAll("a").length;
     page.meetings.forEach(addRow);
     nextOffset = page.nextOffset;
     $("#more").hidden = nextOffset === null;
@@ -96,9 +100,21 @@ async function list(offset = 0) {
       $("#status").textContent = input.value.trim() ? "No matches. Try another word."
         : "No meetings yet. Upload a meeting from your Mac or iPhone to see it here.";
     }
-    if (!offset) select();
-  } catch (error) {
-    if (error.name !== "AbortError") $("#status").textContent = "Can’t load meetings. Refresh to try again.";
+    if (offset) {
+      results.querySelectorAll("a")[previousCount]?.focus();
+    } else if (openFirst && results.querySelector("a") && document.activeElement === input) {
+      results.querySelector("a").click();
+    } else {
+      select();
+    }
+    openFirst = false;
+  } catch {
+    if (controller.signal.aborted) return;
+    openFirst = false;
+    $("#status").textContent = "Can’t load meetings.";
+    $("#retry-list").hidden = false;
+    $("#retry-list").onclick = () => list(offset);
+    if (!offset && location.hash) select();
   }
 }
 
@@ -149,10 +165,14 @@ async function select() {
   const id = selected || (wide.matches && results.querySelector("a")?.hash.slice(1));
   results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
   $("article").hidden = true;
+  $("#retry-read").hidden = true;
   $("#notice").textContent = id ? "Opening meeting…" : "";
   if (!id) return;
+  if (selected && (!wide.matches || document.activeElement === input)) reader.focus({ preventScroll: true });
   try {
-    current = await load("read", { id }, controller.signal);
+    const item = await load("read", { id }, controller.signal);
+    if (controller.signal.aborted) return;
+    current = item;
     const started = new Date(current.startedAt);
     $("#date").textContent = date.format(started);
     $("h1").textContent = current.title;
@@ -169,18 +189,27 @@ async function select() {
     $("#notice").textContent = "";
     $("article").hidden = false;
     switchView(opensTranscript(current, prefixes(input.value)));
-    if (selected && !wide.matches) reader.focus();
-  } catch (error) {
-    if (error.name !== "AbortError") $("#notice").textContent = "Can’t open this meeting. Try another or refresh.";
+  } catch {
+    if (controller.signal.aborted) return;
+    $("#notice").textContent = "Can’t open this meeting.";
+    $("#retry-read").hidden = false;
   }
 }
 
 input.addEventListener("input", () => {
   listing?.abort();
+  reading?.abort();
+  openFirst = false;
+  results.replaceChildren();
+  for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, article")) node.hidden = true;
+  $("#notice").textContent = "";
+  $("#status").textContent = "Searching…";
+  document.body.classList.remove("reading");
   history.replaceState(null, "", "/");
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => list(), 180);
 });
+$("#retry-read").onclick = select;
 $("#more").onclick = () => list(nextOffset);
 $("#summary").onclick = () => switchView(false);
 $("#transcript").onclick = () => switchView(true);
@@ -195,7 +224,30 @@ $("#copy").onclick = async () => {
   copyTimer = setTimeout(() => $("#copy span").textContent = "Copy", 2000);
 };
 window.addEventListener("keydown", event => {
-  if (event.key !== "/" || event.target === input || event.metaKey || event.ctrlKey) return;
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.target === input && event.key === "Enter") {
+    event.preventDefault();
+    const first = results.querySelector("a");
+    if (first && first.hash === location.hash) reader.focus({ preventScroll: true });
+    else if (first) first.click();
+    else openFirst = true;
+    return;
+  }
+  if (["ArrowDown", "ArrowUp"].includes(event.key) && (event.target === input || results.contains(event.target))) {
+    const links = [...results.querySelectorAll("a")];
+    const index = links.indexOf(event.target);
+    if (index === -1 && event.key === "ArrowUp") return;
+    event.preventDefault();
+    if (!index && event.key === "ArrowUp") input.focus();
+    else links[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+    return;
+  }
+  if (event.key === "Escape" && reader.contains(event.target)) {
+    if (wide.matches) (results.querySelector('[aria-current="true"]') ?? input).focus();
+    else location.hash = "";
+    return;
+  }
+  if (event.key !== "/" || event.target === input) return;
   event.preventDefault();
   if (!wide.matches) {
     location.hash = "";
@@ -203,7 +255,11 @@ window.addEventListener("keydown", event => {
   }
   input.focus();
 });
-window.addEventListener("hashchange", select);
+window.addEventListener("hashchange", () => {
+  const previous = results.querySelector('[aria-current="true"]');
+  select();
+  if (!location.hash && !wide.matches && document.activeElement !== input) (previous ?? input).focus();
+});
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 wide.addEventListener("change", select);
 list();

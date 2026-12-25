@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Quilla · Meetings</title>
   <link rel="icon" href="/assets/quill.svg">
   <link rel="stylesheet" href="/assets/library.css">
@@ -25,7 +26,7 @@
       <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
       <label class="search">
         <svg><use href="#search"/></svg>
-        <input type="search" id="query" aria-label="Search meetings" placeholder="Search meetings" maxlength="200" autocomplete="off">
+        <input type="search" id="query" aria-label="Search meetings" aria-keyshortcuts="/" placeholder="Search meetings" maxlength="200" autocomplete="off" enterkeyhint="search" spellcheck="false">
         <kbd>/</kbd>
       </label>
     </header>
@@ -33,6 +34,7 @@
       <div id="results"></div>
       <button id="more" hidden>Load more</button>
       <p id="status" role="status">Loading meetings…</p>
+      <button id="retry-list" hidden>Try again</button>
     </nav>
     <footer>
       <span><svg><use href="#lock"/></svg>Private library</span>
@@ -42,6 +44,7 @@
   <main id="reader" tabindex="-1">
     <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
     <p id="notice" role="status"></p>
+    <button id="retry-read" hidden>Try again</button>
     <article hidden>
       <header>
         <div id="date"></div>
