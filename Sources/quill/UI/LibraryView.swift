@@ -156,6 +156,7 @@ struct LibraryView: View {
                     }
                 }
                 .accessibilityHidden(library.showingActions)
+                .disabled(library.showingActions)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     // The action items take the reader's place without unseating it, so its scroll position

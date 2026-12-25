@@ -16,29 +16,41 @@ struct ActionItem: Equatable, Sendable, Identifiable, Codable {
 
     var id: String { "\(folder)#\(key)" }
 
-    /// What a "done" tick is remembered under in user.json: the text, folded
-    /// and shortened, so a small rewording of the summary does not matter.
-    var key: String { Self.key(text) }
+    var key: String {
+        [text, owner ?? "", due ?? ""].map { value in
+            let folded = Self.key(value)
+            return folded.isEmpty ? value : folded
+        }.joined(separator: "\u{1F}")
+    }
 
     static func key(_ text: String) -> String {
         let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-        return String(folded.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ").prefix(120))
+        return folded.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
-    private enum CodingKeys: String, CodingKey { case text, owner, mine, due }
+    private enum CodingKeys: String, CodingKey { case text, owner, mine, due, done }
 
     /// The action items of the meeting in `dir`, given its current summary.
     static func read(in dir: URL, summary: String) -> [Self] {
-        if let listed = MeetingSidecar.object(MeetingSidecar.insights, in: dir)?["action_items"] as? [Any] {
-            return listed.compactMap { element in
+        guard !summary.isEmpty else { return [] }
+        let items: [Self]
+        if let object = MeetingSidecar.object(MeetingSidecar.insights, in: dir),
+           (object["version"] as? Int ?? 1) == 1,
+           (object["recordingRevision"] as? String)?.lowercased() ==
+               (MeetingSidecar.object("meta.json", in: dir)?["recordingRevision"] as? String)?.lowercased(),
+           let listed = object["action_items"] as? [Any] {
+            items = listed.compactMap { element in
                 guard let entry = element as? [String: Any],
                       let text = (entry["text"] as? String).flatMap(MeetingTitle.clean) else { return nil }
                 let owner = (entry["owner"] as? String).flatMap(MeetingTitle.clean)
                 return Self(text: text, owner: owner, mine: entry["mine"] as? Bool == true,
                             due: (entry["due"] as? String).flatMap(MeetingTitle.clean))
             }
+        } else {
+            items = parse(summary)
         }
-        return parse(summary)
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.key).inserted }
     }
 
     private static let headings: Set<String> = ["action items", "actions", "next steps", "follow ups", "follow up", "to dos", "todo", "todos"]

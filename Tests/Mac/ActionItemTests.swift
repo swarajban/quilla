@@ -44,6 +44,22 @@ import Testing
     #expect(ActionItem.read(in: dir, summary: summary).count == 3)
 }
 
+@Test func actionItemsKeepDistinctOwnersAndCompletedSourceState() throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("Planning")
+    let long = String(repeating: "a", count: 130)
+    let markdown = "## Action items\n- [x] **Lee**: Book room\n- **Ari**: Book room\n- **Ari**: Book room\n- \(long)b\n- \(long)c"
+    let items = ActionItem.read(in: dir, summary: markdown)
+    #expect(items.count == 4 && Set(items.map(\.id)).count == 4)
+    let cached = try JSONDecoder().decode([ActionItem].self, from: JSONEncoder().encode(items))
+    #expect(cached == items && cached.first?.done == true)
+    try Data(#"{"recordingRevision":"00000000-0000-0000-0000-000000000001","action_items":[]}"#.utf8)
+        .write(to: dir.appendingPathComponent(MeetingSidecar.insights))
+    #expect(ActionItem.read(in: dir, summary: markdown) == items)
+    #expect(ActionItem.read(in: dir, summary: "").isEmpty)
+}
+
 @MainActor @Test func actionItemsAcrossTheLibrary() async throws {
     let fixture = try Fixtures()
     defer { fixture.clean() }

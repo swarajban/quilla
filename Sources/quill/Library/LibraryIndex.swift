@@ -71,14 +71,19 @@ actor LibraryIndex {
         }
     }
 
-    /// Remove index files left for other recordings folders that have not been opened for a month.
+    /// Remove other cache databases that have not changed for a month.
     private static func prune(beside url: URL, olderThan age: TimeInterval = 30 * 86_400) {
         let keep = url.lastPathComponent
         let files = (try? FileManager.default.contentsOfDirectory(
             at: url.deletingLastPathComponent(), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files where !file.lastPathComponent.hasPrefix(keep) && file.lastPathComponent.contains(".sqlite") {
-            guard let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  changed.timeIntervalSinceNow < -age else { continue }
+        for file in files where file.lastPathComponent != keep && file.pathExtension == "sqlite" {
+            let stem = file.deletingPathExtension().lastPathComponent
+            guard (1...16).contains(stem.count), stem.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }),
+                  let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let changed = values.contentModificationDate, changed.timeIntervalSinceNow < -age,
+                  !FileManager.default.fileExists(atPath: file.path + "-wal"),
+                  !FileManager.default.fileExists(atPath: file.path + "-shm") else { continue }
             try? FileManager.default.removeItem(at: file)
         }
     }

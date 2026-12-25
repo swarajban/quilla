@@ -422,8 +422,10 @@ final class MeetingLibrary {
 
     /// Tick an action item off, or put it back. Remembered in that meeting's user.json; the summary is not edited.
     func setDone(_ item: ActionItem, _ done: Bool) {
+        guard let original = recorded[item.folder]?.first(where: { $0.key == item.key }) else { return }
+        let key = original.done ? "open:" + item.key : item.key
         change(root.appendingPathComponent(item.folder, isDirectory: true)) {
-            if done { $0.done.insert(item.key) } else { $0.done.remove(item.key) }
+            if original.done == done { $0.done.remove(key) } else { $0.done.insert(key) }
         }
     }
 
@@ -438,7 +440,7 @@ final class MeetingLibrary {
             guard let items = recorded[meeting.id.lastPathComponent] else { continue }
             all += items.map { item in
                 var item = item
-                item.done = item.done || meeting.done.contains(item.key)
+                item.done = meeting.done.contains(item.key) || (item.done && !meeting.done.contains("open:" + item.key))
                 return item
             }
         }
