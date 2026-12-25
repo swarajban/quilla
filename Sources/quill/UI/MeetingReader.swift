@@ -26,9 +26,18 @@ struct MeetingReader: View {
                         Label("Recording interrupted", systemImage: "exclamationmark.triangle").fontWeight(.semibold)
                         Text("Audio may be incomplete. Any notes or transcript shown here are from before the interruption.")
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Show local files in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting(meeting.recoveryFiles)
-                        }.buttonStyle(.link).pointingHand()
+                        HStack(spacing: 16) {
+                            if case .interrupted(let marker) = meeting.capture, marker.leg == 0, !library.readOnly {
+                                Button(library.recovering == meeting.id ? "Recovering…" : "Recover recording") {
+                                    library.recoverInterrupted(meeting)
+                                }
+                                .disabled(library.recovering != nil || library.isLive || library.starting)
+                                .pointingHand().help("Rebuild meeting details on this Mac. No audio is changed or sent.")
+                            }
+                            Button("Show local files in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting(meeting.recoveryFiles)
+                            }.buttonStyle(.link).pointingHand()
+                        }
                     }
                     .foregroundStyle(Color.rust).padding(.vertical, 12)
                 } else if live == nil, document?.previousRevision == true {

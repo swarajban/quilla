@@ -580,12 +580,36 @@ final class MeetingLibrary {
             recoveryFailure = "Quilla is read-only right now, so nothing was added."
             return
         }
-        let dir = candidate.dir, rebuild = rebuild
+        recover(candidate.dir, interrupted: nil)
+    }
+
+    func recoverInterrupted(_ meeting: LocalMeeting) {
+        guard !readOnly, recovering == nil, selected?.id == meeting.id, selected?.capture == meeting.capture,
+              meeting.id != startingDir, meeting.id != live?.meeting.id,
+              case .interrupted(let marker) = meeting.capture, marker.leg == 0 else { return }
+        recover(meeting.id, interrupted: marker)
+    }
+
+    private func recover(_ dir: URL, interrupted: CaptureMarker?) {
+        let rebuild = rebuild
         recovering = dir
         recoveryFailure = nil
         Task {
             do {
-                let unreadable = try await Task.detached { try rebuild(dir) }.value
+                let unreadable = try await Task.detached {
+                    if let interrupted {
+                        guard CaptureMarker.state(in: dir) == .interrupted(interrupted),
+                              let candidate = MeetingRecovery.candidate(dir) else { throw MeetingRecovery.Failure.notRecoverable }
+                        for name in candidate.audio {
+                            let changed = try dir.appendingPathComponent(name)
+                                .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                            guard let changed, changed.timeIntervalSinceNow < -180 else {
+                                throw RecentAudio()
+                            }
+                        }
+                    }
+                    return try rebuild(dir)
+                }.value
                 unlisted.removeAll { $0.dir == dir }
                 showingUnlisted = false
                 openWhenListed = (dir, unreadable)
@@ -593,8 +617,15 @@ final class MeetingLibrary {
             } catch {
                 recoveryFailure = (error as? LocalizedError)?.errorDescription
                     ?? "Couldn’t add that recording. Check access to your recordings folder."
+                if interrupted != nil, selection == dir { recoveryNotice = recoveryFailure }
             }
             recovering = nil
+        }
+    }
+
+    private struct RecentAudio: LocalizedError {
+        var errorDescription: String? {
+            "The audio changed recently. Make sure recording has stopped on every Mac, then wait three minutes and try again."
         }
     }
 
