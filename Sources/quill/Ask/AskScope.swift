@@ -158,23 +158,35 @@ actor AskCorpus {
     private var cache = [URL: (stamp: Stamp, material: AskMaterial)]()
     private var built: (folders: [String], stamps: [Stamp], index: AskIndex)?
 
-    func load(_ entries: [AskLibraryScope.Entry], metas: [AskMeta?]) -> (pool: [AskMaterial], index: AskIndex) {
-        var pool = [AskMaterial]()
-        var stamps = [Stamp]()
-        for (entry, meta) in zip(entries, metas) {
-            let stamp = Stamp(title: entry.promptTitle, files: ["transcript.json", "summary.md", "summary.json", "notes.md"].map {
+    func load(_ entries: [AskLibraryScope.Entry], metas: [AskMeta?]) async -> (pool: [AskMaterial], index: AskIndex) {
+        let stamps = entries.map { entry in
+            Stamp(title: entry.promptTitle, files: ["transcript.json", "summary.md", "summary.json", "notes.md"].map {
                 (try? entry.dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate
             })
-            if let hit = cache[entry.dir], hit.stamp == stamp {
-                pool.append(hit.material)
-            } else {
-                let material = AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta)
-                cache[entry.dir] = (stamp, material)
-                pool.append(material)
-            }
-            stamps.append(stamp)
         }
+        let stale = entries.indices.filter { cache[entries[$0].dir]?.stamp != stamps[$0] }
+        // Reading and decoding transcripts is the slow part of a first
+        // question, so changed meetings are read a few at a time in parallel.
+        let fresh = await withTaskGroup(of: (Int, AskMaterial).self) { group in
+            var loaded = [Int: AskMaterial]()
+            var next = stale.makeIterator()
+            func add() {
+                guard let index = next.next() else { return }
+                let entry = entries[index], meta = metas[index]
+                group.addTask {
+                    (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta))
+                }
+            }
+            for _ in 0..<min(6, stale.count) { add() }
+            for await (index, material) in group {
+                loaded[index] = material
+                add()
+            }
+            return loaded
+        }
+        for (index, material) in fresh { cache[entries[index].dir] = (stamps[index], material) }
+        let pool = entries.compactMap { cache[$0.dir]?.material }
         let folders = pool.map(\.folder)
         if let built, built.folders == folders, built.stamps == stamps { return (pool, built.index) }
         let index = AskIndex(pool)
