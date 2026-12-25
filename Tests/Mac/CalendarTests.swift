@@ -36,6 +36,28 @@ private func event(_ id: String, offset: TimeInterval = 0, details: [String] = [
                     participants: [], callDetails: details)!
 }
 
+@MainActor @Test func calendarChoiceNeedsUnambiguousOrExplicitSelection() async {
+    let call = event("Call", details: ["https://zoom.us/j/123"])
+    let other = event("Other")
+    let later = event("Later", offset: 3600)
+    let agenda = await CalendarAgenda.load(from: FakeCalendar([call, other, later]), now: instant)
+    let choice = CalendarChoice(agenda: agenda, now: instant)
+    #expect(choice.selected == nil)
+    choice.selection = other.id
+    #expect(choice.confirmed(in: agenda, now: instant, customName: " ") == other.context)
+    #expect(choice.confirmed(in: agenda, now: instant, customName: "Custom") == nil)
+    #expect(choice.confirmed(in: agenda, now: other.end, customName: "") == nil)
+    #expect(choice.confirmed(in: CalendarAgenda(), now: instant, customName: "") == nil)
+    #expect(CalendarChoice(agenda: agenda, now: instant, preferred: later.id).selected == later)
+    let single = await CalendarAgenda.load(from: FakeCalendar([call]), now: instant)
+    let suggested = CalendarChoice(agenda: single, now: instant)
+    #expect(suggested.selected == call)
+    suggested.selection = nil
+    #expect(suggested.confirmed(in: single, now: instant, customName: "") == nil)
+    let noCall = await CalendarAgenda.load(from: FakeCalendar([other]), now: instant)
+    #expect(CalendarChoice(agenda: noCall, now: instant).selected == nil)
+}
+
 @Test func calendarFiltersBeforeSaving() {
     func candidate(allDay: Bool = false, declined: Bool = false, cancelled: Bool = false,
                    title: String = "Team", duration: TimeInterval = 60) -> CalendarMeeting? {
@@ -116,6 +138,56 @@ private func event(_ id: String, offset: TimeInterval = 0, details: [String] = [
     #expect(!reopened.enabled)
 }
 
+@MainActor @Test func calendarSummaryRequiresCurrentAndPinnedConsent() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = CalendarSuggestions(defaults: defaults, source: FakeCalendar(), authorized: { true })
+    await model.enable()
+    #expect(model.summaryConsent == nil)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func metadata(_ policy: String, _ destination: String) throws {
+        let values: [String: Any] = ["files": [String: String](), "transcription_policy": policy,
+                                     "summary_destination": destination]
+        try JSONSerialization.data(withJSONObject: values).write(to: dir.appendingPathComponent("meta.json"))
+    }
+    func context(granted: Bool = true, destination: SummaryDestination = .xai) -> SummaryContext? {
+        CalendarSummary.context(in: dir, defaults: defaults, authorized: { granted }, current: { destination })
+    }
+    var local = MeetingContext(title: "Studio", participants: ["Casey"])
+    try local.create(in: dir)
+    try metadata("xai", "xai")
+    model.shareWithSummaries(true)
+    #expect(context() == nil)
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("context.json"))
+    local.summaryConsent = model.summaryConsent
+    try local.create(in: dir)
+    #expect(context() == SummaryContext(title: "Studio", participants: ["Casey"]))
+    EngineAccess.$scoped.withValue(true) {
+        #expect(context() == nil)
+    }
+    #expect(context(granted: false) == nil)
+    #expect(context(destination: .anthropic) == nil)
+    let active = ActiveCaptures.begin(dir)
+    #expect(context() == nil)
+    active.end()
+    try metadata("recordOnly", "xai")
+    #expect(context() == nil)
+    try metadata("xai", "disabled")
+    #expect(context(destination: .disabled) == nil)
+    try Data(#"{"files":{},"transcription_policy":"xai"}"#.utf8).write(to: dir.appendingPathComponent("meta.json"))
+    #expect(context() == nil)
+    try metadata("xai", "xai")
+    model.shareWithSummaries(false)
+    #expect(context() == nil)
+    model.shareWithSummaries(true)
+    #expect(context() == nil)
+    model.disable()
+    #expect(CalendarSuggestions.currentConsent(defaults) == nil)
+}
+
 @MainActor @Test func disableDuringCalendarReadDropsResult() async throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -138,7 +210,7 @@ private func event(_ id: String, offset: TimeInterval = 0, details: [String] = [
     defer { try? fm.removeItem(at: dir) }
     #expect(MeetingContext.read(in: dir) == nil)
     let meeting = try #require(CalendarMeeting(item: "not persisted", start: instant,
-        end: instant.addingTimeInterval(60), title: " Studio\n review ",
+        end: instant.addingTimeInterval(60), title: " Studio\n review guest@example.org https://zoom.us/j/123 ",
         participants: [" Casey ", "casey", "guest@example.org", "https://example.org", " Lee "],
         callDetails: ["https://zoom.us/j/123"]))
     try meeting.context.create(in: dir)
@@ -161,4 +233,19 @@ private func event(_ id: String, offset: TimeInterval = 0, details: [String] = [
     try fm.removeItem(at: url)
     try fm.createSymbolicLink(at: url, withDestinationURL: target)
     #expect(MeetingContext.read(in: dir) == nil)
+}
+
+@Test func calendarRejectsLinkOnlyAndAddressOnlyTitles() {
+    for title in ["https://zoom.us/j/123", "guest@example.org", "meet.google.com/abc-defg-hij",
+                  "WWW.example.org/abc", "teams.microsoft.com/l/meetup-join/test"] {
+        #expect(MeetingContext(title: title, participants: []).title == nil)
+    }
+}
+
+@Test func calendarInviteTextCannotReorderTheReader() {
+    let context = MeetingContext(title: "Design\u{202e} review\u{0}", participants: [
+        "C\u{07}asey\u{200b}", "\u{2066}Lee\u{202e}", "h\u{200b}ttps://example.org", "\u{200b}"
+    ])
+    #expect(context.title == "Design review")
+    #expect(context.participants == ["Casey", "Lee"])
 }

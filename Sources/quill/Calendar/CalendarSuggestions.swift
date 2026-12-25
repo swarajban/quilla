@@ -3,13 +3,15 @@ import Observation
 
 @Observable @MainActor
 final class CalendarSuggestions {
-    private static let key = "calendarSuggestions"
+    private nonisolated static let key = "calendarSuggestions"
+    private nonisolated static let consentKey = "calendarSummaryConsent"
     private let defaults: UserDefaults
     private let source: any CalendarSource
     private let authorized: () -> Bool
     private(set) var enabled: Bool
     private(set) var requesting = false
     private(set) var denied = false
+    private(set) var summaryConsent: UUID?
     private var cached = CalendarAgenda()
     private var revision = 0
 
@@ -18,6 +20,17 @@ final class CalendarSuggestions {
         self.source = source
         self.authorized = authorized
         enabled = defaults.bool(forKey: Self.key)
+        summaryConsent = Self.currentConsent(defaults)
+    }
+
+    nonisolated static func currentConsent(_ defaults: UserDefaults) -> UUID? {
+        guard defaults.bool(forKey: key) else { return nil }
+        return defaults.string(forKey: consentKey).flatMap(UUID.init(uuidString:))
+    }
+
+    func shareWithSummaries(_ share: Bool) {
+        summaryConsent = share && allowed ? UUID() : nil
+        defaults.set(summaryConsent?.uuidString, forKey: Self.consentKey)
     }
 
     var allowed: Bool { enabled && authorized() }
@@ -30,6 +43,7 @@ final class CalendarSuggestions {
         revision += 1
         enabled = false
         defaults.set(false, forKey: Self.key)
+        shareWithSummaries(false)
         requesting = false
         denied = false
         cached = CalendarAgenda()
@@ -55,12 +69,14 @@ final class CalendarSuggestions {
         let current = revision
         denied = !authorized()
         guard !denied else {
+            if summaryConsent != nil { shareWithSummaries(false) }
             cached = CalendarAgenda()
             return
         }
         let result = await CalendarAgenda.load(from: source, now: now)
         guard current == revision else { return }
         denied = !authorized()
+        if denied && summaryConsent != nil { shareWithSummaries(false) }
         cached = denied ? CalendarAgenda() : result
     }
 }

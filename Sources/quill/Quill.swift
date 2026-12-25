@@ -217,6 +217,8 @@ final class AppController {
         }
         library.review = { [weak self] in self?.editMeet($0) }
         library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
+        CalendarIntegration.install(menuBar: menuBar, idle: { [weak self] in self?.isIdle == true },
+                                    saved: { [weak self] in self?.library.outputChanged($0) })
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.configure()
