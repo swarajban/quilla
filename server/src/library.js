@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { actionListing, listing } from "./listing.js";
 import { searchQueue } from "./search.js";
+import { exportRows } from "./export.js";
 
 export const meetingId = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
 const text = z.string().refine(value => !value.includes("\0") && value.isWellFormed());
@@ -117,6 +118,7 @@ function initialize(db, path) {
       return row;
     },
     list,
+    exportRows: () => exportRows(path, db),
     actions: actionListing(db),
     passage(field, { id, offset, limit }) {
       const row = passages.get(field).get(offset + 1, limit + 1, id);
