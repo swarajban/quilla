@@ -39,6 +39,8 @@ final class SystemAudioRecorder: @unchecked Sendable {
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
     private(set) var firstBufferAt: Date?
+    /// Loudest recent output from other apps, for the interface's level meter.
+    let level = AudioLevel()
 
     /// Optional live-consumer of the captured audio as pcm16le mono at the
     /// tap's native sample rate — the streaming STT client. Set before start().
@@ -49,8 +51,6 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private var monoConverter: AVAudioConverter?
     private var monoFormat: AVAudioFormat?
 
-    /// Start capturing system audio, encoding AAC into `url` (use a .caf extension).
-    /// Until the writer closes, even a nonempty file can report zero frames.
     func start(writingTo url: URL) throws {
         guard !isRecording else { return }
 
@@ -146,18 +146,8 @@ final class SystemAudioRecorder: @unchecked Sendable {
     }
 
     private func makeFile(url: URL, format: AVAudioFormat) throws -> AVAudioFile {
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: format.sampleRate,
-            AVNumberOfChannelsKey: format.channelCount,
-        ]
         do {
-            return try AVAudioFile(
-                forWriting: url,
-                settings: settings,
-                commonFormat: format.commonFormat,
-                interleaved: format.isInterleaved
-            )
+            return try TrackStorage.open(url, format: format)
         } catch {
             throw RecorderError.fileCreationFailed(error)
         }
@@ -173,6 +163,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
                 bufferListNoCopy: inInputData,
                 deallocator: nil
             ) else { return }
+            self.level.note(buffer)
             do {
                 try self.writes.write { try file.write(from: buffer) }
             } catch {

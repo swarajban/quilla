@@ -114,7 +114,7 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     }
 }
 
-@MainActor @Test func notesAreSavedWholeAndOnlyWhenTyped() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func notesAreSavedWholeAndOnlyWhenTyped() async throws {
     let dir = try folder()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = NotesStore.store(for: dir)
@@ -130,7 +130,9 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     store.origin = start.addingTimeInterval(-754)
     store.edit("- Rain plan", now: start)
     #expect(contents(dir) == nil)
-    try await Task.sleep(for: NotesStore.pause * 3)
+    let save = try #require(store.pending)
+    await save.value
+    #expect(store.pending == nil)
     #expect(contents(dir) == "- Rain plan <!-- 12:34 -->\n")
     #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == [MeetingNotes.fileName])
 
@@ -147,8 +149,11 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     // An edit still waiting to be saved survives the views letting go of the store.
     let other = try folder()
     defer { try? FileManager.default.removeItem(at: other) }
-    NotesStore.store(for: other).edit("typed just before the window closed")
-    try await Task.sleep(for: NotesStore.pause * 3)
+    var closing: NotesStore? = NotesStore.store(for: other)
+    closing?.edit("typed just before the window closed")
+    let closingSave = try #require(closing?.pending)
+    closing = nil
+    await closingSave.value
     #expect(contents(other) == "typed just before the window closed\n")
     #expect(MeetingNotes.read(in: dir)?.prompt == "[12:34] - Rain plan\n[12:35] - Seats for 80!\nFollow up")
     #expect(!store.saveFailed)

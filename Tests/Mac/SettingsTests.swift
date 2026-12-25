@@ -375,6 +375,24 @@ private final class SettingsFixture {
         #expect(SettingsSections.all.allSatisfy { $0.id != id })
     }
 
+    @MainActor @Test func diagnosticsDoesNotInventStorageCounts() async {
+        let model = DiagnosticsModel()
+        model.gather = {
+            var facts = DiagnosticFacts()
+            facts.recordings = .init(path: "/Recordings", usable: true)
+            return facts
+        }
+        await model.refresh()
+        #expect(model.current?.report().contains("Couldn’t measure") == true)
+        model.gather = { DiagnosticFacts() }
+        model.usage = {
+            Issue.record("Do not scan an unavailable folder")
+            return (nil, nil)
+        }
+        await model.refresh()
+        #expect(model.current?.report().contains("Measuring…") == false)
+    }
+
     @MainActor @Test func diagnosticsLeadToTheFix() async throws {
         let fixture = try SettingsFixture()
         let editor = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
@@ -470,8 +488,8 @@ private final class SettingsFixture {
         }
         for pane in SettingsPane.allCases {
             editor.pane = pane
-            try await render("\(pane)", dark: [.recording, .summary, .sync].contains(pane))
-            if [.diagnostics, .about].contains(pane) { try await render("\(pane)-dark", dark: true) }
+            try await render("settings-\(pane)-light", dark: false)
+            try await render("settings-\(pane)-dark", dark: true)
         }
         #expect(editor.diagnostics.current?.needsAttention == 1)
         var answers = [false, true]
