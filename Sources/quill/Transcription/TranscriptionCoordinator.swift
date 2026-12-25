@@ -29,12 +29,16 @@ actor TranscriptionCoordinator {
     private nonisolated let active = Mutex(false)
     nonisolated var isProcessing: Bool { active.withLock { $0 } || library.isSending }
     private var draining = false {
-        didSet { active.withLock { $0 = draining } }
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
+    }
+    private var regenerating = 0 {
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
     }
     private var engine: TranscriptionEngine?
     private let library: LibrarySync
     private let notesDir: @Sendable () -> URL?
     private let summaryDestination: @Sendable () -> SummaryDestination
+    private let hasSummaryKey: @Sendable (SummaryDestination) -> Bool
     private let generateSummary: @Sendable (SummaryRequest) async throws -> Summarizer.Output
     private let engines: Engines
     private var lastFailure: String?
@@ -42,12 +46,14 @@ actor TranscriptionCoordinator {
 
     init(library: LibrarySync = LibrarySync(tracking: .ledger),
          notesDir: @escaping @Sendable () -> URL? = Config.notesDir,
+         hasSummaryKey: @escaping @Sendable (SummaryDestination) -> Bool = { Config.apiKey($0.rawValue) != nil },
          summaryDestination: @escaping @Sendable () -> SummaryDestination = Config.summaryDestination,
          engines: Engines = Engines(),
          generateSummary: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) {
         self.library = library
         self.notesDir = notesDir
         self.summaryDestination = summaryDestination
+        self.hasSummaryKey = hasSummaryKey
         self.engines = engines
         self.generateSummary = generateSummary
     }
@@ -88,13 +94,34 @@ actor TranscriptionCoordinator {
     /// `.transcribe` (also the retry after a failure) is the only way a
     /// meeting this install did not record reaches a transcription engine.
     /// Throws the state that rules the action out.
-    func request(_ action: MeetingWork.Action, for dir: URL) throws {
+    func request(_ action: MeetingWork.Action, for dir: URL) async throws {
         guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         switch action {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
             guard state == .untranscribed(nil) else { throw MeetingWork.Refused(state: state) }
             start(dir)
+        case .summarize(let id, let plan):
+            let fresh = try SummaryRegeneration.plan(for: dir, current: summaryDestination(), hasKey: hasSummaryKey)
+            guard fresh.matches(plan), fresh.consent == nil else {
+                throw MeetingWork.SummaryRefused(message: fresh.consent?.message ?? "The meeting or its settings changed. Try again.")
+            }
+            let template = SummaryTemplates.template(id)
+            guard id == nil || template != nil else {
+                throw MeetingWork.SummaryRefused(message: "That summary template is no longer available.")
+            }
+            regenerating += 1
+            defer { regenerating -= 1 }
+            let result = await SummaryRegeneration.run(in: dir, template: template, plan: plan,
+                current: summaryDestination(), hasKey: hasSummaryKey, generate: generateSummary)
+            for line in result.log { log(dir, line) }
+            guard result.written else {
+                publish(.finished(session: dir.lastPathComponent, failed: true))
+                throw MeetingWork.SummaryRefused(message: result.failure?.message ?? "The summary could not be updated. Try again.")
+            }
+            _ = mirrorNotes(from: dir, revision: plan.revision, prior: result.replaced)
+            await library.summaryChanged(dir, revision: plan.revision)
+            publish(.finished(session: dir.lastPathComponent, failed: false))
         }
     }
 
@@ -475,9 +502,9 @@ actor TranscriptionCoordinator {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
+            defer { try? handle.close() }
+            guard (try? handle.seekToEnd()) != nil else { return }
+            try? handle.write(contentsOf: Data(line.utf8))
         } else {
             try? Data(line.utf8).write(to: url)
         }

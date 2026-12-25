@@ -218,6 +218,14 @@ actor LibrarySync {
         enqueue(dir)
     }
 
+    func summaryChanged(_ dir: URL, revision: UUID?) {
+        guard CaptureMarker.state(in: dir) == .clear,
+              let meta = try? Metadata.read(dir), meta.mayUpload, meta.recordingRevision == revision,
+              LibraryMeeting.resuming(in: dir, config: config()) != nil else { return }
+        prepare(dir)
+        enqueue(dir)
+    }
+
     func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
         guard CaptureMarker.state(in: dir) == .clear,
               try Data(contentsOf: dir.appendingPathComponent("meta.json")) == metadata else { return false }

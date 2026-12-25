@@ -52,6 +52,30 @@ private struct RecordedMeeting {
 }
 
 struct SummaryRegenerationTests {
+    @Test func explicitRequestChecksConsentAndMirrorsOnlyTheConfirmedSummary() async throws {
+        let meeting = try RecordedMeeting(summary: nil)
+        defer { meeting.remove() }
+        let dir = meeting.dir
+        let notes = dir.appendingPathComponent("notes")
+        let worker = TranscriptionCoordinator(notesDir: { notes }, hasSummaryKey: { _ in true },
+                                              summaryDestination: { .xai }) { request in
+            .init(text: "## Summary\nNew.", provider: "xai", model: request.model)
+        }
+        let plan = try SummaryRegeneration.plan(for: dir, current: .xai, hasKey: { _ in true })
+        let action = MeetingWork.Action.summarize(template: nil, plan: plan)
+        await #expect(throws: MeetingWork.SummaryRefused.self) { try await worker.request(action, for: dir) }
+        #expect(meeting.names.isEmpty)
+        try MeetingPolicy.grant(try #require(plan.consent))
+        try await worker.request(action, for: dir)
+        let mirror = notes.appendingPathComponent("quill-summary-\(dir.lastPathComponent).md")
+        let mirrored = try String(contentsOf: mirror, encoding: .utf8)
+        #expect(mirrored == meeting.text("summary.md") && mirrored.contains("New."))
+        #expect(meeting.text("transcribe.log")?.contains("regenerating summary") == true)
+        #expect(meeting.text("library-sync.json") == nil && !worker.isProcessing)
+        await #expect(throws: MeetingWork.SummaryRefused.self) { try await worker.request(action, for: dir) }
+        #expect(meeting.text("summary.previous.md") == nil)
+    }
+
     private func refusal(_ meeting: RecordedMeeting, current: SummaryDestination = .xai, key: Bool = true) -> SummaryRegeneration.Refusal? {
         defer { meeting.remove() }
         do {
