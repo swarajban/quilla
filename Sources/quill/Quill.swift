@@ -154,6 +154,8 @@ final class AppController {
     private var livePanel: LiveTranscriptPanel?
     private var liveRead: Task<Void, Never>?
     private var liveWanted = false
+    /// The recording's notepad; lines typed while it records carry its time.
+    private var liveNotes: NotesStore?
 
     // Meeting detection: another app holding the mic for a sustained stretch
     // while we're idle ≈ a meeting we didn't record. Notify once per
@@ -237,6 +239,7 @@ final class AppController {
         if starting { quitAfterStart = true; return false }
         dictation.stop()
         stopSession()
+        NotesStore.flushAll()
         return true
     }
 
@@ -345,6 +348,8 @@ final class AppController {
             return
         }
         session = newSession
+        liveNotes = NotesStore.store(for: newSession.dir)
+        liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
@@ -504,6 +509,9 @@ final class AppController {
 
     private func stopSession() {
         guard let session else { return }
+        liveNotes?.origin = nil
+        liveNotes?.flush()
+        liveNotes = nil
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
