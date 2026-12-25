@@ -2,6 +2,43 @@ import XCTest
 
 final class LibrarySetupTests: XCTestCase {
     @MainActor
+    func testShortcutRequiresForegroundConfirmation() {
+        let app = XCUIApplication()
+        app.launchEnvironment["QUILLA_RENDER"] = "shortcut"
+        app.launch()
+        let prompt = app.alerts["Record this meeting?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 15))
+        XCTAssertTrue(prompt.buttons["Start recording"].exists)
+        prompt.buttons["Cancel"].tap()
+        XCTAssertFalse(prompt.exists)
+        XCTAssertFalse(app.buttons["Stop recording"].exists)
+        app.terminate()
+    }
+
+    @MainActor
+    func testReadSavedMeetingFromLibrary() {
+        let app = XCUIApplication()
+        app.launchEnvironment["QUILLA_RENDER"] = "library"
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Garden walk")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Next steps"].waitForExistence(timeout: 10))
+        app.terminate()
+    }
+
+    @MainActor
+    func testDeniedMicrophoneOffersSettingsInsteadOfRetry() {
+        let app = XCUIApplication()
+        app.launchEnvironment["QUILLA_RENDER"] = "denied"
+        app.launch()
+        XCTAssertTrue(app.buttons["Open iPhone Settings"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Continue recording"].exists)
+        XCTAssertFalse(app.buttons["Try again"].exists)
+        app.terminate()
+    }
+
+    @MainActor
     func testLibrarySurvivesRelaunch() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -29,6 +29,7 @@ enum MeetingRecovery {
         /// Seconds of audio the live transcript never covered.
         let untranscribedSeconds: Int
         let wroteTranscript: Bool
+        var unreadableTracks: [String] = []
     }
 
     enum Failure: Error, Equatable, LocalizedError {
@@ -89,10 +90,19 @@ enum MeetingRecovery {
         guard let candidate = candidate(dir) else { throw Failure.notRecoverable }
         var marker: CaptureMarker?
         if case .interrupted(let found) = CaptureMarker.state(in: dir) { marker = found }
+        if let pins = marker?.pins {
+            guard TranscriptionPolicy(rawValue: pins.audio) != nil, SummaryDestination(rawValue: pins.text) != nil
+            else { throw Failure.notRecoverable }
+        }
         let live = liveWords(in: dir).filter { candidate.audio.contains($0.key) }
         let spoken = live.values.flatMap { $0.words.map(\.end) + $0.gaps.map(\.to) }.max() ?? 0
-        let lengths = candidate.audio.compactMap { length(dir.appendingPathComponent($0)) }.filter { $0 > 0 }
-        let duration = max(lengths.max() ?? 0, spoken)
+        var lengths = [String: Double]()
+        for track in candidate.audio {
+            if let seconds = length(dir.appendingPathComponent(track)), seconds.isFinite, seconds > 0 {
+                lengths[track] = seconds
+            }
+        }
+        let duration = max(lengths.values.max() ?? 0, spoken)
         let meet = marker?.meet ?? live["system.caf"]?.words.contains { $0.voice != nil } ?? false
 
         var outcome = Outcome(segments: 0, untranscribedSeconds: 0, wroteTranscript: false)
@@ -110,7 +120,7 @@ enum MeetingRecovery {
                                           text: segment.text, voice: voice))
                 }
                 missing += entry?.gaps.reduce(0) { $0 + max(0, $1.to - $1.from) } ?? 0
-                if entry == nil { missing += length(dir.appendingPathComponent(track.file)) ?? 0 }
+                if entry == nil { missing += lengths[track.file] ?? 0 }
             }
             segments.sort { $0.start_ms < $1.start_ms }
             try Transcript(engine: "xai", model: "live transcript, recovered on this Mac",
@@ -120,6 +130,7 @@ enum MeetingRecovery {
             outcome = Outcome(segments: segments.count, untranscribedSeconds: Int(missing.rounded()), wroteTranscript: true)
         }
 
+        outcome.unreadableTracks = candidate.audio.filter { lengths[$0] == nil }
         let iso = ISO8601DateFormatter()
         var meta: [String: Any] = [
             "started": iso.string(from: candidate.started),
@@ -131,12 +142,13 @@ enum MeetingRecovery {
         ]
         if meet { meta["google_meet"] = true }
         if let marker { meta["recordingRevision"] = marker.revision.uuidString }
+        if let pins = marker?.pins {
+            meta["transcription_policy"] = pins.audio
+            meta["summary_destination"] = pins.text
+        }
         let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
+        guard WorkLedger.finish(.transcript, for: dir) else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: dir.appendingPathComponent("meta.json"), options: .withoutOverwriting)
-        // The capture that crashed here was listed as this install's work.
-        // What exists now is a recovered meeting with no pins: it is never
-        // processed automatically, only when the person asks and confirms.
-        WorkLedger.finish(.transcript, for: dir)
         log(dir, outcome.wroteTranscript
             ? "recovered on this Mac from the live transcript: \(outcome.segments) segments, about \(outcome.untranscribedSeconds)s of audio not transcribed"
             : "recovered meeting details on this Mac; audio not transcribed")

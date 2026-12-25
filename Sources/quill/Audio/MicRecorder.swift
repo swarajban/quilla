@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Records the default input device to a file via AVAudioEngine, encoding AAC
+/// Records the default input device to a file via AVAudioEngine, writing
 /// mono. Buffers stream straight to disk — nothing is held in memory, so
 /// session length is unbounded.
 ///
@@ -29,6 +29,7 @@ final class MicRecorder: @unchecked Sendable {
 
     private var engine = AVAudioEngine()
     private var file: AVAudioFile?
+    private var meeting = false
     private var url: URL?
     private var framesWritten = 0
     let writes = TrackWrites()
@@ -54,6 +55,7 @@ final class MicRecorder: @unchecked Sendable {
     }
     /// The same moment on the clock that stands still while the Mac sleeps.
     private var firstBufferUptime: UInt64?
+    let level = AudioLevel()
 
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
@@ -88,10 +90,9 @@ final class MicRecorder: @unchecked Sendable {
     private var voiceAbandoned = false
     private static let livenessInterval = 2.0
 
-    /// Start capturing the mic, encoding AAC into `url` (use a .caf extension
-    /// — CAF needs no finalization pass, so a crash loses nothing written).
-    func start(writingTo url: URL) throws {
+    func start(writingTo url: URL, meeting: Bool = false) throws {
         guard !isRecording else { return }
+        self.meeting = meeting
         self.url = url
         try attach(voiceProcessing: Config.micVoiceProcessing())
         isRecording = true
@@ -177,7 +178,8 @@ final class MicRecorder: @unchecked Sendable {
             FileHandle.standardError.write(Data("mic: no usable input right now\n".utf8))
             return
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [level] buffer, _ in
+            level.note(buffer)
             resumed.write(buffer)
         }
         engine.prepare()
@@ -392,7 +394,7 @@ final class MicRecorder: @unchecked Sendable {
             AVNumberOfChannelsKey: 1,
         ]
         do {
-            file = try AVAudioFile(
+            file = try meeting ? TrackStorage.open(url!, format: monoFormat) : AVAudioFile(
                 forWriting: url!,
                 settings: settings,
                 commonFormat: monoFormat.commonFormat,
@@ -444,6 +446,7 @@ final class MicRecorder: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             guard let self, !self.voiceAbandoned, let file = self.file else { return }
             if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.level.note(buffer)
 
             if !self.livenessSettled {
                 let frames = Int(buffer.frameLength)
@@ -494,6 +497,7 @@ final class MicRecorder: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
             guard let self, let file = self.file else { return }
             if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.level.note(buffer)
             guard let mono = AVAudioPCMBuffer(
                 pcmFormat: monoFormat,
                 frameCapacity: buffer.frameCapacity

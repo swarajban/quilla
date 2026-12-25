@@ -8,6 +8,9 @@ import time
 from pathlib import Path
 
 
+TEST_CODES = (*range(100, 255), *range(16, 70))
+
+
 def cases(root):
     for path in sorted((root / "Tests").glob("*/*.swift")):
         text = path.read_text()
@@ -15,14 +18,24 @@ def cases(root):
             yield path.relative_to(root), text.count("\n", 0, match.start()) + 1, match[1]
 
 
+def decoder(root):
+    entries = list(cases(root))
+    width = (len(entries) + len(TEST_CODES) - 1) // len(TEST_CODES)
+    for index, entry in enumerate(entries):
+        yield TEST_CODES[index // width], entry
+
+
 def failure(root, log):
-    issue = re.search(r"Test (\w+)[^\n]*? recorded an issue", log)
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    issue = re.search(r"Test (?:\w+\.)*(\w+)[^\n]*? (?:recorded an issue|failed after)", log)
     if issue:
-        matches = [code for code, (_, _, name) in enumerate(cases(root), 100) if name == issue[1]]
-        if len(matches) == 1 and matches[0] <= 254:
+        matches = [code for code, (_, _, name) in decoder(root) if name == issue[1]]
+        if len(matches) == 1:
             return matches[0]
         return 71
-    return 71 if "Test run started" in log else 70
+    if re.search(r"unexpected signal|Signal \d+|Fatal error:", log, re.I):
+        return 82
+    return 83 if "Test run started" in log else 70
 
 
 def gate(root, scratch):
@@ -47,7 +60,7 @@ def gate(root, scratch):
     run(72, "cmp", "Package.resolved", "macos/Quilla.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
     log = run(70, "swift", "test", "--only-use-versions-from-resolved-file")
     if not re.search(r"Test run with [1-9]\d* tests? .*passed", log):
-        sys.exit(71)
+        sys.exit(81)
     output = scratch / "test.log"
     output.write_text(log)
     run(73, "bash", ".github/scripts/warnings.sh", output)
@@ -69,8 +82,8 @@ def gate(root, scratch):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--codes"]:
-        for number, (path, line, name) in enumerate(cases(Path.cwd()), 100):
-            print(number if number <= 254 else 71, f"{path}:{line}", name)
+        for number, (path, line, name) in decoder(Path.cwd()):
+            print(number, f"{path}:{line}", name)
     else:
         checkout = Path(os.environ.get("CI_PRIMARY_REPOSITORY_PATH") or Path(__file__).resolve().parents[2])
         with tempfile.TemporaryDirectory() as directory:

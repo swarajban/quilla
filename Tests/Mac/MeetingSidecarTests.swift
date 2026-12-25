@@ -58,6 +58,23 @@ private func listing(_ dir: URL) throws -> [String] {
     #expect(MeetingTitle.resolve(in: named, started: fixture.now, user: MeetingUserData()).source == .folder)
 }
 
+@MainActor @Test func clearingAUserTitleIdenticalToTheCalendarStillUpdatesSync() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("")
+    try write(#"{"title":"Local event"}"#, MeetingSidecar.context, in: dir)
+    try write(#"{"title":"Generated title"}"#, MeetingSidecar.insights, in: dir)
+    try write(#"{"title":"Local event"}"#, MeetingSidecar.user, in: dir)
+    let library = MeetingLibrary(root: fixture.root, index: nil)
+    library.refresh()
+    for _ in 0..<400 where library.loading { try await Task.sleep(for: .milliseconds(10)) }
+    var sent = [String]()
+    library.titleChanged = { sent.append($1) }
+    library.rename(dir, to: "")
+    #expect(library.results.first?.title == "Local event")
+    #expect(sent == ["Generated title"])
+}
+
 @Test func damagedUserDataIsNeverReplaced() throws {
     let fixture = try Fixtures()
     defer { fixture.clean() }
@@ -221,8 +238,11 @@ private func listing(_ dir: URL) throws -> [String] {
     let added = try fixture.add("lighting", 1)
     library.refresh(quietly: true)
     try await settled()
-    for _ in 0..<200 where library.results.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<400 where library.results.count != 2 || library.document == nil {
+        try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(library.results.map(\.id) == [roadmap, added] && library.selection == roadmap)
+    try #require(library.document != nil)
     let document = library.document
     library.refresh(quietly: true)
     try await Task.sleep(for: .milliseconds(150))
