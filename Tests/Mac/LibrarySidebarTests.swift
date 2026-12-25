@@ -169,6 +169,7 @@ import Testing
         try Data(dir.lastPathComponent.utf8).write(to: calls)
         let meta: [String: Any] = ["started": ISO8601DateFormatter().string(from: candidate.started), "duration_seconds": 600]
         try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+        return []
     }
     func settle(_ ready: () -> Bool) async throws {
         for _ in 0..<400 where !ready() { try await Task.sleep(for: .milliseconds(10)) }
@@ -198,6 +199,7 @@ import Testing
         try Data(dir.lastPathComponent.utf8).write(to: calls)
         let meta: [String: Any] = ["started": ISO8601DateFormatter().string(from: candidate.started), "duration_seconds": 600]
         try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+        return []
     }
     library.findUnlisted = { _ in [] }
     library.recover(candidate)

@@ -9,7 +9,7 @@ struct UnlistedRecordings: View {
             Text("Recordings that aren’t in your library")
                 .font(.system(size: 20, weight: .semibold, design: .serif))
                 .accessibilityAddTraits(.isHeader)
-            Text("Adding a recording writes its missing meeting details. Audio and saved live words stay in the folder. Live words may be incomplete, so you won’t see them in the reader. Transcribe the recording separately for a full transcript. Nothing is sent when you add it.")
+            Text("Adding a recording writes its missing meeting details. The audio may not be playable. Audio and saved live words stay in the folder. Live words may be incomplete, so they won’t appear in the reader. Transcription is a separate step. Nothing is sent when you add it.")
                 .font(.system(size: 13)).foregroundStyle(Color.muted).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = library.recoveryFailure {

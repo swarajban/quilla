@@ -211,9 +211,11 @@ final class MeetingLibrary {
             }
         }
     }
-    @ObservationIgnored var rebuild: @Sendable (URL) throws -> Void = { _ = try MeetingRecovery.rebuild($0, liveTranscript: false) }
+    @ObservationIgnored var rebuild: @Sendable (URL) throws -> [String] = {
+        try MeetingRecovery.rebuild($0, liveTranscript: false).unreadableTracks
+    }
     @ObservationIgnored private var unlistedTask: Task<Void, Never>?
-    @ObservationIgnored private var openWhenListed: URL?
+    @ObservationIgnored private var openWhenListed: (dir: URL, unreadable: [String])?
     /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
     @ObservationIgnored var restoring: String?
     @ObservationIgnored var remember: (String?) -> Void = { _ in }
@@ -335,11 +337,15 @@ final class MeetingLibrary {
                 lookForUnlisted()
                 let restored = restoring.flatMap { positions[$0] }.map { meetings[$0].id }
                 restoring = nil
-                if let added = openWhenListed, let row = positions[added.lastPathComponent] {
+                if let (added, unreadable) = openWhenListed, let row = positions[added.lastPathComponent] {
                     openWhenListed = nil
                     select(added)
                     let seconds = meetings[row].duration
-                    if seconds == 0 {
+                    if !unreadable.isEmpty {
+                        let tracks = unreadable.joined(separator: ", ")
+                        let estimate = seconds > 0 ? " The estimated duration (\(Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)))) may include missing audio." : ""
+                        recoveryNotice = "Added to the library, but Quilla couldn’t read \(tracks).\(estimate) Check the audio in Finder. Saved live words are still in the folder."
+                    } else if seconds == 0 {
                         recoveryNotice = "Added to the library, but the audio may be damaged. Check the files in Finder."
                     } else if MeetingSidecar.missing("transcript.json", in: added) {
                         let duration = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
@@ -552,10 +558,10 @@ final class MeetingLibrary {
         recoveryFailure = nil
         Task {
             do {
-                try await Task.detached { try rebuild(dir) }.value
+                let unreadable = try await Task.detached { try rebuild(dir) }.value
                 unlisted.removeAll { $0.dir == dir }
                 showingUnlisted = false
-                openWhenListed = dir
+                openWhenListed = (dir, unreadable)
                 refresh()
             } catch {
                 recoveryFailure = (error as? LocalizedError)?.errorDescription

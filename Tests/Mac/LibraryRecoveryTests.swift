@@ -25,6 +25,8 @@ import Testing
     library.recover(candidate)
     for _ in 0..<400 where library.selection != dir { try await Task.sleep(for: .milliseconds(10)) }
     #expect(library.recoveryNotice?.contains("60:00") == true)
+    #expect(library.recoveryNotice?.contains("couldn’t read mic.caf") == true)
+    #expect(library.recoveryNotice?.contains("full recording") == false)
     #expect(try Data(contentsOf: words) == Data(lines.utf8))
     #expect(try Data(contentsOf: audio) == Data("synthetic".utf8))
     #expect(MeetingSidecar.missing("transcript.json", in: dir))
