@@ -202,6 +202,7 @@ struct ExportMenu: View {
                 guard response == .OK, let url = panel.url else { return }
                 do {
                     let data = kind == "pdf" ? MeetingExport.pdf(export.rich, title: export.title) : Data(export.markdown.utf8)
+                    guard !data.isEmpty else { throw CocoaError(.fileWriteUnknown) }
                     try data.write(to: url)
                 } catch {
                     owner.failure = "Couldn’t save the export. \(error.localizedDescription)"

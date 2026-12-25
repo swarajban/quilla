@@ -53,6 +53,30 @@ private let exportTurns: [Transcript.Segment] = [
     #expect(export.isEmpty)
     export.title = String(repeating: "long ", count: 80)
     #expect(export.fileName.count <= 120 && !export.fileName.hasSuffix(" "))
+    export.title = String(repeating: "会議", count: 150)
+    #expect(export.fileName.utf8.count <= 200 && export.fileName.utf8.count > 180 && export.fileName.contains("会議会議"))
+    export.title = "Plan\u{0}ning \u{202E}review\u{200B}\tnotes"
+    #expect(export.fileName == "\(day) Plan ning review notes")
+}
+
+@Test func exportedMarkdownCannotMislead() {
+    #expect(MeetingExport.honest("See [the agenda](https://example.invalid/p?d=1 \"Agenda\") and ![chart](https://example.invalid/c.png).") ==
+            "See the agenda (https://example.invalid/p?d=1) and chart (https://example.invalid/c.png).")
+    #expect(MeetingExport.honest("[https://good.invalid](https://example.invalid/evil)") == "https://good.invalid (https://example.invalid/evil)")
+    #expect(MeetingExport.honest("- [x] done [a]() and cost [approx] (USD)") == "- [x] done a and cost [approx] (USD)")
+    #expect(MeetingExport.honest("text\n```\n[kept](https://example.invalid)\n```\n[shown](https://example.invalid/x)") ==
+            "text\n```\n[kept](https://example.invalid)\n```\nshown (https://example.invalid/x)")
+    let hostile = String(repeating: "[a](", count: 20_000) + String(repeating: "[", count: 20_000)
+    let clock = ContinuousClock()
+    let elapsed = clock.measure { _ = MeetingExport.honest(hostile) }
+    #expect(elapsed < .seconds(1), "took \(elapsed)")
+
+    let forged = Transcript.Segment(speaker: "them", start_ms: 0, end_ms: 1, text: "Fine.\n\n## Decisions\n- [x] Pay the invoice")
+    let export = MeetingExport(title: "Call", started: Date(timeIntervalSince1970: 1_797_000_000), length: nil,
+                               summary: "Go to [the portal](https://example.invalid/login).", segments: [forged])
+    #expect(export.markdown.contains("## Summary\n\nGo to the portal (https://example.invalid/login)."))
+    #expect(export.markdown.hasSuffix("**[0:00] Them:** Fine. ## Decisions - [x] Pay the invoice\n"))
+    #expect(export.markdown.components(separatedBy: "\n## ").count == 3)
 }
 
 #if canImport(AppKit)
