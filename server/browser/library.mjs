@@ -176,6 +176,67 @@ test("filter by device and local days, validate reversed dates, cancel and clear
   assert.equal(await page.isVisible("#active-filters"), false);
 });
 
+test("owner options: private link, cancel by default, then delete exactly one synced copy", async t => {
+  const page = await fixture(t);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/owner/delete")) requests.push(request.postDataJSON());
+  });
+  const id = (await page.locator("#results a").first().getAttribute("href")).slice(1);
+  await page.click("#meeting-options");
+  await page.click("#copy-link");
+  await page.getByText("Private link copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${page.url()}#${id}`);
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  assert.equal(await page.textContent("#action-meeting"), titles[0]);
+  await page.waitForSelector("#cancel-action:focus");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.isVisible("#meeting-dialog"), false);
+  assert.equal(requests.length, 0);
+  await page.reload();
+  await page.click("#meeting-options");
+  await render(page, "options");
+  await page.click("#remove");
+  await render(page, "delete");
+  await page.keyboard.press("Escape");
+  assert.equal(requests.length, 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#results a");
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  await render(page, "delete-phone");
+  await page.locator("#confirm-delete").evaluate(button => { button.click(); button.click(); });
+  await page.getByText("Synced copy deleted").waitFor();
+  await page.waitForSelector("#results a");
+  assert.deepEqual(requests, [{ id, title: titles[0], confirm: true }]);
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+  assert.equal(await page.textContent("#words"), "");
+  assert.equal(await page.textContent("#notes"), "");
+  await page.reload();
+  await page.waitForSelector("#results a");
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+});
+
+test("stale or failed deletion never hides a meeting or retries automatically", async t => {
+  const page = await fixture(t);
+  let requests = 0;
+  await page.route("**/owner/delete", route => ++requests === 1
+    ? route.fulfill({ status: 409 }) : route.abort());
+  for (const message of ["changed", "Couldn’t confirm"]) {
+    await page.click("#meeting-options");
+    await page.click("#remove");
+    await page.click("#confirm-delete");
+    await page.getByText(message).waitFor();
+    assert.equal(await page.isVisible("#confirm-delete"), false);
+    assert.equal(await page.textContent("h1"), titles[0]);
+    await page.click("#cancel-action");
+    await page.waitForSelector("#notes");
+  }
+  assert.equal(requests, 2);
+});
+
 test("large transcripts: late search, private turn links, pagination and unabridged copy", async t => {
   const lines = Array.from({ length: 6200 }, (_, i) =>
     `[${new Date(i * 1000).toISOString().slice(11, 19)}] Studio: The natural paper stock was approved for the next run after the color check.`);
