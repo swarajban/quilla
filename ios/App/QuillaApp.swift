@@ -32,7 +32,9 @@ private struct RenderScene: View {
         let recorder = Recorder(meeting: meeting, store: DraftStore(directory: .temporaryDirectory), mic: DeviceMic())
         ZStack {
             Color.paper.ignoresSafeArea()
-            if scene == "denied" {
+            if scene == "library" || scene == "reader" {
+                LibraryPreview(detail: scene == "reader")
+            } else if scene == "denied" {
                 let _ = recorder.previewDeniedPermission()
                 MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
             } else {
@@ -40,7 +42,7 @@ private struct RenderScene: View {
                 LiveCapture(recorder: recorder, cancel: {})
             }
         }
-        .allowsHitTesting(false)
+        .allowsHitTesting(scene == "library")
     }
 }
 #endif

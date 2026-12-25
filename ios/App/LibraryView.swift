@@ -186,7 +186,7 @@ struct SavedContent: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 ShareLink(item: section.content) {
-                    Label("Share \(section.title.lowercased())", systemImage: "square.and.arrow.up")
+                    Label("Share entire \(section.title.lowercased())", systemImage: "square.and.arrow.up")
                 }.disabled(section.content.isEmpty)
             }
         }
@@ -206,6 +206,41 @@ struct SavedContent: View {
         let text: String
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+struct LibraryPreview: View {
+    let detail: Bool
+    private static let entry = LibraryEntry(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                                            title: "Garden walk", source: .mac, startedAt: .now,
+                                            durationMs: 754000, excerpt: nil)
+    private let library = Library(connection: Connection(server: "https://example.test", token: "synthetic")!) { request in
+        let first = #""id":"00000000-0000-0000-0000-000000000001","title":"Garden walk","source":"mac","startedAt":"2026-06-01T09:45:00Z","durationMs":754000"#
+        let body: String
+        if request.url?.lastPathComponent == "list" {
+            body = """
+            {"meetings":[{\(first)},
+            {"id":"00000000-0000-0000-0000-000000000002","title":"Trail signs and accessibility","source":"ios","startedAt":"2026-05-30T08:30:00Z","durationMs":1269000},
+            {"id":"00000000-0000-0000-0000-000000000003","title":"Visitor map review","source":"mac","startedAt":"2026-05-29T10:00:00Z","durationMs":1614000}],"nextOffset":null}
+            """
+        } else {
+            body = """
+            {\(first),"summary":"## Route\\nThe west trail is ready for a trial walk on Friday. Start at the south entrance and keep the route under twenty minutes.\\n## Next steps\\n- Bring a printed map\\n- Mark the water stations and shaded paths",
+            "transcript":"[00:00:01] We can test the west trail on Friday.","actionItems":[{"text":"Bring a map","due":"Friday"}]}
+            """
+        }
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+
+    var body: some View {
+        if detail {
+            NavigationStack { SavedReader(library: library, entry: Self.entry) }
+        } else {
+            LibraryView(library: library)
+        }
+    }
+}
+#endif
 
 private struct ReadingLine: View {
     let text: String
