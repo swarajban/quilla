@@ -6,6 +6,7 @@ extension AskEnvironment {
     /// uses the summary provider, or nothing.
     static let live = AskEnvironment(
         state: {
+            guard !EngineAccess.browseOnly else { return .off }
             let destination = Config.summaryDestination()
             guard destination != .disabled else { return .off }
             guard Config.apiKey(destination.rawValue) != nil else { return .missingKey(destination) }

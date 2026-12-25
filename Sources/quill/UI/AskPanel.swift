@@ -168,6 +168,7 @@ private struct AskConversation: View {
     }
 
     private var gate: Gate {
+        if EngineAccess.browseOnly { return .excluded(EngineAccess.BrowseOnly().localizedDescription) }
         guard case .ready(let provider, let model) = thread.provider else {
             return .settings(thread.provider.explanation ?? "")
         }
