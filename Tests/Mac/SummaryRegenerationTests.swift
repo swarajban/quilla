@@ -281,9 +281,15 @@ struct SummaryRegenerationTests {
     @Test func yourNotesGoWithTheTranscriptAndThePlanSaysSo() async throws {
         let meeting = try RecordedMeeting()
         defer { meeting.remove() }
-        #expect(try !meeting.plan().notes)
+        let withoutNotes = try meeting.plan()
+        #expect(!withoutNotes.notes)
         let file = "# Harbor St pilot <!-- 0:05 -->\n- export = 3 hrs every Friday!! <!-- 0:10 -->\n\nfollow up w/ hardware\n"
         try Data(file.utf8).write(to: meeting.dir.appendingPathComponent("notes.md"))
+        let refused = await meeting.run(withoutNotes, generate: { _ in
+            Issue.record("Sent notes that were not in the confirmation")
+            throw CancellationError()
+        })
+        #expect(!refused.written)
         let plan = try meeting.plan()
         #expect(plan.notes && plan.confirmation == "Sends this meeting’s transcript and your notes to xAI (synthetic-model).")
 

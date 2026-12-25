@@ -3,6 +3,14 @@ import Testing
 @testable import quill
 
 struct SummaryPromptTests {
+    @Test func evaluationDoesNotGuessWhereToSendWhenSummariesAreOff() throws {
+        #expect(throws: (any Error).self) {
+            try SummaryEval.destination(provider: nil, configured: .disabled, send: true)
+        }
+        #expect(try SummaryEval.destination(provider: "anthropic", configured: .disabled, send: true) == .anthropic)
+        #expect(try SummaryEval.destination(provider: nil, configured: .anthropic, send: true) == .anthropic)
+    }
+
     /// The prompts are the product. Each one is pinned to a file a reviewer
     /// can read; run the tests with QUILL_UPDATE_GOLDENS=1 to rewrite them
     /// after an intended change, then review the diff.

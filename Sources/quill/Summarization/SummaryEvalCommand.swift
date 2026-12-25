@@ -30,6 +30,18 @@ struct SummaryEval: ParsableCommand {
     @Flag(help: "Send the synthetic sample to the provider and print what comes back. This is a billed request.")
     var send = false
 
+    static func destination(provider: String?, configured: SummaryDestination, send: Bool) throws -> SummaryDestination {
+        if let provider {
+            guard let named = SummaryDestination(rawValue: provider), named != .disabled else {
+                throw ValidationError("Provider must be xai or anthropic.")
+            }
+            return named
+        }
+        guard configured == .disabled else { return configured }
+        guard !send else { throw ValidationError("Summaries are off. Choose --provider xai or --provider anthropic to send this sample.") }
+        return .xai
+    }
+
     func run() throws {
         guard let sample = SummarySamples.sample(sample) else {
             throw ValidationError("Unknown sample. Choose one of: \(SummarySamples.all.map(\.id).joined(separator: ", ")).")
@@ -37,15 +49,7 @@ struct SummaryEval: ParsableCommand {
         guard let template = SummaryTemplates.template(template) else {
             throw ValidationError("Unknown template. Choose one of: \(SummaryTemplates.all().map(\.id).joined(separator: ", ")).")
         }
-        let destination: SummaryDestination
-        if let provider {
-            guard let named = SummaryDestination(rawValue: provider), named != .disabled else {
-                throw ValidationError("Provider must be xai or anthropic.")
-            }
-            destination = named
-        } else {
-            destination = Config.summaryDestination() == .disabled ? .xai : Config.summaryDestination()
-        }
+        let destination = try Self.destination(provider: provider, configured: Config.summaryDestination(), send: send)
         let request = SummarySamples.request(
             sample, template: template, notes: notes, destination: destination,
             model: model ?? Config.summaryModelResolved(for: destination))

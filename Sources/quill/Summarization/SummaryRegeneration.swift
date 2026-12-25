@@ -115,7 +115,7 @@ enum SummaryRegeneration {
         let destination = fresh.destination
         var result = await SummaryRun.run(
             transcript, in: dir, meta: meta.snapshot, revision: fresh.revision, destination: destination,
-            model: fresh.model, template: template, archive: true, generate: generate,
+            model: fresh.model, template: template, archive: true, expectedNotes: fresh.notes, generate: generate,
             isCurrent: {
                 // The meeting as recorded, and still allowed to go where it is going.
                 meta.isCurrent(in: dir) && MeetingPolicy.decide(.text, for: dir, provider: destination.rawValue).isAllowed

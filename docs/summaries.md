@@ -24,7 +24,7 @@ quill summary-eval --sample spanish --send --provider anthropic --model claude-s
 
 Samples: `customer`, `standup`, `spanish`, `sound-check`, `hostile`. Templates: `general`, `one-on-one`, `standup`, `interview`, `customer-call`, `brainstorm`, or the id of a file in `~/.config/quill/templates/`.
 
-`--send` makes one billed request per run. Only the built-in synthetic sample is sent, never a recording, and nothing is written to disk. The output shows the title, the summary as it would be stored, the action items the app derives from it, and the timing.
+`--send` may incur charges, including for retries or a fallback to a non-streaming request. If summaries are off, sending requires an explicit `--provider`. Only the built-in synthetic meeting and the selected instructions (including any chosen custom template) are sent, never a recording. No meeting files are written. The output shows the title, the summary as it would be stored, the action items the app derives from it, and the timing.
 
 What to look for:
 
@@ -50,4 +50,4 @@ If something is off, change the prompt in `SummaryPrompt.swift` or the template 
 | `summary.options.json` | the template chosen for this meeting |
 | `summary.previous.md`, `.json`, `insights.previous.json` | what a newer summary replaced; an older one is kept as `summary.previous-<time>.*` |
 
-Existing meetings are never summarized again on their own. A new summary for a meeting is always an explicit action on that meeting, sent only to the provider its recording was pinned to.
+Existing meetings are never summarized again on their own. A new summary is an explicit action on one meeting, sent only to its pinned provider. For older meetings with no pin, sending requires consent for that meeting and provider. A damaged pin is not treated as a missing one.
