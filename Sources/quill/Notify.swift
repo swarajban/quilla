@@ -21,11 +21,12 @@ enum Notify {
     /// Add one button to notifications of a category, with what it does.
     @MainActor static func register(category: String, action: String, title: String,
                                     handler: @escaping ([String: String]) -> Void) {
+        handlers[action] = handler
+        guard bundled else { return }
         categories.insert(UNNotificationCategory(
             identifier: category,
             actions: [UNNotificationAction(identifier: action, title: title, options: [])],
             intentIdentifiers: [], options: []))
-        handlers[action] = handler
     }
 
     private static let delegate = NotificationDelegate()

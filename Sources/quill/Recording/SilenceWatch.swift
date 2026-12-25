@@ -1,13 +1,14 @@
 import Foundation
 
 /// When a streaming recording has gone silent on both tracks: first a quiet
-/// hint, then a visible countdown, then the stop. The countdown gives time to
-/// say "keep recording", and silence alone never stops a recording while a
-/// meeting app still holds the microphone or after the user chose to keep it.
+/// hint, then a visible one-minute countdown, then the stop. The countdown
+/// always runs in full, so there is time to say "keep recording", and silence
+/// alone never stops a recording while a meeting app still holds the
+/// microphone or after the user chose to keep it.
 struct SilenceWatch: Equatable, Sendable {
     static let quietAfter: TimeInterval = 15
     static let warnAfter: TimeInterval = 240
-    static let stopAfter: TimeInterval = 300
+    static let countdown: TimeInterval = 60
 
     enum State: Equatable, Sendable {
         case speaking
@@ -25,6 +26,8 @@ struct SilenceWatch: Equatable, Sendable {
     /// app was not running its timers). No audio arrived then, so it is not
     /// silence anyone sat through and must not count towards the stop.
     private var away: TimeInterval = 0
+    /// How much silence had been heard when the countdown began.
+    private var countingFrom: TimeInterval?
 
     /// Call about once a second with the wall-clock time since anyone spoke.
     mutating func observe(silentFor seconds: TimeInterval, meetingAppOnMicrophone: Bool, now: Date) -> State {
@@ -33,14 +36,19 @@ struct SilenceWatch: Equatable, Sendable {
         checked = now
         lastSilence = seconds
         away = min(away, seconds)
-        return state(silentFor: seconds - away, meetingAppOnMicrophone: meetingAppOnMicrophone)
-    }
-
-    func state(silentFor seconds: TimeInterval, meetingAppOnMicrophone: Bool) -> State {
-        if seconds < Self.quietAfter { return .speaking }
-        if kept || meetingAppOnMicrophone || seconds < Self.warnAfter { return .quiet }
-        if seconds < Self.stopAfter { return .stopping(in: Int((Self.stopAfter - seconds).rounded(.up))) }
-        return .stop
+        let heard = seconds - away
+        guard heard >= Self.quietAfter else {
+            countingFrom = nil
+            return .speaking
+        }
+        guard !kept, !meetingAppOnMicrophone, heard >= Self.warnAfter else {
+            countingFrom = nil
+            return .quiet
+        }
+        let from = countingFrom ?? heard
+        countingFrom = from
+        let left = Self.countdown - (heard - from)
+        return left > 0 ? .stopping(in: Int(left.rounded(.up))) : .stop
     }
 }
 

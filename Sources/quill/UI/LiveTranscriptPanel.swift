@@ -22,6 +22,9 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
+        textView.minSize = .zero
+        // Classic layout: the document height is exact, so "at the end" is too.
+        _ = textView.layoutManager
         scroll.documentView = textView
 
         super.init(
@@ -58,7 +61,7 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
             ))
         }
         guard let storage = textView.textStorage, storage.string != out.string else { return }
-        let following = textView.visibleRect.maxY >= textView.bounds.maxY - 24
+        let following = atEnd
         if out.string.hasPrefix(storage.string) {
             storage.append(out.attributedSubstring(from: NSRange(location: storage.length, length: out.length - storage.length)))
         } else {
@@ -69,6 +72,14 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
 
     /// The text on screen, for checks.
     var shown: String { textView.string }
+
+    private var pinned = false
+    private var atEnd: Bool { textView.visibleRect.maxY >= textView.bounds.maxY - 24 }
+
+    // Resizing keeps the newest words in view when they were in view before.
+    func windowWillStartLiveResize(_ notification: Notification) { pinned = atEnd }
+    func windowDidResize(_ notification: Notification) { if pinned { textView.scrollToEndOfDocument(nil) } }
+    func windowDidEndLiveResize(_ notification: Notification) { pinned = false }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()

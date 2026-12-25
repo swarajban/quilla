@@ -140,9 +140,11 @@ final class AppController {
     /// still nil, but the mic is being opened.
     private var starting = false
     /// No session recording or starting — the gate for every new start.
-    private var isIdle: Bool { session == nil && !starting }
+    private var isIdle: Bool { session == nil && !starting && quitWait == nil }
     /// Quit was asked for while a start was in flight.
     private var quitAfterStart = false
+    /// The wait between a Quit that could not happen at once and its answer.
+    private var quitWait: Task<Void, Never>?
 
     /// Idle-meeting handling (streaming sessions only): blink the menu icon
     /// after this much silence on both tracks, hard-stop after the longer
@@ -268,11 +270,16 @@ final class AppController {
     /// termination follows from `finishBeforeQuitting`.
     func prepareToQuit() -> Bool {
         if starting { quitAfterStart = true; return false }
-        dictation.stop()
+        if quitWait != nil { return false }
         stopSession()
-        guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit
-        else { return true }
-        Task { await finishBeforeQuitting() }
+        guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit else {
+            dictation.stop()
+            return true
+        }
+        quitWait = Task {
+            await finishBeforeQuitting()
+            quitWait = nil
+        }
         return false
     }
 
@@ -287,6 +294,7 @@ final class AppController {
             case .finishHandOver:
                 try? await Task.sleep(for: .milliseconds(50))
             case .quit:
+                dictation.stop()
                 NSApp.reply(toApplicationShouldTerminate: true)
                 return
             case .askAboutNotesInProgress:
@@ -299,11 +307,32 @@ final class AppController {
                 alert.addButton(withTitle: "Quit Now")
                 alert.addButton(withTitle: "Cancel")
                 let choice = alert.runModal()
-                status.quitsWhenDone = choice == .alertFirstButtonReturn
-                NSApp.reply(toApplicationShouldTerminate: choice == .alertSecondButtonReturn)
+                // The notes may have been finished while the question was up.
+                let busy = transcription.isProcessing || pendingTasks > 0
+                if choice == .alertSecondButtonReturn || (choice == .alertFirstButtonReturn && !busy) {
+                    dictation.stop()
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                } else {
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                    if choice == .alertFirstButtonReturn {
+                        status.quitsWhenDone = true
+                        Task { await quitWhenNotesAreDone() }
+                    }
+                }
                 return
             }
         }
+    }
+
+    /// Quit When Done: leave once nothing is being written or sent, without
+    /// asking again. A recording started in the meantime calls it off.
+    private func quitWhenNotesAreDone() async {
+        while status.quitsWhenDone, transcription.isProcessing || pendingTasks > 0 || quitWait != nil {
+            try? await Task.sleep(for: .seconds(1))
+        }
+        guard status.quitsWhenDone else { return }
+        status.quitsWhenDone = false
+        if isIdle { NSApp.terminate(nil) }
     }
 
     private func toggle() {
@@ -634,7 +663,9 @@ final class AppController {
         guard let session, let idle = session.streaming?.idleSeconds else { return }
         // Know whether a call is still connected before the countdown could begin.
         if idle >= SilenceWatch.warnAfter - 20, Date().timeIntervalSince(microphoneChecked) > 10 { checkMicrophone() }
-        let state = silence.observe(silentFor: idle, meetingAppOnMicrophone: meetingAppOnMicrophone, now: Date())
+        // An answer that is missing or old counts as "a call may be connected".
+        let held = meetingAppOnMicrophone || Date().timeIntervalSince(microphoneChecked) > 30
+        let state = silence.observe(silentFor: idle, meetingAppOnMicrophone: held, now: Date())
         var countdown: Int?
         switch state {
         case .speaking, .quiet:
@@ -728,7 +759,6 @@ final class AppController {
         case .idle:
             transcriptionActive = false
             status.pipeline = nil
-            quitIfWaitingForNotes()
         case .transcribing(let name, let queued):
             transcriptionActive = true
             library.failed.remove(name)
@@ -744,15 +774,7 @@ final class AppController {
         case .failed(let name):
             transcriptionActive = false
             status.pipeline = .failed(title(name))
-            quitIfWaitingForNotes()
         }
-    }
-
-    /// The user chose Quit When Done and the pipeline has just run dry.
-    private func quitIfWaitingForNotes() {
-        guard status.quitsWhenDone else { return }
-        status.quitsWhenDone = false
-        if isIdle { NSApp.terminate(nil) }
     }
 
     /// The meeting's title for a status line, given its folder name.
