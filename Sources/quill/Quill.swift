@@ -49,6 +49,7 @@ struct Run: ParsableCommand {
             return
         }
         if browse { EngineAccess.enterBrowseOnly() }
+        if background && !browse && !MacKeychain.sandboxed { LaunchAgent.trimLogs() }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
@@ -85,9 +86,7 @@ struct Run: ParsableCommand {
         sigint.resume()
         signal(SIGINT, SIG_IGN)
 
-        FileHandle.standardError.write(Data(
-            "quill up · recordings → \(root.path) · ^C to quit\n".utf8
-        ))
+        FileHandle.standardError.write(Data("quill up · ^C to quit\n".utf8))
         withExtendedLifetime((lock, delegate, sigint)) { app.run() }
     }
 }
@@ -399,7 +398,7 @@ final class AppController {
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
         FileHandle.standardError.write(Data(
-            "● recording → \(newSession.dir.path)\(resumed ? " (resumed)" : "")\n".utf8
+            "● recording\(resumed ? " (resumed)" : "")\n".utf8
         ))
 
         menuBar.setBlinking(false)
@@ -561,7 +560,7 @@ final class AppController {
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "○ \(saved ? "stopped" : "interrupted") · \(elapsed) · \(session.dir.path)\n".utf8
+            "○ \(saved ? "stopped" : "interrupted") · \(elapsed)\n".utf8
         ))
         self.session = nil
         ticker?.invalidate()
