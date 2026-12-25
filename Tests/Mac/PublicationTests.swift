@@ -160,6 +160,31 @@ private struct Meeting {
     }
 }
 
+@Test func recoveredAudioWithOneSavedWordStillGetsAFullExplicitTranscription() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("synthetic".utf8).write(to: dir.appendingPathComponent("mic.caf"))
+    let stream = Data(#"{"track":"mic.caf","base":0,"words":[{"text":"First","start":0,"end":1}]}"#.utf8)
+    let url = dir.appendingPathComponent("transcript.streaming.jsonl")
+    try stream.write(to: url)
+    try MeetingRecovery.rebuild(dir, liveTranscript: false) { _ in 3600 }
+    guard case .untranscribed(.consent(let ask)) = MeetingWork.state(of: dir, policy: .xai) else {
+        Issue.record("A recovered meeting should require explicit consent")
+        return
+    }
+    let worker = TranscriptionCoordinator(notesDir: { nil }, summaryDestination: { .disabled })
+    let batch = Batch()
+    let refused = try await worker.transcribe(dir, policy: .xai, using: batch)
+    #expect(!refused && WorkLedger.entry(for: dir) == nil)
+    try MeetingPolicy.grant(ask)
+    let written = try await worker.transcribe(dir, policy: .xai, using: batch)
+    let calls = await batch.calls
+    #expect(written && calls == ["mic.caf"])
+    #expect(try Transcript.read(dir).segments.map(\.text) == ["mic.caf"])
+    #expect(try Data(contentsOf: url) == stream)
+}
+
 @Test func unfinishedStreamAndFailedGapCannotPublishLockedWordsAlone() async throws {
     let meeting = try Meeting()
     defer { meeting.remove() }
