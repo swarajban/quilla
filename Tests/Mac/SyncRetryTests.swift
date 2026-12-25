@@ -167,3 +167,71 @@ private struct Synced {
     }
     #expect(RecordingSession.slugify("Team sync: Q3 / budget") == "team-sync-q3-budget")
 }
+
+@Test func refusedUploadsGetOneMoreTryAfterTheNextSuccessAndBadPinsNeverUpload() async throws {
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let refused = try fixture.meeting("Refused")
+    let later = try fixture.meeting("Later")
+    // The token is wrong, then fixed: the meeting the server refused goes up
+    // with the next one, without waiting for a relaunch.
+    let wire = Wire([401, 204, 204])
+    let sync = fixture.worker(wire)
+    await sync.prepare(refused)
+    await sync.enqueue(refused)
+    try await fixture.idle(sync, for: .milliseconds(100))
+    #expect(wire.sent.count == 1 && fixture.receipt(refused)?["failure"] == "HTTP 401")
+    await sync.prepare(later)
+    await sync.enqueue(later)
+    for _ in 0..<300 where fixture.receipt(refused)?["state"] != "synced" { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(wire.sent.count == 3 && fixture.receipt(later)?["state"] == "synced" && fixture.receipt(refused)?["failure"] == nil)
+
+    // A pin that is present but null, mis-cased or unknown is a refusal, as
+    // for every other destination: nothing is uploaded.
+    let silent = Wire([])
+    let strict = fixture.worker(silent)
+    for (index, pin) in ["null", #""XAI""#, #""bogus""#, "7", #""recordOnly""#].enumerated() {
+        let dir = try fixture.meeting("Odd pin \(index)")
+        let url = dir.appendingPathComponent("meta.json")
+        var text = try String(contentsOf: url, encoding: .utf8)
+        let range = try #require(text.range(of: #""transcription_policy" : "xai""#))
+        text.replaceSubrange(range, with: #""transcription_policy" : \#(pin)"#)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        await strict.prepare(dir)
+        await strict.enqueue(dir)
+        await strict.resumePending([dir])
+    }
+    try await fixture.idle(strict, for: .milliseconds(100))
+    #expect(silent.sent.isEmpty)
+}
+
+@Test func titlesFitTheServerLimitAndARefusedRenameIsDropped() async throws {
+    // 500 UTF-16 units, never half a character.
+    let family = "👩‍👩‍👧‍👦"
+    let long = LibrarySync.title(String(repeating: family, count: 200))
+    #expect(long.utf16.count <= 500 && long.utf16.count > 480 && long.allSatisfy { String($0) == family })
+    #expect(LibrarySync.title(String(repeating: "a", count: 600)).count == 500)
+    #expect(LibrarySync.title("  Q3 budget \n") == "Q3 budget" && LibrarySync.title(" \n ").isEmpty)
+
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let synced = try fixture.meeting("Weekly")
+    let wire = Wire([204, 400, 204])
+    let sync = fixture.worker(wire)
+    await sync.prepare(synced)
+    await sync.enqueue(synced)
+    try await fixture.idle(sync, for: .milliseconds(50))
+    await sync.rename(synced, to: String(repeating: family, count: 200))
+    try await fixture.idle(sync, for: .milliseconds(150))
+    // Refused: one attempt, then gone from the receipt and from the ledger.
+    try #require(wire.sent.count == 2)
+    let sentTitle = try #require(try fixture.body(wire.sent[1])["title"] as? String)
+    #expect(sentTitle.utf16.count <= 500 && !sentTitle.isEmpty)
+    #expect(fixture.receipt(synced)?["title"] == nil && fixture.receipt(synced)?["state"] == "synced")
+    #expect(fixture.receipt(synced)?["failure"] == nil && WorkLedger.entry(for: synced)?.steps.contains(.sync) != true)
+    // A later rename still works.
+    await sync.rename(synced, to: "Budget")
+    try await fixture.idle(sync, for: .milliseconds(50))
+    try #require(wire.sent.count == 3)
+    #expect(try fixture.body(wire.sent[2])["title"] as? String == "Budget")
+}

@@ -122,6 +122,15 @@ final class AppController {
 
     func settingsSaved() {
         dictation.resetEngine()
+        // Work that was waiting on a setting (an upload the server refused
+        // with the old token, sync that was off) gets another try without a
+        // relaunch. Only this install's own outstanding work is looked at.
+        guard !library.readOnly else { return }
+        pendingTasks += 1
+        Task { [self, transcription, root] in
+            defer { pendingTasks -= 1 }
+            await transcription.resumePending(root: root)
+        }
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
