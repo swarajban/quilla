@@ -13,8 +13,20 @@ import UserNotifications
     #expect(Notify.response(action: "record", category: "calendar", values: [:], handlers: ["record"]) == .handler("record"))
     #expect(Notify.response(action: "record", category: "calendar", values: [:], handlers: []) == .nothing)
     #expect(Notify.response(action: UNNotificationDismissActionIdentifier, category: "", values: ["meeting": "/a"], handlers: []) == .nothing)
-    #expect(Notify.title(of: "2026-08-06-1430-studio-sync") == "Studio sync")
-    #expect(Notify.title(of: "2026-08-06-1430") == "Your meeting")
+}
+
+@Test func notesReadyNamesTheMeetingByItsDisplayedTitle() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let named = root.appendingPathComponent("2026-08-06-1430-studio-sync", isDirectory: true)
+    let unnamed = root.appendingPathComponent("2026-08-06-1430", isDirectory: true)
+    for dir in [named, unnamed] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+    #expect(Notify.title(of: named) == "Studio sync")
+    try Data(#"{"started":"2026-08-06T14:30:00Z","duration_seconds":60}"#.utf8).write(to: unnamed.appendingPathComponent("meta.json"))
+    let started = try #require(ISO8601DateFormatter().date(from: "2026-08-06T14:30:00Z"))
+    #expect(Notify.title(of: unnamed) == "Meeting at \(started.formatted(date: .omitted, time: .shortened))")
+    try Data(#"{"title":"Courtyard pilot review"}"#.utf8).write(to: named.appendingPathComponent("user.json"))
+    #expect(Notify.title(of: named) == "Courtyard pilot review")
 }
 
 @MainActor @Test func statusMenuFollowsTheRecorder() throws {

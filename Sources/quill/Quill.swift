@@ -202,7 +202,6 @@ final class AppController {
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
-        Notify.configure()
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onStartNow = { [weak self] in self?.startNow() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
@@ -220,7 +219,9 @@ final class AppController {
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
         // Optional features (calendar, templates) install their recording
-        // hooks here, one line each.
+        // hooks and notification actions here, one line each.
+
+        Notify.configure()
 
         pendingTasks += 1
         Task { [self, transcription, root] in
@@ -384,6 +385,7 @@ final class AppController {
         menuBar.setMeetingHint(false)
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
+        Notify.askPermission()
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -630,7 +632,8 @@ final class AppController {
 
     /// The meeting's title for a status line, given its folder name.
     private func title(_ folder: String) -> String {
-        library.meetings.first { $0.id.lastPathComponent == folder }?.title ?? Notify.title(of: folder)
+        library.meetings.first { $0.id.lastPathComponent == folder }?.title
+            ?? Notify.title(of: root.appendingPathComponent(folder, isDirectory: true))
     }
 
     private func tick() {

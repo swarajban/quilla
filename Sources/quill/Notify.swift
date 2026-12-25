@@ -25,14 +25,20 @@ enum Notify {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    /// Set the delegate and ask for notification permission once (first
-    /// launch of the .app prompts; harmless thereafter).
+    /// Set the delegate and the registered categories. Shows nothing.
     @MainActor static func configure() {
         guard bundled else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = delegate
         center.setNotificationCategories(categories)
-        center.requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
+    }
+
+    /// Ask for notification permission. Called when a recording starts, when
+    /// the user is there to answer, not at a hidden login launch; the system
+    /// asks only the first time.
+    static func askPermission() {
+        guard bundled else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
     }
 
     static func send(title: String, body: String, category: String? = nil, values: [String: String] = [:]) {
@@ -57,13 +63,14 @@ enum Notify {
 
     /// The pipeline finished a meeting; clicking the banner opens it.
     static func notesReady(_ dir: URL) {
-        send(title: "Notes ready", body: title(of: dir.lastPathComponent), values: [meetingKey: dir.path])
+        send(title: "Notes ready", body: title(of: dir), values: [meetingKey: dir.path])
     }
 
-    /// A readable name for a meeting folder when nothing better is loaded.
-    static func title(of folder: String) -> String {
-        guard let name = RecordingSession.name(from: folder) else { return "Your meeting" }
-        return name.prefix(1).uppercased() + name.dropFirst()
+    /// The meeting's displayed title (the user's rename first), read from its folder.
+    static func title(of dir: URL) -> String {
+        let started = (MeetingSidecar.object("meta.json", in: dir)?["started"] as? String)
+            .flatMap { ISO8601DateFormatter().date(from: $0) }
+        return MeetingTitle.resolve(in: dir, started: started ?? Date()).text
     }
 
     /// Legacy path for unbundled dev runs: the notification is attributed to
