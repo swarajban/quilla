@@ -43,14 +43,16 @@ enum Relaunch {
 
     /// Open a second instance, then quit this one. If macOS won't open it,
     /// this one stays and `failed` says so: Quilla must never just vanish.
-    @MainActor static func now(failed: @escaping @MainActor () -> Void = Relaunch.explain) {
+    @MainActor static func now(whenIdle: @escaping @MainActor () -> Bool,
+                               failed: @escaping @MainActor () -> Void = Relaunch.explain) {
+        guard whenIdle() else { return failed() }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, error in
             let opened = app != nil && error == nil
             Task { @MainActor in
-                guard opened else {
+                guard opened, whenIdle() else {
                     UserDefaults.standard.removeObject(forKey: key)
                     failed()
                     return
@@ -129,6 +131,7 @@ final class FirstRunModel {
 
     // Import
     private(set) var plan: ConfigImport?
+    private var reviewedDocument: SettingsDocument?
     private(set) var imported = false
 
     // Permissions and login
@@ -156,6 +159,7 @@ final class FirstRunModel {
     }
 
     private func adopt(_ document: SettingsDocument) {
+        reviewedDocument = document
         recordings = document.initial.recordings
         notes = document.initial.notes
         bookmarks = [:]
@@ -186,7 +190,7 @@ final class FirstRunModel {
     }
 
     var canContinue: Bool {
-        step != .processing || !choice.keys.contains(where: { verdict($0)?.blocks == true })
+        plan == nil && (step != .processing || !choice.keys.contains(where: { verdict($0)?.blocks == true }))
     }
 
     // MARK: Moving
@@ -198,6 +202,7 @@ final class FirstRunModel {
     }
 
     func advance() {
+        guard canContinue else { return }
         error = nil
         do {
             switch step {
@@ -240,7 +245,8 @@ final class FirstRunModel {
     // MARK: Saving
 
     private func save(_ edit: (inout SettingsValues) -> Void) throws {
-        let document = try open()
+        guard let document = reviewedDocument else { throw SettingsError.file }
+        try document.file.check()
         var draft = document.initial
         edit(&draft)
         _ = try document.save(draft, currentMic: document.initial.mic, idle: canSave()) { _ in }
@@ -310,7 +316,9 @@ final class FirstRunModel {
         guard let url = chooseFile(start) else { return }
         do {
             guard let data = try? Data(contentsOf: url) else { throw ConfigImport.Failure.unreadable }
-            plan = try ConfigImport(data: data, into: try open().initial, sandboxed: sandboxed, home: home)
+            guard let document = reviewedDocument else { throw SettingsError.file }
+            try document.file.check()
+            plan = try ConfigImport(data: data, into: document.initial, sandboxed: sandboxed, home: home)
         } catch {
             plan = nil
             self.error = (error as? ConfigImport.Failure)?.message ?? ((error as? SettingsError) ?? .file).rawValue
@@ -322,10 +330,10 @@ final class FirstRunModel {
     }
 
     func applyImport() {
-        guard let plan else { return }
+        guard let plan, let document = reviewedDocument else { return }
         error = nil
         do {
-            let document = try open()
+            try document.file.check()
             _ = try document.save(plan.values, currentMic: document.initial.mic, idle: canSave()) { _ in }
             adopt(try open())
             suggestedRecordings = plan.recordings

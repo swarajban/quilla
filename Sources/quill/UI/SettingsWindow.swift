@@ -12,13 +12,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private var editor: SettingsEditor?
     /// Shown after a save that only takes effect at the next launch.
-    var offerRestart: ([String]) -> Void = { reasons in
+    var offerRestart: ([String]) -> Bool = { reasons in
         let alert = NSAlert()
         alert.messageText = "Saved. Restart Quilla to finish"
         alert.informativeText = SettingsDocument.restartNotice(reasons)
         if Relaunch.available { alert.addButton(withTitle: "Restart Now") }
         alert.addButton(withTitle: "Later")
-        if alert.runModal() == .alertFirstButtonReturn && Relaunch.available { Relaunch.now() }
+        return alert.runModal() == .alertFirstButtonReturn && Relaunch.available
     }
     /// Asked before unsaved edits are thrown away; true means discard them.
     var confirmDiscard: () -> Bool = {
@@ -141,7 +141,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     alert.informativeText = "Quilla no longer uses that item. Review Quilla Mac entries in Keychain Access."
                     alert.runModal()
                 }
-                if !restart.isEmpty { offerRestart(restart) }
+                if !restart.isEmpty, offerRestart(restart) {
+                    Relaunch.now(whenIdle: { [weak self] in self?.canSave() == true })
+                }
             } catch {
                 editor.error = ((error as? SettingsError) ?? .file).rawValue
             }

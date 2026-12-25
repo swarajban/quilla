@@ -43,8 +43,14 @@ struct FirstRunView: View {
                 if model.index > 0 {
                     Button("Back") { model.back() }.pointingHand()
                 }
-                Button(model.primaryTitle) { model.advance() }.buttonStyle(.borderedProminent).pointingHand()
-                    .tint(Color.clay).keyboardShortcut(.defaultAction).disabled(!model.canContinue)
+                if let plan = model.plan {
+                    Button("Cancel Import") { model.cancelImport() }.pointingHand()
+                    Button("Import These Settings") { model.applyImport() }.buttonStyle(.borderedProminent)
+                        .tint(Color.clay).pointingHand().disabled(!plan.importsAnything)
+                } else {
+                    Button(model.primaryTitle) { model.advance() }.buttonStyle(.borderedProminent).pointingHand()
+                        .tint(Color.clay).keyboardShortcut(.defaultAction).disabled(!model.canContinue)
+                }
             }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
         }
         .frame(width: 640, height: 640)
@@ -100,11 +106,6 @@ struct FirstRunView: View {
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(item.title), \(item.imported ? "will be imported" : "not imported"). \(item.detail)")
-                        }
-                        HStack {
-                            Button("Import These Settings") { model.applyImport() }.pointingHand()
-                                .disabled(!plan.importsAnything)
-                            Button("Cancel") { model.cancelImport() }.pointingHand()
                         }
                     } else if model.imported {
                         Label("Settings imported.", systemImage: "checkmark.circle").foregroundStyle(Color.sage)
@@ -177,7 +178,7 @@ struct FirstRunView: View {
                 Text(verdict.message).font(.callout).foregroundStyle(verdict.blocks ? Color.rust : Color.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !saved && text.wrappedValue.isEmpty {
-                SettingsHint("You can add it later in Settings → API Keys. Until then, recordings wait untranscribed.")
+                SettingsHint("You can add this key later in Settings → API Keys. \(name) can’t process meetings without it.")
             }
         }
     }
@@ -193,7 +194,7 @@ struct FirstRunView: View {
                 if model.choice.transcription == .parakeet {
                     SettingsHint("English only. The first use downloads a model of about 600 MB.")
                 }
-                if model.choice.keys.contains(.xai) { keyField(.xai, "xAI") }
+                if model.choice.transcription == .xai { keyField(.xai, "xAI") }
             }
             SettingsCard("Summaries") {
                 Picker("Summarize with", selection: $model.choice.summary) {
@@ -202,6 +203,7 @@ struct FirstRunView: View {
                     Text("No summaries").tag(ProcessingChoice.Summary.off)
                 }.pointingHand().disabled(model.choice.transcription == .off)
                 if model.choice.keys.contains(.anthropic) { keyField(.anthropic, "Anthropic") }
+                if model.choice.transcription == .parakeet && model.choice.summary == .xai { keyField(.xai, "xAI") }
             }
             Label {
                 Text(model.choice.disclosure).fixedSize(horizontal: false, vertical: true)
@@ -253,7 +255,7 @@ struct FirstRunView: View {
                                fix: .notifications, allow: { await model.allowNotifications() })
                 }
             }
-            SettingsHint("Quilla never asks for more than these. You can change them any time in System Settings → Privacy & Security.")
+            SettingsHint("Change microphone and system audio access in System Settings → Privacy & Security. Manage alerts in Notifications.")
         }
         .task { await model.refreshPermissions() }
     }
@@ -374,7 +376,11 @@ final class FirstRunWindow: NSObject, NSWindowDelegate {
                 if let start { panel.directoryURL = start }
                 return panel.runModal() == .OK ? panel.url : nil
             }
-            if Relaunch.available { model.relaunch = { Relaunch.now() } }
+            if Relaunch.available {
+                model.relaunch = { [weak self] in
+                    Relaunch.now(whenIdle: { self?.canSave() == true })
+                }
+            }
             model.load()
             prepare(model)
         }
