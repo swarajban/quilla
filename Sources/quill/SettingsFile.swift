@@ -49,7 +49,7 @@ struct SettingsFile {
         // Every writer holds this lock for as long as its temporary file exists,
         // so any still here was left by a save that never finished.
         for name in (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-        where name.hasPrefix(".settings-") {
+        where name.hasPrefix(".settings-") && UUID(uuidString: String(name.dropFirst(".settings-".count))) != nil {
             unlink(parent.appendingPathComponent(name).path)
         }
         let temp = parent.appendingPathComponent(".settings-\(UUID().uuidString)")
@@ -91,12 +91,14 @@ struct SettingsFile {
     @discardableResult
     static func renewStaleBookmarks(at url: URL, folders: FolderAccess,
                                     bookmark: (URL) throws -> String = FolderAccess.bookmark) -> Bool {
-        guard folders.stale, let file = try? SettingsFile(url: url) else { return false }
+        guard folders.stale, let file = try? SettingsFile(url: url),
+              ConfigSchema.invalidKey(in: file.json) == nil, folders.matches(file.json) else { return false }
         var json = file.json
         var bookmarks = json["mac_bookmarks"] as? [String: Any] ?? [:]
         var renewed = false
         for (key, folder) in [("recordings_dir", folders.recordings), ("notes_dir", folders.notes)] {
-            guard let folder, bookmarks[key] != nil, let fresh = try? bookmark(folder) else { continue }
+            guard let folder else { continue }
+            guard let fresh = try? bookmark(folder) else { return false }
             bookmarks[key] = fresh
             renewed = true
         }

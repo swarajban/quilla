@@ -324,12 +324,16 @@ final class FirstRunWindow: NSObject, NSWindowDelegate {
     private(set) var model: FirstRunModel?
 
     private var pending = false
+    private(set) var renewalWarning: String?
 
     /// Decide at launch whether setup should open by itself. The window is
     /// shown from `didLaunch`, after the library, so it ends up in front.
     static func openAtLaunch(hidden: Bool, canSave: @escaping () -> Bool) {
         shared.canSave = canSave
-        if let folders = Config.folders { SettingsFile.renewStaleBookmarks(at: Config.path, folders: folders) }
+        if let folders = Config.folders, folders.stale,
+           !SettingsFile.renewStaleBookmarks(at: Config.path, folders: folders) {
+            shared.renewalWarning = "Folder access works for this launch, but Quilla couldn’t renew it. Choose the folder again in Settings → Recording, then restart."
+        }
         shared.pending = FirstRunProgress(defaults: .standard)
             .opensAtLaunch(config: Config.current().state, hidden: hidden)
     }
