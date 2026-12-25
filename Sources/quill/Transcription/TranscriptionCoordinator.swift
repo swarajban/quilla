@@ -26,6 +26,7 @@ actor TranscriptionCoordinator {
     }
 
     private var queue: [URL] = []
+    private var explicitRequests = Set<URL>()
     private nonisolated let active = Mutex(false)
     nonisolated var isProcessing: Bool { active.withLock { $0 } || library.isSending }
     private var draining = false {
@@ -100,6 +101,7 @@ actor TranscriptionCoordinator {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
             guard state == .untranscribed(nil) else { throw MeetingWork.Refused(state: state) }
+            explicitRequests.insert(dir)
             start(dir)
         case .summarize(let id, let plan):
             let fresh = try SummaryRegeneration.plan(for: dir, current: summaryDestination(), hasKey: hasSummaryKey)
@@ -213,6 +215,7 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 guard try await transcribe(dir, policy: engines.policy()) else { continue }
+                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
                 log(dir, "transcription failed: \(error)")
@@ -233,8 +236,9 @@ actor TranscriptionCoordinator {
         drainIfIdle()
     }
 
-    func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
+    func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current, explicit: Bool = false,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
+        let requested = explicitRequests.remove(dir) != nil || explicit
         guard !EngineAccess.browseOnly, CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         // Decided again here, for the engine about to be used: a meeting can
@@ -245,7 +249,7 @@ actor TranscriptionCoordinator {
         let engine: TranscriptionEngine
         if let prepared { engine = prepared } else { engine = try await preparedEngine(policy) }
         guard engine.name == policy.rawValue else { return false }
-        let transcript = try await assemble(dir, meta: meta, engine: engine)
+        let transcript = try await assemble(dir, meta: meta, engine: engine, explicit: requested)
         guard try await library.beginPublication(transcript, in: dir, metadata: meta.snapshot) else { return false }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("transcript.partial.json"))
         log(dir, "done — \(transcript.segments.count) segments")
@@ -262,20 +266,13 @@ actor TranscriptionCoordinator {
         if mirrorNotes(from: dir, revision: meta.revision, prior: prior) {
             WorkLedger.finish(.transcript, for: dir)
         }
-        if prepared == nil {
-            if transcript.unreadableTracks != nil {
-                notifyUser(title: "quill — partial transcript",
-                           body: "Some recovered audio was unreadable. Only the available tracks were transcribed.")
-            } else {
-                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
-            }
-        }
         return true
     }
 
     enum Incomplete: Error { case tracks, gap }
 
-    func assemble(_ dir: URL, meta: SessionMeta, engine: TranscriptionEngine) async throws -> Transcript {
+    func assemble(_ dir: URL, meta: SessionMeta, engine: TranscriptionEngine, explicit: Bool = false) async throws -> Transcript {
+        let salvage = explicit && meta.recovered
         // Locked segments/gaps captured by the streaming STT pass, keyed by
         // track file. Tracks without streaming data fall back to batch.
         let streamed = StreamingIndex.read(from: dir)
@@ -301,7 +298,7 @@ actor TranscriptionCoordinator {
             let audio = dir.appendingPathComponent(track.file)
             guard FileManager.default.fileExists(atPath: audio.path) else {
                 log(dir, "missing track \(track.file)")
-                if meta.recovered { unreadable.append(track.file) } else { failed = true }
+                if salvage { unreadable.append(track.file) } else { failed = true }
                 continue
             }
             // One bad track (empty, truncated) shouldn't cost us the other's
@@ -320,7 +317,7 @@ actor TranscriptionCoordinator {
                     for segment in trackSegments { _ = labels.number(for: segment.voice) }
                 }
                 for gap in entry.gaps.sorted(by: { $0.from < $1.from }) {
-                    if meta.recovered, (MeetingRecovery.audioSeconds(audio) ?? 0) <= 0 {
+                    if salvage, (MeetingRecovery.audioSeconds(audio) ?? 0) <= 0 {
                         unreadable.append(track.file)
                         break
                     }
@@ -349,7 +346,7 @@ actor TranscriptionCoordinator {
                     progress.save(segments, for: track.file, in: dir)
                 } catch {
                     log(dir, "failed \(track.file): \(error)")
-                    if meta.recovered {
+                    if salvage {
                         switch error {
                         case XAISttEngine.EngineError.unreadableAudio, ParakeetEngine.EngineError.unreadableAudio:
                             unreadable.append(track.file)

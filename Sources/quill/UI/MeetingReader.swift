@@ -88,6 +88,11 @@ struct MeetingReader: View {
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.rust)
             .buttonStyle(.plain)
             ReaderTitle(library: library, meeting: meeting, editable: live == nil && !library.readOnly)
+            if live == nil, let notice = document?.transcript?.partialNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Color.rust)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 17) {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }

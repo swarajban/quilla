@@ -26,6 +26,12 @@ struct Transcript: Codable, Equatable {
     var completedFiles: [String]?
     var unreadableTracks: [String]?
 
+    var partialNotice: String? {
+        guard let unreadableTracks, !unreadableTracks.isEmpty else { return nil }
+        let sides = unreadableTracks.map { $0.hasPrefix("mic.") ? "microphone" : "system audio" }
+        return "Incomplete transcript: missing audio from the \(sides.joined(separator: " and "))."
+    }
+
     var voiceCount: Int { segments.compactMap(\.voice).max() ?? 0 }
 
     static func remote(_ voice: Int?) -> String {
@@ -39,15 +45,16 @@ struct Transcript: Codable, Equatable {
     /// Write transcript.json and render transcript.md. Both writes are atomic
     /// (temp file + rename), so a partially written transcript never exists on
     /// disk. The JSON revision is the publication marker.
-    func write(to dir: URL) throws {
+    func write(to dir: URL, replacing: Bool = true) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let json = try encoder.encode(self)
         let markdown = dir.appendingPathComponent("transcript.md")
         let previous = try? Data(contentsOf: markdown)
-        try Data(rendered(title: dir.lastPathComponent).utf8).write(to: markdown, options: .atomic)
+        let options: Data.WritingOptions = replacing ? .atomic : .withoutOverwriting
+        try Data(rendered(title: dir.lastPathComponent).utf8).write(to: markdown, options: options)
         do {
-            try json.write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
+            try json.write(to: dir.appendingPathComponent("transcript.json"), options: options)
         } catch {
             if let previous {
                 try? previous.write(to: markdown, options: .atomic)
@@ -73,9 +80,7 @@ struct Transcript: Codable, Equatable {
 
     private func rendered(title: String) -> String {
         var lines = ["# \(title)", "", "engine: \(engine) (\(model))", ""]
-        if let unreadableTracks, !unreadableTracks.isEmpty {
-            lines += ["> Partial transcript. Could not read: \(unreadableTracks.joined(separator: ", ")).", ""]
-        }
+        if let partialNotice { lines += ["> \(partialNotice)", ""] }
         for seg in segments {
             lines.append("**[\(Self.clock(seg.start_ms))] \(seg.speaker):** \(seg.text)")
             lines.append("")

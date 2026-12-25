@@ -182,15 +182,26 @@ private struct RecoveryBatch: TranscriptionEngine {
     let worker = TranscriptionCoordinator(notesDir: { nil }, summaryDestination: { .disabled })
     try MeetingPolicy.grant(.init(dir: dir, kind: .audio, provider: "xai"))
     await #expect(throws: TranscriptionCoordinator.Incomplete.self) {
-        _ = try await worker.transcribe(dir, policy: .xai, using: RecoveryBatch(unreadable: tracks))
+        _ = try await worker.transcribe(dir, policy: .xai, explicit: true, using: RecoveryBatch(unreadable: tracks))
+    }
+    let oneSide = RecoveryBatch(unreadable: ["mic.caf"])
+    await #expect(throws: TranscriptionCoordinator.Incomplete.self) {
+        _ = try await worker.transcribe(dir, policy: .xai, using: oneSide)
     }
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("transcript.json").path))
-    let written = try await worker.transcribe(dir, policy: .xai, using: RecoveryBatch(unreadable: ["mic.caf"]))
+    let old = dir.appendingPathComponent("transcript.md")
+    try Data("Original".utf8).write(to: old)
+    await #expect(throws: CocoaError.self) {
+        _ = try await worker.transcribe(dir, policy: .xai, explicit: true, using: oneSide)
+    }
+    #expect(try Data(contentsOf: old) == Data("Original".utf8))
+    try FileManager.default.removeItem(at: old)
+    let written = try await worker.transcribe(dir, policy: .xai, explicit: true, using: oneSide)
     let transcript = try Transcript.read(dir)
     #expect(written && transcript.segments.map(\.text) == ["system.caf"])
     #expect(transcript.completedFiles == ["system.caf"] && transcript.unreadableTracks == ["mic.caf"])
     let text = try String(contentsOf: dir.appendingPathComponent("transcript.md"), encoding: .utf8)
-    #expect(text.contains("Partial transcript"))
+    #expect(text.contains("Incomplete transcript: missing audio from the microphone."))
     for file in tracks { #expect(try Data(contentsOf: dir.appendingPathComponent(file)) == Data(file.utf8)) }
 }
 
