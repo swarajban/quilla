@@ -29,25 +29,31 @@ actor TranscriptionCoordinator {
     private nonisolated let active = Mutex(false)
     nonisolated var isProcessing: Bool { active.withLock { $0 } || library.isSending }
     private var draining = false {
-        didSet { active.withLock { $0 = draining } }
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
+    }
+    private var regenerating = 0 {
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
     }
     private var engine: TranscriptionEngine?
     private let library: LibrarySync
     private let notesDir: @Sendable () -> URL?
     private let summaryDestination: @Sendable () -> SummaryDestination
-    private let generateSummary: @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output
+    private let hasSummaryKey: @Sendable (SummaryDestination) -> Bool
+    private let generateSummary: @Sendable (SummaryRequest) async throws -> Summarizer.Output
     private let engines: Engines
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
     init(library: LibrarySync = LibrarySync(tracking: .ledger),
          notesDir: @escaping @Sendable () -> URL? = Config.notesDir,
+         hasSummaryKey: @escaping @Sendable (SummaryDestination) -> Bool = { Config.apiKey($0.rawValue) != nil },
          summaryDestination: @escaping @Sendable () -> SummaryDestination = Config.summaryDestination,
          engines: Engines = Engines(),
-         generateSummary: @escaping @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output = Summarizer.summarize) {
+         generateSummary: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) {
         self.library = library
         self.notesDir = notesDir
         self.summaryDestination = summaryDestination
+        self.hasSummaryKey = hasSummaryKey
         self.engines = engines
         self.generateSummary = generateSummary
     }
@@ -88,13 +94,34 @@ actor TranscriptionCoordinator {
     /// `.transcribe` (also the retry after a failure) is the only way a
     /// meeting this install did not record reaches a transcription engine.
     /// Throws the state that rules the action out.
-    func request(_ action: MeetingWork.Action, for dir: URL) throws {
+    func request(_ action: MeetingWork.Action, for dir: URL) async throws {
         guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         switch action {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
             guard state == .untranscribed(nil) else { throw MeetingWork.Refused(state: state) }
             start(dir)
+        case .summarize(let id, let plan):
+            let fresh = try SummaryRegeneration.plan(for: dir, current: summaryDestination(), hasKey: hasSummaryKey)
+            guard fresh.matches(plan), fresh.consent == nil else {
+                throw MeetingWork.SummaryRefused(message: fresh.consent?.message ?? "The meeting or its settings changed. Try again.")
+            }
+            let template = SummaryTemplates.template(id)
+            guard id == nil || template != nil else {
+                throw MeetingWork.SummaryRefused(message: "That summary template is no longer available.")
+            }
+            regenerating += 1
+            defer { regenerating -= 1 }
+            let result = await SummaryRegeneration.run(in: dir, template: template, plan: plan,
+                current: summaryDestination(), hasKey: hasSummaryKey, generate: generateSummary)
+            for line in result.log { log(dir, line) }
+            guard result.written else {
+                publish(.finished(session: dir.lastPathComponent, failed: true))
+                throw MeetingWork.SummaryRefused(message: result.failure?.message ?? "The summary could not be updated. Try again.")
+            }
+            _ = mirrorNotes(from: dir, revision: plan.revision, prior: result.replaced)
+            await library.summaryChanged(dir, revision: plan.revision)
+            publish(.finished(session: dir.lastPathComponent, failed: false))
         }
     }
 
@@ -413,34 +440,17 @@ actor TranscriptionCoordinator {
               meta.isCurrent(in: dir) else { return }
         let model = Config.summaryModelResolved(for: destination)
         log(dir, "summarizing with \(destination.rawValue)/\(model)")
-        let start = Date()
-        do {
-            let output = try await generateSummary(transcript.summaryText, destination, model)
-            guard meta.isCurrent(in: dir) else { return }
-            try SummaryDocument.write(output, to: dir, revision: meta.revision)
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary done in \(ms)ms (\(output.provider)/\(output.model))")
-        } catch {
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary failed after \(ms)ms: \(error)")
-        }
+        let result = await SummaryRun.run(
+            transcript, in: dir, meta: meta.snapshot, revision: meta.revision, destination: destination, model: model,
+            generate: generateSummary, isCurrent: { meta.isCurrent(in: dir) })
+        for line in result.log { log(dir, line) }
     }
 
     private func retireSummary(in dir: URL, revision: UUID?) -> String? {
         guard revision != nil else { return nil }
-        let json = dir.appendingPathComponent("summary.json")
-        let prior = (try? Data(contentsOf: json)).flatMap { try? JSONDecoder().decode(SummaryDocument.self, from: $0) }
-        for ext in ["json", "md"] {
-            let file = dir.appendingPathComponent("summary.\(ext)")
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            do {
-                try Data(contentsOf: file).write(to: dir.appendingPathComponent("summary.previous.\(ext)"), options: .atomic)
-                try FileManager.default.removeItem(at: file)
-            } catch {
-                log(dir, "couldn't archive prior summary.\(ext): \(error)")
-            }
-        }
-        return prior?.summary
+        let prior = SummaryDocument.retire(in: dir)
+        for failure in prior.failures { log(dir, failure) }
+        return prior.summary
     }
 
     private func syncNotes(from dir: URL, revision: UUID?, notesRoot: URL, prior: String? = nil) -> Bool {
@@ -492,9 +502,9 @@ actor TranscriptionCoordinator {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
+            defer { try? handle.close() }
+            guard (try? handle.seekToEnd()) != nil else { return }
+            try? handle.write(contentsOf: Data(line.utf8))
         } else {
             try? Data(line.utf8).write(to: url)
         }

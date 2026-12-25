@@ -47,3 +47,31 @@ import Testing
         #expect(text.contains("HTTP \(status)") && text.contains(phrase) && !text.contains(secret))
     }
 }
+
+@Test func uploadBodyOnDiskIsByteForByteTheBodyThatUsedToBeBuiltInMemory() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for size in [0, 1, 4_095, 4_096, 4_097, 3 * 4_096 + 17] {
+        let audio = dir.appendingPathComponent("track-\(size).m4a")
+        try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }).write(to: audio)
+        for diarize in [false, true] {
+            let expected = XAISttEngine.multipartBody(boundary: "synthetic", language: "en", keyTerms: ["Quilla", "Zoë"],
+                                                      fileURL: audio, diarize: diarize)
+            let body = try XAISttEngine.multipartFile(boundary: "synthetic", language: "en", keyTerms: ["Quilla", "Zoë"],
+                                                      fileURL: audio, diarize: diarize, chunk: 4_096)
+            defer { try? FileManager.default.removeItem(at: body) }
+            #expect(try Data(contentsOf: body) == expected)
+            #expect(String(decoding: expected.suffix(17), as: UTF8.self) == "\r\n--synthetic--\r\n")
+        }
+    }
+    // A track that cannot be read leaves no half-written body behind.
+    let before = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+        .filter { $0.hasPrefix("quill-upload-") }
+    #expect(throws: (any Error).self) {
+        try XAISttEngine.multipartFile(boundary: "b", language: "en", keyTerms: [], fileURL: dir.appendingPathComponent("missing.m4a"))
+    }
+    let after = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+        .filter { $0.hasPrefix("quill-upload-") }
+    #expect(Set(after).subtracting(before).isEmpty)
+}
