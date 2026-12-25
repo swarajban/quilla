@@ -41,6 +41,8 @@ Open `http://127.0.0.1:8080/` in a browser that permits secure cookies on loopba
 
 ## Deploy on Fly
 
+**Updating an existing app?** Follow [Upgrade and rollback](ROLLOUT.md) instead. The commands below provision a new app and volume.
+
 Use an authenticated `fly` CLI from `server/`. This creates billable resources. Pick one region and a new app name. The checked-in `fly.toml` intentionally has no personal app or region. In a private mode-600 file outside this repository, set one `NAME=value` per line:
 
 ```dotenv

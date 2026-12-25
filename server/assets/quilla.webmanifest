@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Quilla",
+  "short_name": "Quilla",
+  "description": "Your private meeting library",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fffefa",
+  "theme_color": "#f7f5ef",
+  "icons": [
+    { "src": "/assets/quilla-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/assets/quilla-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
