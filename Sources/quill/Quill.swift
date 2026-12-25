@@ -117,6 +117,7 @@ final class AppController {
 
     func settingsSaved() {
         dictation.resetEngine()
+        library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
@@ -196,7 +197,7 @@ final class AppController {
             menuBar.show(RecorderStatus(phase: .unavailable))
             return
         }
-        library.failure = Config.folders?.guidance
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
@@ -419,7 +420,7 @@ final class AppController {
                               confirmed: Bool = true) {
         guard isIdle else { return }
         start.close()
-        library.failure = nil
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
@@ -443,6 +444,9 @@ final class AppController {
         starting = true
         library.startingDir = newSession.dir
         status.phase = .starting
+        // The user is here and has just acted: the moment to ask, once, for
+        // permission to show banners (a failed start is announced by one).
+        Notify.askPermission()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try newSession.start() }
@@ -494,7 +498,6 @@ final class AppController {
         status.quitsWhenDone = false
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
-        Notify.askPermission()
         ticker = Self.every(1) { [weak self] in self?.tick() }
         levelTimer = Self.every(0.1) { [weak self] in self?.readLevels() }
         if session?.streaming != nil {

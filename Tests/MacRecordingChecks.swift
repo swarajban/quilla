@@ -6,7 +6,9 @@ final class MacRecordingChecks {
     private let controller: AppController
     private let delegate: MacApplication
     private let window: NSWindow
-    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, escape, enter, twice, now, prompt }
+    private enum Route: String, CaseIterable {
+        case library, statusMenu, meetingHint, file, fileReturn, cancel, escape, enter, twice, now, prompt
+    }
     private var panels: [NSWindow] { NSApp.windows.filter { $0.identifier == RecordingStart.identifier && $0.isVisible } }
     private var prompts: [NSWindow] { NSApp.windows.filter { $0.identifier == MeetingPrompt.identifier && $0.isVisible } }
 
@@ -31,6 +33,13 @@ final class MacRecordingChecks {
         exit(1)
     }
 
+    /// Says where the keyboard went whenever the start panel loses it.
+    @objc private func resignedKey(_ note: Notification) {
+        guard let window = note.object as? NSWindow, window.identifier == RecordingStart.identifier else { return }
+        print("start panel resigned key; key window now "
+            + "\(NSApp.keyWindow?.identifier?.rawValue ?? NSApp.keyWindow?.title ?? "none"), panel visible=\(window.isVisible)")
+    }
+
     init(blockedRoot: URL) {
         controller = AppController(root: blockedRoot, ready: true)
         delegate = MacApplication(library: controller.library, background: true)
@@ -40,6 +49,8 @@ final class MacRecordingChecks {
         window = delegate.window!
         window.setContentSize(NSSize(width: 960, height: 640))
         window.center()
+        NotificationCenter.default.addObserver(self, selector: #selector(resignedKey(_:)),
+                                               name: NSWindow.didResignKeyNotification, object: nil)
     }
 
     func click(_ window: NSWindow, x: CGFloat, y: CGFloat) {
@@ -91,7 +102,7 @@ final class MacRecordingChecks {
                 controller.menuBar.setMeetingHint(route == .meetingHint)
                 let item = controller.menuBar.toggleItem
                 item.menu!.performActionForItem(at: item.menu!.index(of: item))
-            case .file, .twice:
+            case .file, .fileReturn, .twice:
                 choose("Start or Stop Recording")
             case .prompt:
                 // The detector's question: a panel that is never key. One
@@ -121,6 +132,7 @@ final class MacRecordingChecks {
             }
             precondition(NSApp.modalWindow == nil, "\(route): the panel must not run a modal session")
             let panel = panels[0]
+            print("\(route): shown, panel key=\(panel.isKeyWindow) app active=\(NSApp.isActive)")
             let editor = panel.firstResponder as! NSTextView
             editor.insertText("Studio meeting", replacementRange: editor.selectedRange())
             print("\(route): key panel with focused name field, no modal session")
@@ -129,17 +141,18 @@ final class MacRecordingChecks {
             try await Task.sleep(for: .milliseconds(600))
             print("\(route): before acting, panel key=\(panel.isKeyWindow) app active=\(NSApp.isActive) "
                 + "key window=\(NSApp.keyWindow?.identifier?.rawValue ?? NSApp.keyWindow?.title ?? "none")")
-            if route == .enter || route == .escape {
-                precondition(panel.isKeyWindow, "\(route): the panel lost the keyboard")
-            }
+            precondition(panel.isKeyWindow && panel.firstResponder is NSTextView, "\(route): the panel lost the keyboard")
             switch route {
-            case .enter:
+            case .enter, .fileReturn:
                 key(36, "\r", in: panel)
             case .escape:
                 key(53, "\u{1b}", in: panel)
             case .cancel:
                 click(panel, x: panel.frame.width - 190, y: 40)
             case .twice:
+                // Well after the panel opened, the user turns to the library:
+                // the panel lets go of the keyboard and does not grab it back.
+                try await Task.sleep(for: .milliseconds(400))
                 window.makeKeyAndOrderFront(nil)
                 try await waitFor("twice: library did not come forward") { window.isKeyWindow }
                 choose("Start or Stop Recording")

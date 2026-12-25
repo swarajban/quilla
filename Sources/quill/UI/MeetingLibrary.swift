@@ -51,12 +51,11 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
         var result = [Self]()
         for dir in dirs {
             try Task.checkCancellation()
-            guard let info = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  info.isDirectory == true, info.isSymbolicLink != true else { continue }
+            guard MeetingSidecar.isFolder(dir) else { continue }
             let session = root.appendingPathComponent(dir.lastPathComponent, isDirectory: true)
-            let capture = CaptureMarker.state(in: dir)
+            let capture = MeetingSidecar.missing("capture.json", in: dir) ? .clear : CaptureMarker.state(in: dir)
             var meeting: Self
-            if let data = read(dir, "meta.json"), let meta = try? decoder.decode(Metadata.self, from: data) {
+            if let data = MeetingSidecar.data("meta.json", in: dir), let meta = try? decoder.decode(Metadata.self, from: data) {
                 meeting = Self(id: session, started: meta.started, duration: meta.duration_seconds,
                                meet: meta.google_meet == true, capture: capture)
             } else if case .interrupted(let marker) = capture {
@@ -73,13 +72,6 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
         }
     }
 
-    private static func read(_ dir: URL, _ file: String) -> Data? {
-        let url = dir.appendingPathComponent(file)
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
-        else { return nil }
-        return try? Data(contentsOf: url)
-    }
-
     struct Document: Sendable {
         var summary = ""
         var transcript: Transcript?
@@ -88,14 +80,25 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     }
 
     static func document(_ dir: URL) async -> Document {
-        let transcript = read(dir, "transcript.json").flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
+        let transcript = MeetingSidecar.data("transcript.json", in: dir).flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
         let revision = (try? SessionMeta.read(from: dir))?.revision
         let summary = Transcript.currentSummary(in: dir, revision: transcript?.recordingRevision ?? revision)
         return Document(summary: summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
                         transcript: transcript, previousRevision: transcript != nil && transcript?.recordingRevision != revision)
     }
 
-    enum Match: String { case title, summary, transcript }
+    enum Match: String {
+        case title, summary, notes, transcript
+
+        init(_ kind: LibraryPassage.Kind) {
+            switch kind {
+            case .title: self = .title
+            case .summary: self = .summary
+            case .notes: self = .notes
+            case .transcript: self = .transcript
+            }
+        }
+    }
 
     static func search(_ meetings: [Self], for term: String) async throws -> [URL: Match] {
         var matches = [URL: Match]()
@@ -166,6 +169,13 @@ final class MeetingLibrary {
     private(set) var selection: URL?
     private(set) var document: LocalMeeting.Document?
     private(set) var matches: [URL: LocalMeeting.Match] = [:]
+    /// The best matching passage of each meeting in the current search, when the index answered it.
+    private(set) var hits: [URL: LibraryHit] = [:]
+    /// The passage a search result was opened at, for the reader to bring into view.
+    private(set) var landing: LibraryHit?
+    private var ranked: [LocalMeeting]?
+    /// The first line of each meeting's summary, by folder name, once the index has read it.
+    private(set) var previews: [String: String] = [:]
     var searching = false
     var query = "" {
         didSet {
@@ -184,9 +194,19 @@ final class MeetingLibrary {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var readTask: Task<Void, Never>?
+    @ObservationIgnored private var indexTask: Task<Void, Never>?
+    @ObservationIgnored private let index: LibraryIndex?
     private var openWhenReady = false
 
-    init(root: URL) { self.root = root }
+    convenience init(root: URL) {
+        self.init(root: root, index: LibraryIndex(at: LibraryIndex.location(for: root)))
+    }
+
+    /// Without an index, search reads each meeting's documents every time.
+    init(root: URL, index: LibraryIndex?) {
+        self.root = root
+        self.index = index
+    }
 
     var selected: LocalMeeting? {
         if let live, selection == live.meeting.id { return live.meeting }
@@ -206,8 +226,10 @@ final class MeetingLibrary {
         return segments.map { "[\(Transcript.clock($0.start_ms))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
     }
     var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The meetings to list: everything newest first or, while searching, the matches best first.
     var results: [LocalMeeting] {
         let all = term.isEmpty
+        if !all, let ranked { return ranked.filter { $0.id != live?.meeting.id } }
         return meetings.filter { $0.id != live?.meeting.id && (all || matches[$0.id] != nil) }
     }
 
@@ -219,6 +241,7 @@ final class MeetingLibrary {
                 guard !Task.isCancelled else { return }
                 meetings = list.filter { $0.id != startingDir && $0.id != live?.meeting.id }
                 unreadable = false
+                reindex()
                 if !isLive, !meetings.contains(where: { $0.id == selection }) {
                     select(live?.meeting.id ?? meetings.first?.id)
                 } else {
@@ -238,8 +261,9 @@ final class MeetingLibrary {
         copied = false
         focusFind = false
         let match = fromSearch ? dir.flatMap { matches[$0] } : nil
+        landing = fromSearch ? dir.flatMap { hits[$0] } : nil
         showTranscript = match == .transcript ? true : nil
-        find = match == .transcript ? term : ""
+        find = match == .transcript ? landing.map { $0.words(for: term) } ?? term : ""
         if dir != selection {
             document = nil
             selection = dir
@@ -263,6 +287,8 @@ final class MeetingLibrary {
             let user = try MeetingUserData.update(in: dir, edit)
             meetings[index].pinned = user.pinned
             meetings[index].named = MeetingTitle.sidecar(in: dir)
+            if let row = ranked?.firstIndex(where: { $0.id == dir }) { ranked?[row] = meetings[index] }
+            reindex(only: [dir.lastPathComponent])
             if !term.isEmpty { search() }
         } catch {
             failure = "Couldn’t save that change. Check access to your recordings folder."
@@ -291,20 +317,97 @@ final class MeetingLibrary {
         }
     }
 
+    /// Bring the search index up to date in the background. Passes run one after another.
+    private func reindex(only folders: Set<String>? = nil) {
+        guard let index else { return }
+        let list = meetings, earlier = indexTask
+        indexTask = Task(priority: .utility) {
+            await earlier?.value
+            let changed = (try? await index.sync(list, only: folders)) ?? false
+            if changed || previews.isEmpty, let lines = try? await index.previews(), lines != previews { previews = lines }
+        }
+    }
+
     func search() {
         searchTask?.cancel()
         let term = term
-        matches = [:]
         searching = !term.isEmpty
-        guard searching else { return }
+        guard searching else {
+            matches = [:]
+            hits = [:]
+            ranked = nil
+            return
+        }
+        if index != nil, LibraryHit.needles(term).joined().count < 2 {
+            // One letter says too little to search what was said; narrow the list by title.
+            ranked = meetings.filter { $0.title.localizedStandardContains(term) }
+            matches = Dictionary(uniqueKeysWithValues: (ranked ?? []).map { ($0.id, .title) })
+            hits = [:]
+            searching = false
+            if openWhenReady { openFirstResult() }
+            return
+        }
+        let indexing = indexTask
         searchTask = Task {
-            guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
-                  let result = try? await LocalMeeting.search(meetings, for: term),
-                  !Task.isCancelled else { return }
-            matches = result
+            if let index, await show(term, from: index, after: indexing) {
+                guard !Task.isCancelled else { return }
+            } else {
+                guard !Task.isCancelled else { return }
+                hits = [:]
+                ranked = nil
+                matches = [:]
+                guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
+                      let result = try? await LocalMeeting.search(meetings, for: term),
+                      !Task.isCancelled else { return }
+                matches = result
+            }
             searching = false
             if openWhenReady { openFirstResult() }
         }
+    }
+
+    /// Answer from the index: at once from what it already holds, then again
+    /// when a pass that was under way has finished. False when the index
+    /// cannot answer and the documents have to be read instead.
+    private func show(_ term: String, from index: LibraryIndex, after indexing: Task<Void, Never>?) async -> Bool {
+        do {
+            if let indexing {
+                if await index.populated {
+                    let found = try await index.search(term)
+                    guard !Task.isCancelled else { return true }
+                    show(found)
+                }
+                await indexing.value
+            }
+            guard !Task.isCancelled else { return true }
+            guard await index.populated else {
+                if meetings.isEmpty { show([]) }
+                return meetings.isEmpty
+            }
+            let found = try await index.search(term)
+            guard !Task.isCancelled else { return true }
+            show(found)
+            return true
+        } catch {
+            return Task.isCancelled
+        }
+    }
+
+    private func show(_ found: [LibraryHit]) {
+        var listed = [String: LocalMeeting](minimumCapacity: meetings.count)
+        for meeting in meetings { listed[meeting.id.lastPathComponent] = meeting }
+        var order = [(meeting: LocalMeeting, score: Double)](), best = [URL: LibraryHit](), kinds = [URL: LocalMeeting.Match]()
+        for hit in found {
+            guard let meeting = listed[hit.folder] else { continue }
+            order.append((meeting, hit.score))
+            if !hit.snippet.isEmpty { best[meeting.id] = hit }
+            kinds[meeting.id] = LocalMeeting.Match(hit.kind)
+        }
+        // Equally good matches, such as everything a very common word finds, read newest first.
+        order.sort { $0.score == $1.score ? $0.meeting.started > $1.meeting.started : $0.score > $1.score }
+        ranked = order.map(\.meeting)
+        hits = best
+        matches = kinds
     }
 
     func started(_ meeting: LocalMeeting, stream: String?) {
@@ -330,8 +433,14 @@ final class MeetingLibrary {
         refresh()
     }
 
+    /// A document in this meeting's folder was written: its transcript, summary, notes or a sidecar.
     func outputChanged(_ folder: String) {
         if selection?.lastPathComponent == folder { read() }
+        if let row = meetings.firstIndex(where: { $0.id.lastPathComponent == folder }) {
+            let named = MeetingTitle.sidecar(in: meetings[row].id)
+            if meetings[row].named != named { meetings[row].named = named }
+        }
+        reindex(only: [folder])
         if !term.isEmpty { search() }
     }
 }

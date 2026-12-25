@@ -1,5 +1,10 @@
 import { matchingWords, prefixes, searchTerms } from "../assets/search.js";
 
+function prefixExpression(term) {
+  const decomposed = term.normalize("NFD");
+  return term === decomposed ? `"${term}"*` : `("${term}"* OR "${decomposed}"*)`;
+}
+
 function excerpt(row, terms) {
   for (const text of [row.title, row.summary, row.transcript]) {
     if (!text) continue;
@@ -13,7 +18,8 @@ function excerpt(row, terms) {
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     return prefix + text.slice(start, end);
   }
-  return "";
+  const fallback = row.transcript || row.summary || row.title;
+  return fallback.slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 const fields = "m.id, m.title, m.startedAt, m.durationMs, m.source";
@@ -50,7 +56,7 @@ export function listing(db) {
   return args => {
     const { query = "", limit, offset } = args;
     const params = parameters(args);
-    const expression = [...new Set(searchTerms(query))].map(term => `"${term}"*`).join(" AND ");
+    const expression = [...new Set(searchTerms(query))].map(prefixExpression).join(" AND ");
     if (query && !expression) return { meetings: [], nextOffset: null };
     db.exec("BEGIN");
     try {

@@ -32,8 +32,9 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
     server.close();
+    server.closeAllConnections();
     await once(server, "close");
-    library.close();
+    await library.close();
   });
   function send(path, headers = {}, body = {}) {
     return fetch(base + path, {
@@ -55,7 +56,7 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
 
 test("device reads require a separate explicit scope and return text, never owner HTML", async t => {
   for (const key of [owner, phone, agent, ""]) {
-    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }));
+    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }), /Configure a unique owner key/);
   }
   const reader = token();
   const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
@@ -85,6 +86,99 @@ test("device reads require a separate explicit scope and return text, never owne
   assert.deepEqual(await (await send("/api/read", headers, { id })).json(), data);
   assert.equal((await send(upload, bearer(phone), meeting)).status, 204);
   assert.deepEqual(await (await send("/api/read", headers, { id })).json(), { ...data, notes: null, actionItems: [] });
+});
+
+test("title-only edits preserve details and owner-confirmed deletion clears the synced record and its index", async t => {
+  const reader = token();
+  const { base, send, login, library } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  const extras = { notes: "Draft", actionItems: [{ text: "Plan" }] };
+  const old = { ...meeting, ...extras };
+  const patch = (body, headers = bearer(device)) => fetch(base + upload, {
+    method: "PATCH", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+  const title = "Sunset planning";
+  const search = async query => (await (await send("/owner/list", session, { query })).json()).meetings;
+  assert.equal((await send(upload, bearer(phone), old)).status, 204);
+  const before = library.read(id);
+  for (const headers of [session, bearer(agent), {}]) assert.equal((await patch({ title }, headers)).status, 401);
+  for (const body of [{ title: "" }, { title, transcript: "other" }, { title: "x".repeat(501) }]) {
+    assert.equal((await patch(body)).status, 400);
+  }
+  assert.deepEqual(library.read(id), before);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await patch({ title }, bearer(reader))).status, 204);
+  assert.deepEqual({ ...library.read(id) }, { ...before, title });
+  assert.equal((await search("courtyard")).length, 0);
+  assert.equal((await search("sunset projector")).length, 1);
+  const deletion = { id, title, confirm: true };
+  for (const headers of [{}, bearer(agent), bearer(device), bearer(reader)]) {
+    assert.equal((await send("/owner/delete", { ...headers, origin }, deletion)).status, 401);
+  }
+  assert.equal((await send("/owner/delete", { cookie: session.cookie }, deletion)).status, 403);
+  for (const body of [{ id, title }, { ...deletion, confirm: false }, { ...deletion, all: true }]) {
+    assert.equal((await send("/owner/delete", session, body)).status, 400);
+  }
+  assert.equal((await send("/owner/delete", session, { ...deletion, title: old.title })).status, 409);
+  assert.equal(library.read(id).title, title);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 204);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 409);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await send("/api/read", bearer(reader), { id })).status, 404);
+  assert.equal(library.get(id), undefined);
+  assert.equal((await send(upload, bearer(device), { ...meeting, title: "New", transcript: "new" })).status, 204);
+  assert.deepEqual(library.read(id).actionItems, []);
+  assert.equal(library.read(id).notes, null);
+  assert.equal((await search("sunset")).length, 0);
+  assert.equal((await search("projector")).length, 0);
+  assert.equal((await search("new")).length, 1);
+});
+
+test("concurrent file-backed HTTP searches signal overload with retry guidance and recover", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-queue-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const reader = token();
+  const { send, library } = await fixture(t, {
+    path: join(dir, "meetings.sqlite"), config: { LIBRARY_DEVICE_TOKENS: reader },
+  });
+  library.save(id, { ...meeting, transcript: "Synthetic words ".repeat(20_000) + "needle" });
+  const search = () => send("/api/list", bearer(reader), { query: "needle" });
+  const responses = await Promise.all(Array.from({ length: 12 }, search));
+  for (const res of responses) {
+    if (res.status === 200) assert.equal((await res.json()).meetings[0].id, id);
+    else {
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get("retry-after"), "1");
+      assert.equal(await res.text(), "Service Unavailable");
+    }
+  }
+  assert.equal((await search()).status, 200);
+  library.search = () => { throw Object.assign(new Error("internal detail"), { status: 503 }); };
+  const unavailable = await search();
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "1");
+  assert.equal(await unavailable.text(), "Service Unavailable");
+});
+
+test("abandoning a browser search cancels its wait for the worker", { timeout: 5000 }, async t => {
+  const { library, base, login } = await fixture(t);
+  const ready = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  library.search = async (_, signal) => {
+    ready.resolve();
+    await once(signal, "abort");
+    cancelled.resolve();
+    signal.throwIfAborted();
+  };
+  const controller = new AbortController();
+  const response = fetch(base + "/owner/list", {
+    method: "POST", signal: controller.signal, headers: { ...await login(), "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "stale" }),
+  });
+  await ready.promise;
+  controller.abort();
+  await assert.rejects(response, { name: "AbortError" });
+  await cancelled.promise;
 });
 
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {
@@ -142,6 +236,13 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(hits("projector"), 1);
   assert.equal(hits("replacement"), 0);
   library.close();
+  legacy.exec(`CREATE TRIGGER clear_details AFTER UPDATE ON meetings BEGIN
+    DELETE FROM details WHERE id=old.id;
+  END`);
+  const upgraded = openLibrary(path);
+  upgraded.rename(id, "Renamed");
+  assert.equal(upgraded.read(id).notes, "new note");
+  upgraded.close();
   write.run(id, meeting.title, meeting.startedAt, 1000, "mac", "older client", null);
   const reopened = openLibrary(path);
   t.after(() => reopened.close());
@@ -149,15 +250,151 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(reopened.read(id).transcript, "older client");
 });
 
+test("only an authenticated owner can download portable meeting JSON lines", async t => {
+  const reader = token();
+  const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  for (const headers of [{}, bearer(device), bearer(reader), bearer(agent)]) {
+    assert.equal((await send("/owner/export", { ...headers, origin })).status, 401);
+  }
+  assert.equal((await send("/owner/export", { cookie: session.cookie })).status, 403);
+  assert.equal((await send("/owner/export", session, { id })).status, 400);
+  assert.equal(await (await send("/owner/export", session)).text(), "");
+  const notes = "first\n📌 second";
+  const actionItems = [{ text: "Test" }];
+  const newer = randomUUID();
+  assert.equal((await send(upload, bearer(device), { ...meeting, notes, actionItems })).status, 204);
+  assert.equal((await send(`/api/meetings/${newer}`, bearer(device), {
+    ...meeting, summary: null, startedAt: "2026-06-02T00:00:00Z",
+  })).status, 204);
+  const download = await send("/owner/export", session);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-disposition"), "attachment; filename=quilla-library.ndjson");
+  assert.match(download.headers.get("content-type"), /^application\/x-ndjson/);
+  assert.equal(download.headers.get("cache-control"), "no-store");
+  const lines = (await download.text()).split("\n");
+  assert.equal(lines.pop(), "");
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [
+    { id: newer, ...meeting, summary: null, startedAt: "2026-06-02T00:00:00.000Z", notes: null, actionItems: [] },
+    { id, ...meeting, startedAt: "2026-06-01T09:45:00.125Z", notes, actionItems },
+  ]);
+});
+
+test("a slow export does not open a second snapshot or block owner reads", async t => {
+  const { send, login, library } = await fixture(t);
+  const { promise, resolve } = Promise.withResolvers();
+  const session = await login();
+  library.exportRows = async function* () {
+    yield "{}\n";
+    await promise;
+  };
+  const first = await send("/owner/export", session);
+  try {
+    const busy = await send("/owner/export", session);
+    assert.equal(busy.status, 429);
+    assert.equal(busy.headers.get("retry-after"), "30");
+    assert.equal((await send("/owner/list", session)).status, 200);
+  } finally {
+    resolve();
+    await first.text();
+  }
+  assert.equal(await (await send("/owner/export", session)).text(), "{}\n");
+});
+
+test("disk export sees one snapshot while later writes succeed, including after early cancellation", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-export-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const { library } = await fixture(t, { path: join(dir, "meetings.sqlite") });
+  const newer = randomUUID();
+  library.save(id, meeting);
+  library.save(newer, { ...meeting, startedAt: "2026-06-03T00:00:00.000Z" });
+  const rows = library.exportRows();
+  assert.equal(JSON.parse((await rows.next()).value).id, newer);
+  library.save(id, { ...meeting, title: "Changed" });
+  assert.equal(JSON.parse((await rows.next()).value).title, meeting.title);
+  assert.equal((await rows.next()).done, true);
+  const cancelled = library.exportRows();
+  await cancelled.next();
+  await cancelled.return();
+  assert.equal(library.read(id).title, "Changed");
+  const checkpoint = new DatabaseSync(join(dir, "meetings.sqlite"));
+  try {
+    assert.equal(checkpoint.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get().busy, 0);
+  } finally {
+    checkpoint.close();
+  }
+});
+
 test("fail closed on absent, weak or overlapping credentials, or insecure origin", async t => {
   for (const config of [
     { OWNER_KEY: undefined }, { OWNER_KEY: "password" }, { DEVICE_TOKENS: `${device},` },
     { AGENT_TOKENS: phone }, { AGENT_TOKENS: owner }, { OPENAI_API_KEY: device },
     { PUBLIC_ORIGIN: "http://example.org" }, { FLY_APP_NAME: "test", PUBLIC_ORIGIN: "http://localhost" },
-  ]) assert.throws(() => createApp(null, { ...env, ...config }));
+    { PERSIST_SESSIONS: "yes" },
+  ]) assert.throws(() => createApp(null, { ...env, ...config }), /Configure a unique owner key|PUBLIC_ORIGIN|PERSIST_SESSIONS/);
   const { send } = await fixture(t, { config: { DEVICE_TOKENS: undefined, AGENT_TOKENS: undefined } });
   assert.equal((await send(upload, bearer(device), meeting)).status, 401);
   assert.equal((await send("/mcp", bearer(agent))).status, 401);
+});
+
+test("browser session persistence is opt-in, hashed, bounded, revocable and tied to the owner", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-sessions-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "meetings.sqlite");
+  const config = { PERSIST_SESSIONS: "1" };
+  const status = async (send, headers) => (await send("/owner/list", headers)).status;
+  let session, expired, loggedOut;
+  await t.test("default sign-in", async t => {
+    session = await (await fixture(t, { path })).login();
+  });
+  await t.test("default restart signs out; no accidental carry-over", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    const first = await login();
+    for (let i = 0; i < 30; i++) await login();
+    session = await login();
+    assert.equal(await status(send, first), 200);
+    loggedOut = await login();
+    assert.equal(await status(send, first), 401);
+    expired = await login();
+    const db = new DatabaseSync(path);
+    try {
+      const rows = db.prepare("SELECT * FROM owner_sessions ORDER BY rowid").all();
+      assert.equal(rows.length, 32);
+      const raw = session.cookie.split("=")[1];
+      assert.ok(!JSON.stringify(rows).includes(raw));
+      assert.ok(!JSON.stringify(rows).includes(owner));
+      assert.equal(await status(send, { origin, cookie: `__Host-quilla=${rows.at(-3).digest}` }), 401);
+      db.prepare("UPDATE owner_sessions SET expires=0 WHERE digest=?").run(rows.at(-1).digest);
+    } finally {
+      db.close();
+    }
+    assert.equal(await status(send, expired), 401);
+    assert.equal((await send("/owner/logout", loggedOut)).status, 303);
+  });
+  await t.test("enabled restart preserves only active cookies", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 200);
+    assert.equal(await status(send, loggedOut), 401);
+    assert.equal(await status(send, expired), 401);
+  });
+  await t.test("owner key change revokes old sessions", async t => {
+    const { send } = await fixture(t, { path, config: { ...config, OWNER_KEY: token() } });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("returning to the old key cannot resurrect a session", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    session = await login();
+  });
+  await t.test("disabling persistence clears saved sessions", async t => {
+    const { send } = await fixture(t, { path });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("reenabling does not undo revocation", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+  });
 });
 
 test("cookies, device, owner and read-only agent credentials do not cross roles", async t => {
