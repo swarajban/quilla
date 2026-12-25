@@ -6,8 +6,8 @@ final class MacRecordingChecks {
     private let controller: AppController
     private let delegate: MacApplication
     private let window: NSWindow
-    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, enter }
-    private var clicked = false
+    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, escape, enter, twice, now }
+    private var panels: [NSWindow] { NSApp.windows.filter { $0.identifier == RecordingStart.identifier && $0.isVisible } }
 
     static func main() {
         guard ProcessInfo.processInfo.environment["QUILL_RECORD_RUNNER"] == "github-hosted",
@@ -61,54 +61,81 @@ final class MacRecordingChecks {
         fatalError(message)
     }
 
+    private func key(_ code: UInt16, _ characters: String, in window: NSWindow) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    private func choose(_ title: String) {
+        let menu = NSApp.mainMenu!.item(withTitle: "File")!.submenu!
+        menu.update()
+        precondition(menu.item(withTitle: title)!.isEnabled, "\(title) is disabled")
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+    }
+
     private func exercise() async throws {
         let library = controller.library
         for route in Route.allCases {
             delegate.showLibrary()
             try await waitFor("Library not ready") {
-                window.isKeyWindow && NSApp.isActive && !library.loading && NSApp.modalWindow == nil
+                window.isKeyWindow && NSApp.isActive && !library.loading && !library.starting
+                    && panels.isEmpty && NSApp.modalWindow == nil
             }
             try await Task.sleep(for: .milliseconds(300))
             library.failure = nil
-            clicked = false
-            let deadline = Date().addingTimeInterval(8)
-            let timer = Timer(fire: Date().addingTimeInterval(0.6), interval: 0.3, repeats: true) { [self] _ in
-                MainActor.assumeIsolated {
-                    guard Date() < deadline else { fatalError("\(route): recording panel did not close") }
-                    guard !clicked, let panel = NSApp.modalWindow, panel.isVisible, panel.isKeyWindow,
-                          let editor = panel.firstResponder as? NSTextView else { return }
-                    clicked = true
-                    editor.insertText("Studio meeting", replacementRange: editor.selectedRange())
-                    print("\(route): key panel with focused name field")
-                    if route == .enter {
-                        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
-                        NSApp.postEvent(event, atStart: false)
-                    } else {
-                        click(panel, x: panel.frame.width - (route == .cancel ? 190 : 85), y: 40)
-                    }
-                }
-            }
-            RunLoop.main.add(timer, forMode: .modalPanel)
-            defer { timer.invalidate() }
             switch route {
             case .statusMenu, .meetingHint:
                 controller.menuBar.setMeetingHint(route == .meetingHint)
                 let item = controller.menuBar.toggleItem
                 item.menu!.performActionForItem(at: item.menu!.index(of: item))
-            case .file:
-                let menu = NSApp.mainMenu!.item(withTitle: "File")!.submenu!
-                menu.update()
-                menu.performActionForItem(at: menu.indexOfItem(withTitle: "Start or Stop Recording"))
-            case .library, .cancel, .enter:
+            case .file, .twice:
+                choose("Start or Stop Recording")
+            case .now:
+                choose("Start Recording Now")
+                try await waitFor("now: no start attempt") { library.failure != nil }
+                precondition(panels.isEmpty && !library.starting && library.live == nil)
+                precondition(library.failure?.hasPrefix("Recording couldn’t start.") == true)
+                print("now: reached blocked folder without a panel; library displays failure")
+                continue
+            case .library, .cancel, .escape, .enter:
                 click(window, x: 110, y: window.contentView!.bounds.height - 116)
             }
-            try await waitFor("\(route): no focused prompt") { clicked && NSApp.modalWindow == nil }
+            try await waitFor("\(route): no focused panel") {
+                panels.count == 1 && panels[0].isKeyWindow && panels[0].firstResponder is NSTextView
+            }
+            precondition(NSApp.modalWindow == nil, "\(route): the panel must not run a modal session")
+            let panel = panels[0]
+            let editor = panel.firstResponder as! NSTextView
+            editor.insertText("Studio meeting", replacementRange: editor.selectedRange())
+            print("\(route): key panel with focused name field, no modal session")
+            switch route {
+            case .enter:
+                key(36, "\r", in: panel)
+            case .escape:
+                key(53, "\u{1b}", in: panel)
+            case .cancel:
+                click(panel, x: panel.frame.width - 190, y: 40)
+            case .twice:
+                window.makeKeyAndOrderFront(nil)
+                try await waitFor("twice: library did not come forward") { window.isKeyWindow }
+                choose("Start or Stop Recording")
+                try await waitFor("twice: panel did not return") {
+                    panels.count == 1 && panel.isKeyWindow && panel.firstResponder is NSTextView
+                }
+                precondition(panels[0] === panel && (panel.firstResponder as? NSTextView)?.string == "Studio meeting")
+                print("twice: the same panel came forward with its text")
+                click(panel, x: panel.frame.width - 85, y: 40)
+            default:
+                click(panel, x: panel.frame.width - 85, y: 40)
+            }
+            try await waitFor("\(route): panel did not close") { panels.isEmpty }
+            try await Task.sleep(for: .milliseconds(200))
             precondition(!library.starting && library.live == nil)
-            if route == .cancel {
+            if route == .cancel || route == .escape {
                 precondition(library.failure == nil)
-                print("Cancel returned without starting")
+                print("\(route): returned without starting")
             } else {
                 precondition(library.failure?.hasPrefix("Recording couldn’t start.") == true)
                 print("\(route): reached blocked folder; library displays failure")
