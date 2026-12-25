@@ -8,9 +8,9 @@ import Testing
     #expect(RecordingDisclosure.text(transcription: true, engine: "parakeet", summary: false, provider: "xai")
         == "Audio is transcribed on this Mac.")
     #expect(RecordingDisclosure.text(transcription: true, engine: "xai", summary: true, provider: "anthropic")
-        == "Audio goes to xAI for transcription. Anthropic receives the transcript for a summary.")
+        == "Audio goes to xAI for transcription. Anthropic receives the transcript and any meeting notes for a summary.")
     #expect(RecordingDisclosure.text(transcription: true, engine: "parakeet", summary: true, provider: "xai")
-        == "Audio is transcribed on this Mac. xAI receives the transcript for a summary.")
+        == "Audio is transcribed on this Mac. xAI receives the transcript and any meeting notes for a summary.")
 }
 
 @MainActor @Test func recordingHooksDoNothingUntilInstalled() {

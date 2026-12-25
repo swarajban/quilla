@@ -235,6 +235,7 @@ final class AppController {
         menuBar.update(recording: false, elapsed: nil)
         // Optional features (calendar, templates) install their recording
         // hooks here, one line each.
+        SummaryFeature.install()
 
         pendingTasks += 1
         Task { [self, transcription, root] in
