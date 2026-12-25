@@ -37,7 +37,9 @@ Keychain protects storage, not a compromised running device.
    items; disconnecting either doesn't delete the other or any meetings.
 4. Ask everyone for consent. Tap **Record meeting** and grant microphone access.
    Wait for **Recording** and the timer before speaking. **Pause scroll** lets
-   you read earlier turns without pausing recording. Locking the screen or
+   you read earlier turns without pausing recording. Drag down to pause
+   scrolling, then tap **Follow live** to return. The microphone meter shows
+   input activity, not a guarantee of transcription. Locking the screen or
    switching apps is intended to keep an active recording running.
 5. Tap **Stop recording** and let the last words arrive. Review the transcript,
    edit the title and optionally **Generate summary**. **Save to library** sends
@@ -65,9 +67,15 @@ Keychain protects storage, not a compromised running device.
   text immediately. Wait for catch-up before stopping if you need those words.
   There is no on-disk audio, end-of-meeting audio upload or batch STT fallback.
   If no text arrived, there is no offline transcription to recover.
-- A microphone interruption, rejected credentials or app termination requires
+- A microphone interruption stops input and gives a connected stream the
+  same bounded finish window to transcribe the last captured speech. The
+  review still flags the interruption. An interruption, rejected credentials or app termination requires
   an explicit **Continue recording**. Relaunch never starts the mic. Open the
   text draft under **On this iPhone**; unsummarized drafts can be extended.
+  To get a local notification if microphone capture is interrupted while
+  Quilla is in the background, turn on **Recording interruption alerts**
+  in Settings and allow alerts. This is off by default and never includes
+  the meeting title or transcript. iOS controls delivery, including Focus.
   A failed summary doesn't prevent saving. If a save was interrupted or failed,
   reopen **Sync pending** and tap **Retry save to library**. This retries the
   same ID with the *currently connected* library, never automatically.
@@ -77,7 +85,8 @@ Keychain protects storage, not a compromised running device.
 - Only the fixed [xAI STT WebSocket](https://docs.x.ai/stt-streaming.ws.json)
   at `wss://api.grok.com/v1/stt` receives the personal key as bearer auth.
   The app requests `grok-voice-transcribe-2.0`, 24 kHz PCM and interim results.
-  It waits for `transcript.created` before starting the mic, sends raw mono
+  It activates the audio session while foregrounded, waits for
+  `transcript.created` before starting the mic, sends raw mono
   signed PCM16 little-endian binary frames, replaces interim text, and locks
   final chunks and utterances. An online stop sends `audio.done` and allows
   about five seconds for `transcript.done`. The same flush runs at 55 minutes
@@ -189,6 +198,9 @@ Physical-device checks before relying on this in a meeting:
 
 - Deny and then allow microphone access. Check Keychain persistence after
   relaunch, readable text at large Dynamic Type and automatic scrolling.
+- With permission granted, lock immediately after tapping Record, before
+  the initial handshake. Verify the session can start and the timer and
+  transcript advance. Do not rely on this until tested on the target device.
 - With a permitted test service and synthetic speech, confirm the transcript
   appears while speaking or after pauses. Lock the screen, speak, unlock and
   verify those words. Check the last phrase when stopping mid-turn, and a

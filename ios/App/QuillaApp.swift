@@ -3,28 +3,73 @@ import SwiftUI
 @main
 struct QuillaApp: App {
     var body: some Scene {
-        WindowGroup { HomeView().tint(.pine) }
+        WindowGroup {
+            #if DEBUG && targetEnvironment(simulator)
+            if let scene = ProcessInfo.processInfo.environment["QUILLA_RENDER"] {
+                RenderScene(scene: scene).tint(.rust)
+            } else {
+                HomeView().tint(.rust)
+            }
+            #else
+            HomeView().tint(.rust)
+            #endif
+        }
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+private struct RenderScene: View {
+    let scene: String
+
+    var body: some View {
+        let meeting = Meeting(title: "Design review", durationMs: 754000, transcript: """
+        [00:11:23] What should we show in the first prototype?
+        [00:11:39] Let’s start with a map of the gardens and a short walking route.
+        [00:12:04] We can try it on the west trail this Friday.
+        [00:12:30] I’ll bring a printed copy
+        """, interim: "I’ll bring a printed copy")
+        let recorder = Recorder(meeting: meeting, store: DraftStore(directory: .temporaryDirectory), mic: DeviceMic())
+        ZStack {
+            Color.paper.ignoresSafeArea()
+            if scene == "denied" {
+                let _ = recorder.previewDeniedPermission()
+                MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
+            } else {
+                let _ = recorder.previewCapture(offline: scene == "offline")
+                LiveCapture(recorder: recorder, cancel: {})
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+#endif
+
 extension Color {
-    static let pine = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0.21, green: 0.74, blue: 0.62, alpha: 1)
-        : UIColor(red: 0.02, green: 0.38, blue: 0.32, alpha: 1) })
-    static let paper = Color(uiColor: .systemGroupedBackground)
-    static let card = Color(uiColor: .secondarySystemGroupedBackground)
+    private static func ink(_ light: Int, _ dark: Int) -> Color {
+        Color(UIColor { traits in
+            let value = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
+                           blue: CGFloat(value & 255) / 255, alpha: 1)
+        })
+    }
+    static let rust = ink(0xA14324, 0xF69E78)
+    static let clay = ink(0xA14324, 0xAD4626)
+    static let paper = ink(0xF6F4EF, 0x1A1918)
+    static let card = ink(0xFFFEFB, 0x252423)
 }
 
 struct PrimaryAction: View {
     let title: String
     let icon: String
-    var tint = Color.pine
+    var tint = Color.clay
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.headline)
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: 42)
         }
         .buttonStyle(.borderedProminent)
@@ -68,7 +113,7 @@ struct HomeView: View {
             }
             if scenePhase != .active {
                 Color.paper.ignoresSafeArea()
-                Image(systemName: "waveform").font(.largeTitle).foregroundStyle(Color.pine)
+                Image("QuillaMark").resizable().frame(width: 48, height: 48).foregroundStyle(Color.rust)
             }
         }
         .task {
@@ -91,7 +136,8 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack {
-                    Image(systemName: "waveform").foregroundStyle(Color.pine)
+                    Image("QuillaMark").resizable().frame(width: 28, height: 28)
+                        .foregroundStyle(Color.rust).accessibilityHidden(true)
                     Text("Quilla").font(.title2.weight(.semibold))
                     Spacer()
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
@@ -100,15 +146,15 @@ struct HomeView: View {
                 if let problem { Warning(text: problem) }
                 if let message {
                     Label(message, systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.pine)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.rust)
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.pine)
-                    Text(hasKey ? "Ready for\nyour meeting?" : "Set up live\ntranscription")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.rust)
+                    Text(hasKey ? "Record a meeting" : "Set up live transcription")
                         .font(.system(.largeTitle, design: .serif).weight(.medium))
                     if hasKey {
-                        Text("Ask everyone first. Audio streams to xAI, even when locked. Up to 30 seconds stay in memory for reconnects. No audio files are saved.")
+                        Text("Ask everyone first. Wait for Recording before locking. Audio streams to xAI. Only 30 seconds stay in memory for reconnects. No audio files are saved.")
                             .foregroundStyle(.secondary)
                         PrimaryAction(title: "Record meeting", icon: "mic.fill") {
                             let title = "Meeting · " + Date.now.formatted(date: .abbreviated, time: .shortened)
@@ -179,6 +225,7 @@ struct HomeView: View {
 
 extension Recorder {
     func begin() {
+        onInterruption = { RecordingAlerts.interrupted() }
         let key = try? Keychain.transcriptionKey()
         start {
             guard let key else { throw TranscriptionError.configuration }

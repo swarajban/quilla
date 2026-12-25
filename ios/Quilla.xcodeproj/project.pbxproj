@@ -18,6 +18,7 @@
 		96A73480663B175C23303440 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A4A87E84451FA94EEA76DCB2 /* Foundation.framework */; };
 		AB0689FB5D0C86C641E2D944 /* DeviceMic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8183CCBE6AF4048ABBBC8079 /* DeviceMic.swift */; };
 		B0292DCB73F8F782DB8D5987 /* MeetingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */; };
+		EC3275F9AF75469B91245C50 /* LiveCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF316C1057F4CAF8323B823 /* LiveCapture.swift */; };
 		DBD02C6F1B3ECB00BF056058 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A4A87E84451FA94EEA76DCB2 /* Foundation.framework */; };
 		ECD71CAF976A609B00134410 /* Realtime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F9BAB7E92B1682169D81295 /* Realtime.swift */; };
 /* End PBXBuildFile section */
@@ -35,6 +36,7 @@
 /* Begin PBXFileReference section */
 		0E1B336523B5A8A6763D1D66 /* Recorder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Recorder.swift; sourceTree = "<group>"; };
 		1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MeetingView.swift; sourceTree = "<group>"; };
+		0CF316C1057F4CAF8323B823 /* LiveCapture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveCapture.swift; sourceTree = "<group>"; };
 		209DE193330EE082F8564F13 /* Library.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
 		3F9F42D7ED4BEA1341B0424B /* Quilla.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Quilla.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -115,6 +117,7 @@
 				8183CCBE6AF4048ABBBC8079 /* DeviceMic.swift */,
 				2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */,
 				1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */,
+				0CF316C1057F4CAF8323B823 /* LiveCapture.swift */,
 				C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */,
 				69CF0885107267C51219BE3B /* SettingsView.swift */,
 				7CDEFAE9E31853736ACEBDBD /* Info.plist */,
@@ -249,6 +252,7 @@
 				AB0689FB5D0C86C641E2D944 /* DeviceMic.swift in Sources */,
 				5331F19BF0229DF5F413BE5D /* Keychain.swift in Sources */,
 				B0292DCB73F8F782DB8D5987 /* MeetingView.swift in Sources */,
+				EC3275F9AF75469B91245C50 /* LiveCapture.swift in Sources */,
 				8B8F93BB258FD55A7A35BFDA /* QuillaApp.swift in Sources */,
 				939E87035894908EDDE316A0 /* SettingsView.swift in Sources */,
 				88333BE35676FA33C5C210B0 /* Library.swift in Sources */,

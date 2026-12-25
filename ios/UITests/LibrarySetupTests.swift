@@ -2,6 +2,17 @@ import XCTest
 
 final class LibrarySetupTests: XCTestCase {
     @MainActor
+    func testDeniedMicrophoneOffersSettingsInsteadOfRetry() {
+        let app = XCUIApplication()
+        app.launchEnvironment["QUILLA_RENDER"] = "denied"
+        app.launch()
+        XCTAssertTrue(app.buttons["Open iPhone Settings"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Continue recording"].exists)
+        XCTAssertFalse(app.buttons["Try again"].exists)
+        app.terminate()
+    }
+
+    @MainActor
     func testLibrarySurvivesRelaunch() {
         continueAfterFailure = false
         let app = XCUIApplication()

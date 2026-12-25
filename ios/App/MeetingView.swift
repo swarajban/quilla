@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFAudio
 
 @MainActor
 struct MeetingView: View {
@@ -13,88 +14,29 @@ struct MeetingView: View {
     @State private var work: Work?
     @State private var error: String?
     @State private var confirmingDiscard = false
-    @State private var following = true
     @FocusState private var editingTitle: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var permissionRestored = false
     private var meeting: Meeting { recorder.meeting }
 
     var body: some View {
         VStack(spacing: 0) {
-            if recorder.phase == .idle { review } else { capture }
+            if recorder.phase == .idle {
+                review
+            } else {
+                LiveCapture(recorder: recorder) { close(.keep) }
+            }
         }
         .disabled(work != nil)
         .onChange(of: meeting.title) { _, _ in recorder.checkpoint() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && recorder.microphoneDenied {
+                permissionRestored = AVAudioApplication.shared.recordPermission == .granted
+            }
+        }
         .confirmationDialog("Delete this local draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { close(.discard) }
         }
-    }
-
-    private var capture: some View {
-        VStack(spacing: 18) {
-            HStack(spacing: 10) {
-                if recorder.phase == .live {
-                    Circle().fill(.red).frame(width: 11, height: 11)
-                    Text("Recording").font(.headline)
-                } else {
-                    ProgressView()
-                    Text(recorder.phase == .connecting ? "Connecting…" : "Finishing…")
-                }
-                Spacer()
-                Text(Meeting.clock(recorder.elapsed)).monospacedDigit().font(.headline)
-            }
-            if recorder.storageError { Warning(text: "Draft not saved. Keep this screen open.") }
-            if recorder.phase == .live {
-                switch recorder.link {
-                case .reconnecting:
-                    Warning(text: "Offline or disconnected. Reconnecting… Only the last 30 seconds can be replayed. Stopping discards unsent audio.")
-                case .buffering, .catchingUp:
-                    Warning(text: "Catching up. Wait before stopping to include buffered speech.")
-                case .rotating:
-                    ProgressView("Renewing transcription…")
-                case .streaming:
-                    if meeting.mayHaveGaps == true {
-                        Warning(text: "Some words may be missing after an interruption.")
-                    }
-                }
-            }
-            HStack {
-                Text("Live transcript").font(.title2.bold())
-                Spacer()
-                Button(following ? "Pause scroll" : "Follow live") { following.toggle() }
-                    .font(.subheadline)
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if meeting.hasText {
-                        Text(meeting.annotatedTranscript)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .lineSpacing(6)
-                            .textSelection(.enabled)
-                            .padding()
-                    } else {
-                        VStack(spacing: 14) {
-                            Image(systemName: "waveform").font(.largeTitle).foregroundStyle(Color.pine)
-                            Text(recorder.phase == .connecting ? "Waiting for a secure connection" : "Speech will appear here")
-                                .foregroundStyle(.secondary)
-                        }.padding(.top, 48).padding(.horizontal)
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }
-                .background(Color.card, in: RoundedRectangle(cornerRadius: 22))
-                .onChange(of: meeting.transcript) { _, _ in
-                    if following { proxy.scrollTo("end", anchor: .bottom) }
-                }
-                .onChange(of: following) { _, follow in
-                    if follow { proxy.scrollTo("end", anchor: .bottom) }
-                }
-            }
-            if recorder.phase == .connecting {
-                Button("Cancel") { recorder.stop(); close(.keep) }.buttonStyle(.bordered)
-            } else {
-                PrimaryAction(title: recorder.phase == .live ? "Stop recording" : "Finishing transcript",
-                              icon: "stop.fill", tint: .red) { recorder.stop() }
-                    .disabled(recorder.phase != .live)
-            }
-        }.padding(20)
     }
 
     private var review: some View {
@@ -119,7 +61,7 @@ struct MeetingView: View {
                     if recorder.storageError {
                         Warning(text: "Local save failed. Keep this screen open and save to your library.")
                     }
-                    if let notice = recorder.notice {
+                    if let notice = recorder.notice, !recorder.microphoneDenied || !permissionRestored {
                         Warning(text: notice)
                     } else if meeting.interrupted {
                         Warning(text: "Recording was interrupted. The last words may be missing.")
@@ -127,11 +69,16 @@ struct MeetingView: View {
                         Warning(text: "Some words may be missing after an interruption.")
                     }
                     if meeting.summary == nil {
-                        if hasKey {
+                        if recorder.microphoneDenied && !permissionRestored {
+                            Button("Open iPhone Settings", systemImage: "gearshape") {
+                                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                            }.buttonStyle(.bordered)
+                        } else if hasKey {
                             Text("Ask everyone first. Audio streams to xAI, even when locked. Up to 30 seconds stay in memory for reconnects.")
                                 .font(.footnote).foregroundStyle(.secondary)
                             Button(meeting.durationMs > 0 ? "Continue recording" : "Try again", systemImage: "mic") {
                                 error = nil
+                                permissionRestored = false
                                 recorder.begin()
                             }.buttonStyle(.bordered)
                         } else {
