@@ -3,6 +3,7 @@ import SwiftUI
 enum SettingsPane: String, CaseIterable {
     case keys = "API Keys", recording = "Recording", speech = "Transcription"
     case summary = "Summaries", sync = "Library Sync", advanced = "Advanced"
+    case diagnostics = "Diagnostics", about = "About"
 
     var symbol: String {
         switch self {
@@ -12,6 +13,8 @@ enum SettingsPane: String, CaseIterable {
         case .summary: "doc.text"
         case .sync: "arrow.triangle.2.circlepath"
         case .advanced: "slider.horizontal.3"
+        case .diagnostics: "stethoscope"
+        case .about: "info.circle"
         }
     }
 }
@@ -21,17 +24,34 @@ final class SettingsEditor {
     let document: SettingsDocument
     let inputs: [InputDevices.Device]
     let rootOverride: Bool
+    let diagnostics = DiagnosticsModel()
     var draft: SettingsValues
     var pane = SettingsPane.keys
     var error: String?
     var close: () -> Void = {}
     var save: () -> Void = {}
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(document: SettingsDocument, inputs: [InputDevices.Device], rootOverride: Bool) {
         self.document = document
         self.inputs = inputs
         self.rootOverride = rootOverride
         draft = document.initial
+    }
+
+    /// Follow a diagnostics row to where it can be fixed.
+    func open(_ fix: Diagnostics.Fix) {
+        let address: String
+        switch fix {
+        case .pane(let title):
+            if let pane = SettingsPane(rawValue: title) { self.pane = pane }
+            return
+        case .privacy(let anchor):
+            address = "x-apple.systempreferences:com.apple.preference.security?" + anchor
+        case .notifications:
+            address = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        }
+        if let url = URL(string: address) { openURL(url) }
     }
 
     func choose(_ key: String) {
@@ -93,6 +113,11 @@ struct SettingsView: View {
                         case .summary: summaries
                         case .sync: sync
                         case .advanced: advanced
+                        case .diagnostics: DiagnosticsView(model: editor.diagnostics) { editor.open($0) }
+                        case .about:
+                            AboutView(sandboxed: doc.sandboxed) {
+                                NSWorkspace.shared.activateFileViewerSelecting([doc.file.url])
+                            }
                         }
                         ForEach(SettingsSections.sections(in: editor.pane)) { section in
                             group(section.title) { section.content() }

@@ -61,6 +61,7 @@ struct Run: ParsableCommand {
         let controller = AppController(root: root, ready: DoctorReport.allOK(checks))
         let delegate = MacApplication(library: controller.library, background: hidden)
         let settings = SettingsWindow(rootOverride: out != nil)
+        settings.recordingsRoot = root
         settings.canSave = { [weak controller] in controller?.canSaveSettings == true }
         settings.onSave = { [weak controller] in controller?.settingsSaved() }
         delegate.openSettings = { settings.show() }
