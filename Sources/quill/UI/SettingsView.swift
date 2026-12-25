@@ -115,9 +115,7 @@ struct SettingsView: View {
                         case .advanced: advanced
                         case .diagnostics: DiagnosticsView(model: editor.diagnostics) { editor.open($0) }
                         case .about:
-                            AboutView(sandboxed: doc.sandboxed) {
-                                NSWorkspace.shared.activateFileViewerSelecting([doc.file.url])
-                            }
+                            AboutView(sandboxed: doc.sandboxed, reveal: revealSettingsFile)
                         }
                         ForEach(SettingsSections.sections(in: editor.pane)) { section in
                             group(section.title) { section.content() }
@@ -142,6 +140,12 @@ struct SettingsView: View {
         }
         .foregroundStyle(Color.type).tint(Color.rust)
         .toggleStyle(.switch).textFieldStyle(.roundedBorder)
+    }
+
+    private var revealSettingsFile: (@MainActor () -> Void)? {
+        guard doc.file.original != nil else { return nil }
+        let url = doc.file.url
+        return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 
     private func hint(_ text: String) -> some View {

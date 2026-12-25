@@ -14,6 +14,8 @@ enum DiagnosticsProbe {
         facts.system = "macOS \(system.majorVersion).\(system.minorVersion)"
             + (system.patchVersion > 0 ? ".\(system.patchVersion)" : "")
         facts.sandboxed = MacKeychain.sandboxed
+        facts.home = MacPermissions.realHome
+        facts.defaultRecordings = Config.defaultRoot.path
         facts.read(Config.current(), environment: ProcessInfo.processInfo.environment, store: MacKeychain())
         if facts.transcribe && facts.engine != "xai" {
             facts.modelReady = AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
@@ -37,7 +39,7 @@ enum DiagnosticsProbe {
         facts.rootOverride = rootOverride
         facts.folderGuidance = Config.folders?.guidance
         facts.notes = Config.notesDir().map {
-            DiagnosticFacts.Folder(path: $0.path, usable: files.isWritableFile(atPath: $0.path))
+            DiagnosticFacts.Folder(path: $0.path, usable: DoctorReport.canUse(folder: $0))
         }
         return facts
     }
@@ -103,7 +105,7 @@ struct DiagnosticsView: View {
                         Label("Copied", systemImage: "checkmark").font(.callout).foregroundStyle(Color.sage)
                     }
                 }
-                SettingsHint("The report lists states and counts only. It never includes meeting names, transcript text, keys, tokens or server addresses.")
+                SettingsHint("The report lists states and counts only. It never includes meeting names, transcript text, keys, tokens, folder names or server addresses.")
                 Text(diagnostics.headline).font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
             } else {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking")
@@ -173,7 +175,8 @@ struct DiagnosticsView: View {
 
 struct AboutView: View {
     let sandboxed: Bool
-    let reveal: @MainActor () -> Void
+    /// Nil until a setting has been saved: there is no file to show yet.
+    let reveal: (@MainActor () -> Void)?
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -195,7 +198,11 @@ struct AboutView: View {
                 SettingsHint(sandboxed
                     ? "Installed from TestFlight. It runs in the App Sandbox: recordings go to the folder you choose, keys and tokens live in this Mac’s Keychain, and global dictation and the stop command aren’t available."
                     : "Built and installed on this Mac. Dictation, the stop command and the launch-at-login agent are available here.")
-                Button("Show Settings File in Finder", action: reveal).pointingHand()
+                if let reveal {
+                    Button("Show Settings File in Finder", action: reveal).pointingHand()
+                } else {
+                    SettingsHint("The settings file is created the first time you save a setting.")
+                }
             }
             SettingsCard("Where your meetings go") {
                 SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")

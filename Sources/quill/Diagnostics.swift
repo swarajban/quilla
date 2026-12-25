@@ -23,7 +23,11 @@ struct DiagnosticFacts: Equatable {
     var build = ""
     var system = ""
     var sandboxed = false
+    /// The user's real home, for shortening paths on screen. A sandboxed
+    /// app's own home is its container, so the probe supplies this.
     var home = NSHomeDirectory()
+    /// Where recordings go when no folder was chosen.
+    var defaultRecordings = ""
 
     var settingsProblem: ConfigProblem?
     var settingsMissing = false
@@ -33,6 +37,7 @@ struct DiagnosticFacts: Equatable {
     var modelReady: Bool?
     var summary = SummaryDestination.disabled
     var summaryModel = ""
+    var summaryModelChosen = false
     var sync = Sync.off
     var syncStatus: String?
     var dictation = false
@@ -71,6 +76,7 @@ struct DiagnosticFacts: Equatable {
         engine = config.transcriptionEngine
         summary = config.summaryDestination
         summaryModel = config.summaryModel ?? (summary == .anthropic ? "claude-sonnet-5" : "grok-4.5")
+        summaryModelChosen = config.summaryModel != nil
         switch config.library(environment: environment, store: store) {
         case .disabled: sync = .off
         case .invalid: sync = .invalid
@@ -95,8 +101,12 @@ struct Diagnostics: Equatable {
         let id: String
         let title: String
         let level: Level
+        /// What Settings shows. May name a folder or a model.
         let detail: String
         var fix: Fix?
+        /// What the copied report says instead, when `detail` holds something
+        /// the user typed or chose (a path, a model name).
+        var reported: String?
     }
 
     struct Section: Equatable, Identifiable {
@@ -122,6 +132,12 @@ struct Diagnostics: Equatable {
             Section(id: "setup", title: "Setup", rows: Self.setup(facts)),
             Section(id: "storage", title: "Storage", rows: Self.storage(facts)),
         ]
+    }
+
+    /// A folder described without naming it, for the copied report.
+    private static func kind(_ path: String, standard: String) -> String {
+        if !standard.isEmpty && path == standard { return "the default folder" }
+        return path.hasPrefix("/Volumes/") ? "a folder you chose on another volume" : "a folder you chose"
     }
 
     private static func tilde(_ path: String, home: String) -> String {
@@ -198,19 +214,25 @@ struct Diagnostics: Equatable {
         }
 
         let recordings = tilde(facts.recordings.path, home: facts.home)
+        let recordingsKind = kind(facts.recordings.path, standard: facts.defaultRecordings)
+        let override = facts.rootOverride ? " (set by --out for this launch)." : "."
         if facts.recordings.usable {
             rows.append(Row(id: "recordings", title: "Recordings folder", level: .ok,
-                            detail: recordings + (facts.rootOverride ? " (set by --out for this launch)." : ".")))
+                            detail: recordings + override, reported: recordingsKind.capitalizedFirst + override))
         } else {
             rows.append(Row(id: "recordings", title: "Recordings folder", level: .attention,
                             detail: facts.folderGuidance ?? "Quilla can’t write to \(recordings). Choose a folder in Recording.",
-                            fix: .pane("Recording")))
+                            fix: .pane("Recording"),
+                            reported: facts.folderGuidance ?? "Quilla can’t write to \(recordingsKind). Choose a folder in Recording."))
         }
         if let notes = facts.notes {
             let path = tilde(notes.path, home: facts.home)
+            let notesKind = kind(notes.path, standard: "")
             rows.append(Row(id: "notes", title: "Summary copies", level: notes.usable ? .ok : .attention,
                             detail: notes.usable ? "\(path)." : "Quilla can’t write to \(path). Choose the folder again in Recording.",
-                            fix: notes.usable ? nil : .pane("Recording")))
+                            fix: notes.usable ? nil : .pane("Recording"),
+                            reported: notes.usable ? notesKind.capitalizedFirst + "."
+                                : "Quilla can’t write to \(notesKind). Choose the folder again in Recording."))
         }
         if facts.recordings.usable, let guidance = facts.folderGuidance {
             rows.append(Row(id: "folder-access", title: "Folder access", level: .attention, detail: guidance,
@@ -264,7 +286,8 @@ struct Diagnostics: Equatable {
                                     fix: .pane("API Keys")))
                 } else {
                     rows.append(Row(id: "summaries", title: "Summaries", level: .ok,
-                                    detail: "\(name), \(facts.summaryModel), \(keyDetail(source))."))
+                                    detail: "\(name), \(facts.summaryModel), \(keyDetail(source)).",
+                                    reported: "\(name), \(facts.summaryModelChosen ? "a model you chose" : "default model"), \(keyDetail(source))."))
                 }
             }
             switch facts.sync {
@@ -311,18 +334,19 @@ struct Diagnostics: Equatable {
                 case .info: "--"
                 case .attention: "!!"
                 }
-                lines.append("  [\(mark)] \(row.title): \(row.detail)")
+                lines.append("  [\(mark)] \(row.title): \(row.reported ?? row.detail)")
             }
         }
         lines.append("")
-        lines.append("No meeting names, transcript text, keys, tokens or server addresses are included.")
+        lines.append("No meeting names, transcript text, keys, tokens, folder names or server addresses are included.")
         return lines.joined(separator: "\n") + "\n"
     }
 }
 
 enum StorageUsage {
-    /// Count the meeting folders in a recordings root and the bytes under
-    /// them. Reads sizes only; never opens a file.
+    /// Count the meetings in a recordings root (folders holding a meta.json)
+    /// and the bytes under all of its folders. Reads names and sizes only;
+    /// never opens a file.
     static func measure(_ root: URL) -> DiagnosticFacts.Storage? {
         let files = FileManager.default
         guard let entries = try? files.contentsOfDirectory(
@@ -332,7 +356,7 @@ enum StorageUsage {
         for entry in entries {
             guard (try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
                 .map({ $0.isDirectory == true && $0.isSymbolicLink != true }) == true else { continue }
-            meetings += 1
+            if files.fileExists(atPath: entry.appendingPathComponent("meta.json").path) { meetings += 1 }
             guard let walker = files.enumerator(at: entry, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                                 options: [], errorHandler: nil) else { continue }
             for case let file as URL in walker {
@@ -343,4 +367,8 @@ enum StorageUsage {
         }
         return DiagnosticFacts.Storage(meetings: meetings, bytes: bytes)
     }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

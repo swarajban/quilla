@@ -52,5 +52,11 @@ enum MacPermissions {
         }
     }
 
+    /// The user's real home folder. A sandboxed app's own home is its container.
+    static var realHome: String {
+        guard let entry = getpwuid(getuid()), let directory = entry.pointee.pw_dir else { return NSHomeDirectory() }
+        return String(cString: directory)
+    }
+
     static let loginItems = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
 }

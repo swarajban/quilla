@@ -21,13 +21,13 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
     @Test func reportHoldsNoSecretsAddressesOrContent() {
         let secrets = ["file-secret-xai", "file-secret-token", "environment-secret", "keychain-secret-value",
                        "library.private.example", "secret-hook --flag", "Prompt with private names",
-                       "Codename Heron", "someone"]
+                       "Codename Heron", "someone", "SECRETCLIENT", "custom-private-model"]
         let json: [String: Any] = [
-            "recordings_dir": "/Users/someone/Meetings", "notes_dir": "/Users/someone/Vault/Notes",
+            "recordings_dir": "/Users/someone/SECRETCLIENT-Meetings", "notes_dir": "/Volumes/SECRETCLIENT/Notes",
             "on_stop": secrets[5],
             "api_keys": ["xai": secrets[0]], "mac_keychain": ["anthropic": UUID().uuidString],
             "transcription": ["key_terms": [secrets[7]]],
-            "summary": ["provider": "anthropic", "prompt": secrets[6]],
+            "summary": ["provider": "anthropic", "prompt": secrets[6], "model": secrets[10]],
             "library": ["enabled": true, "base_url": "https://\(secrets[4])", "device_token": secrets[1]],
             "dictation": ["enabled": true],
         ]
@@ -38,8 +38,9 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
         facts.system = "macOS 15.5"
         facts.microphone = .denied
         facts.notifications = .denied
-        facts.recordings = .init(path: "/Users/someone/Meetings", usable: true)
-        facts.notes = .init(path: "/Users/someone/Vault/Notes", usable: false)
+        facts.defaultRecordings = "/Users/someone/Recordings"
+        facts.recordings = .init(path: "/Users/someone/SECRETCLIENT-Meetings", usable: true)
+        facts.notes = .init(path: "/Volumes/SECRETCLIENT/Notes", usable: false)
         facts.storage = .init(meetings: 12, bytes: 3_500_000_000)
         facts.syncStatus = "library: 3 synced, 1 pending"
         facts.read(snapshot(json), environment: ["ANTHROPIC_API_KEY": secrets[2]], store: SecretStore())
@@ -49,9 +50,16 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
             #expect(!report.contains(secret), "\(secret)")
         }
         #expect(report.contains("Quilla 1.0 (42) · Local build · macOS 15.5"))
-        #expect(report.contains("~/Meetings") && report.contains("~/Vault/Notes"))
+        #expect(report.contains("Recordings folder: A folder you chose."))
+        #expect(report.contains("Summary copies: Quilla can’t write to a folder you chose on another volume."))
+        #expect(row("recordings", in: diagnostics)?.detail == "~/SECRETCLIENT-Meetings.")
+        #expect(row("notes", in: diagnostics)?.detail.contains("/Volumes/SECRETCLIENT/Notes") == true)
+        #expect(row("summaries", in: diagnostics)?.detail.contains("custom-private-model") == true)
+        facts.recordings.path = facts.defaultRecordings
+        facts.rootOverride = true
+        #expect(Diagnostics(facts).report().contains("Recordings folder: The default folder (set by --out for this launch)."))
         #expect(report.contains("12 meetings") && report.contains("3 synced, 1 pending"))
-        #expect(report.contains("[!!] Microphone") && report.contains("[ok] Summaries: Anthropic, claude-sonnet-5, key from the environment."))
+        #expect(report.contains("[!!] Microphone") && report.contains("[ok] Summaries: Anthropic, a model you chose, key from the environment."))
         #expect(row("plaintext", in: diagnostics)?.fix == .pane("API Keys"))
         #expect(row("input-monitoring", in: diagnostics)?.fix == .privacy("Privacy_ListenEvent"))
         #expect(row("notes", in: diagnostics)?.level == .attention)
@@ -116,9 +124,13 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: root) }
         #expect(StorageUsage.measure(root) == nil)
-        for (folder, sizes) in [("2026-01-05-0900-standup", [1000, 24]), ("2026-01-06-1400", [500]), (".hidden", [9000])] {
+        for (folder, sizes) in [("2026-01-05-0900-standup", [1000, 24]), ("2026-01-06-1400", [500]), (".hidden", [9000]),
+                                ("not-a-meeting", [300])] {
             let dir = root.appendingPathComponent(folder).appendingPathComponent("nested")
             try files.createDirectory(at: dir, withIntermediateDirectories: true)
+            if folder.hasPrefix("2026") {
+                try Data(count: 10).write(to: dir.deletingLastPathComponent().appendingPathComponent("meta.json"))
+            }
             for (index, size) in sizes.enumerated() {
                 try Data(count: size).write(to: (index == 0 ? dir : dir.deletingLastPathComponent())
                     .appendingPathComponent("file-\(index).caf"))
@@ -127,6 +139,6 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
         try Data(count: 70_000).write(to: root.appendingPathComponent("loose-file.txt"))
         try files.createSymbolicLink(at: root.appendingPathComponent("linked"),
                                      withDestinationURL: root.appendingPathComponent("2026-01-06-1400"))
-        #expect(StorageUsage.measure(root) == DiagnosticFacts.Storage(meetings: 2, bytes: 1524))
+        #expect(StorageUsage.measure(root) == DiagnosticFacts.Storage(meetings: 2, bytes: 1844))
     }
 }
