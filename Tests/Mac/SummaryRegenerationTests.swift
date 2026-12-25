@@ -154,6 +154,10 @@ struct SummaryRegenerationTests {
         #expect(plan == .init(destination: .anthropic, model: "synthetic-model", pinned: true, consent: nil, replaces: false,
                               revision: pinned.revision, notes: false))
         #expect(plan.confirmation == "Sends this meeting’s transcript to Anthropic (synthetic-model).")
+        var withCalendar = plan
+        withCalendar.calendar = true
+        #expect(withCalendar.confirmation.contains("event title and guest names"))
+        #expect(!withCalendar.matches(plan))
         try pinned.write("## Summary\nOld.")
         #expect(try pinned.plan(current: .anthropic).confirmation
             == "Sends this meeting’s transcript to Anthropic (synthetic-model). The current summary is kept as summary.previous.md.")

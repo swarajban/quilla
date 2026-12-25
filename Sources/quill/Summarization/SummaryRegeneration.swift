@@ -43,10 +43,12 @@ enum SummaryRegeneration {
         let revision: UUID?
         /// Whether the person's own notes for this meeting go with it.
         var notes = false
+        var calendar = false
 
         /// One sentence to show before sending anything.
         var confirmation: String {
             "Sends this meeting’s transcript\(notes ? " and your notes" : "") to \(MeetingPolicy.name(destination.rawValue)) (\(model))."
+                + (calendar ? " Includes calendar details such as the event title and guest names." : "")
                 + (replaces ? " The current summary is kept as summary.previous.md." : "")
         }
 
@@ -54,7 +56,7 @@ enum SummaryRegeneration {
         /// since it was made.
         func matches(_ other: Plan) -> Bool {
             destination == other.destination && model == other.model && pinned == other.pinned
-                && replaces == other.replaces && revision == other.revision && notes == other.notes
+                && replaces == other.replaces && revision == other.revision && notes == other.notes && calendar == other.calendar
         }
     }
 
@@ -84,7 +86,8 @@ enum SummaryRegeneration {
         }
         return Plan(destination: current, model: model(current), pinned: pinned, consent: consent,
                     replaces: FileManager.default.fileExists(atPath: dir.appendingPathComponent("summary.md").path),
-                    revision: meta.revision, notes: MeetingNotes.read(in: dir) != nil)
+                    revision: meta.revision, notes: MeetingNotes.read(in: dir) != nil,
+                    calendar: Summarizer.context?(dir)?.isEmpty == false)
     }
 
     /// Write a new summary under a plan the person was just shown. The plan
@@ -115,7 +118,7 @@ enum SummaryRegeneration {
         let destination = fresh.destination
         var result = await SummaryRun.run(
             transcript, in: dir, meta: meta.snapshot, revision: fresh.revision, destination: destination,
-            model: fresh.model, template: template, archive: true, expectedNotes: fresh.notes, generate: generate,
+            model: fresh.model, template: template, archive: true, confirmedPlan: fresh, generate: generate,
             isCurrent: {
                 // The meeting as recorded, and still allowed to go where it is going.
                 meta.isCurrent(in: dir) && MeetingPolicy.decide(.text, for: dir, provider: destination.rawValue).isAllowed

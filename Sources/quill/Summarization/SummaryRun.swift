@@ -21,7 +21,7 @@ enum SummaryRun {
 
     static func run(_ transcript: Transcript, in dir: URL, meta: Data?, revision: UUID?,
                     destination: SummaryDestination, model: String,
-                    template: SummaryTemplate? = nil, archive: Bool = false, expectedNotes: Bool? = nil,
+                    template: SummaryTemplate? = nil, archive: Bool = false, confirmedPlan: SummaryRegeneration.Plan? = nil,
                     generate: @Sendable (SummaryRequest) async throws -> Summarizer.Output,
                     isCurrent: @Sendable () -> Bool) async -> Result {
         let key = dir.standardizedFileURL.path
@@ -32,7 +32,8 @@ enum SummaryRun {
         let start = Date()
         var took: String { "\(Int(Date().timeIntervalSince(start) * 1000))ms" }
         var request = SummaryRequest.meeting(transcript, in: dir, meta: meta, destination: destination, model: model)
-        if let expectedNotes, expectedNotes != (request.notes != nil) || !isCurrent() {
+        if let confirmedPlan, confirmedPlan.notes != (request.notes != nil)
+            || confirmedPlan.calendar != (request.context?.isEmpty == false) || !isCurrent() {
             return Result(log: ["summary not regenerated: the meeting or its settings changed"])
         }
         if let template { request.template = template }
