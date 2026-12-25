@@ -110,6 +110,7 @@ private func tree(_ root: URL) throws -> [String: Data] {
     try MeetingUserData.update(in: signage) { $0.title = "Zebra crossing" }
     try "- Pick the **zebra** stripe width <!-- 3:10 -->".write(to: signage.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
     try FileManager.default.removeItem(at: empty)
+    let edited = try tree(fixture.root)
     list = try await LocalMeeting.scan(fixture.root)
     #expect(try await index.sync(list, only: [signage.lastPathComponent]))
     let zebra = try await index.search("zebra")
@@ -134,9 +135,7 @@ private func tree(_ root: URL) throws -> [String: Data] {
     #expect(try await reopened.sync(list))
     #expect(try await reopened.search("canopy").count == 1)
     // Rebuilding reads the library again and still writes nothing into it.
-    let expected = Set(before.keys.filter { !$0.contains(empty.lastPathComponent) })
-        .union([signage.appendingPathComponent("notes.md").path, signage.appendingPathComponent(MeetingSidecar.user).path])
-    #expect(try Set(tree(fixture.root).keys) == expected)
+    #expect(try tree(fixture.root) == edited)
 }
 
 @Test func removedMeetingsLeaveNoWordsBehind() async throws {
