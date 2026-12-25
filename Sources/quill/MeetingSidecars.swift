@@ -86,8 +86,10 @@ struct MeetingUserData: Equatable, Sendable {
 }
 
 /// The one place a meeting's displayed title is decided. Precedence: the
-/// user's rename, then the calendar event, then the AI title, then the name
-/// in the folder, then the time it started.
+/// user's rename, then the name typed when the recording was started (kept
+/// in the folder name), then the calendar event, then the AI title, then
+/// the time it started. A name a person typed is never replaced by a
+/// calendar or AI title.
 enum MeetingTitle {
     enum Source: String, Sendable { case user, calendar, insights, folder, time }
 
@@ -116,12 +118,15 @@ enum MeetingTitle {
         return text.isEmpty ? nil : String(text.prefix(limit))
     }
 
-    /// The title a sidecar file supplies, if any, without the folder fallback.
-    /// Pass `user` when user.json has already been read, so it is not read twice.
+    /// A title that outranks the one recorded with the meeting, if any: the
+    /// user's rename always, a calendar or AI title only when no name was
+    /// typed at the start. Pass `user` when user.json has already been read,
+    /// so it is not read twice.
     static func sidecar(in dir: URL, user: MeetingUserData? = nil) -> Resolved? {
         if let title = user.map(\.title) ?? (MeetingSidecar.object(MeetingSidecar.user, in: dir)?["title"] as? String).flatMap(clean) {
             return Resolved(text: title, source: .user)
         }
+        guard RecordingSession.name(from: dir.lastPathComponent) == nil else { return nil }
         for (file, source) in [(MeetingSidecar.context, Source.calendar), (MeetingSidecar.insights, .insights)] {
             if let title = (MeetingSidecar.object(file, in: dir)?["title"] as? String).flatMap(clean) {
                 return Resolved(text: title, source: source)
@@ -130,7 +135,7 @@ enum MeetingTitle {
         return nil
     }
 
-    /// The title from the recording's folder name or, failing that, its start time.
+    /// The name typed at the start, as the folder keeps it, or failing that the start time.
     static func fallback(folder: String, started: Date) -> Resolved {
         guard let name = RecordingSession.name(from: folder) else {
             return Resolved(text: "Meeting at \(started.formatted(date: .omitted, time: .shortened))", source: .time)

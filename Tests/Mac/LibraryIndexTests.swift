@@ -252,8 +252,19 @@ private func tree(_ root: URL) throws -> [String: Data] {
     library.query = "y"
     #expect(library.results.map(\.id) == [cinema] && library.matches[cinema] == .title)
 
+    // An AI title never replaces a name that was typed; it shows at once for a meeting that has none.
     try Data(#"{"title":"Lighting plan"}"#.utf8).write(to: budget.appendingPathComponent(MeetingSidecar.insights))
     library.outputChanged(budget.lastPathComponent)
+    library.query = "lighting"
+    try await settled(library)
+    #expect(library.results.isEmpty)
+    library.query = ""
+    let unnamed = try fixture.add("", 50)
+    library.refresh()
+    for _ in 0..<400 where library.results.count != 4 { try await Task.sleep(for: .milliseconds(10)) }
+    try Data(#"{"title":"Lighting plan"}"#.utf8).write(to: unnamed.appendingPathComponent(MeetingSidecar.insights))
+    library.outputChanged(unnamed.lastPathComponent)
+    #expect(library.results.last?.title == "Lighting plan")
     library.query = "lighting"
     try await settled(library)
     #expect(library.results.map(\.title) == ["Lighting plan"])
@@ -262,10 +273,11 @@ private func tree(_ root: URL) throws -> [String: Data] {
     #expect(library.results.map(\.id) == [budget])
 
     library.query = ""
-    #expect(library.results.map(\.id) == [signage, cinema, budget] && library.hits.isEmpty && !library.searching)
+    #expect(library.results.map(\.id) == [signage, cinema, budget, unnamed] && library.hits.isEmpty && !library.searching)
     try FileManager.default.removeItem(at: budget)
     library.refresh()
-    library.query = "lighting"
+    for _ in 0..<400 where library.results.count != 3 { try await Task.sleep(for: .milliseconds(10)) }
+    library.query = "projector budget"
     try await settled(library)
     #expect(library.results.isEmpty)
 
