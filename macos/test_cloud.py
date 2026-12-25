@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from macos import test_verify
+import gate
 
 cloud = test_verify.cloud
 verify = test_verify.verify
@@ -31,6 +32,30 @@ SIGNED = f"""Package "Quilla.pkg":
     3. Apple Root CA
        Expires: 2035-02-09 21:40:36 +0000
 """
+
+
+class GateTests(unittest.TestCase):
+    def test_first_failure_maps_to_the_tagged_test(self):
+        root = SOURCE.parent
+        cases = list(gate.cases(root))
+        name = "loginBootstrapFailureRestoresPreviousState"
+        index = next(i for i, case in enumerate(cases) if case[2] == name)
+        log = f"✘ Test {name}() recorded an issue at InstallTests.swift:41:2\n"
+        self.assertEqual(gate.failure(root, log + "Test unknown() recorded an issue"), 100 + index)
+        self.assertEqual(gate.failure(root, "Test unknown() recorded an issue"), 71)
+        self.assertEqual(gate.failure(root, "Test run started.\nKilled"), 71)
+        self.assertEqual(gate.failure(root, "error: missing dependency"), 70)
+
+    def test_no_tests_and_timed_out_checks_fail_closed(self):
+        with patch("builtins.print"), patch.object(gate.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "Test run with 0 tests passed")
+            with self.assertRaises(SystemExit) as error:
+                gate.gate(SOURCE.parent, SOURCE)
+            self.assertEqual(error.exception.code, 71)
+            run.side_effect = subprocess.TimeoutExpired("swift", 420)
+            with self.assertRaises(SystemExit) as error:
+                gate.gate(SOURCE.parent, SOURCE)
+            self.assertEqual(error.exception.code, 80)
 
 
 class StampTests(unittest.TestCase):
@@ -329,6 +354,13 @@ class HookTests(unittest.TestCase):
             result = self.run_hook("ci_pre_xcodebuild.sh", CI_PRIMARY_REPOSITORY_PATH=directory)
             self.assertEqual((result.returncode, result.stderr),
                              (11, "error: Quilla cloud check 11: Expected a positive integer CI_BUILD_NUMBER\n"))
+
+    def test_archive_and_tag_require_the_checkout_before_stamping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for trigger in ({"CI_TAG": "synthetic"}, {"CI_XCODEBUILD_ACTION": "archive"}):
+                result = self.run_hook("ci_pre_xcodebuild.sh", CI_BUILD_NUMBER="42",
+                                       CI_PRIMARY_REPOSITORY_PATH=directory, **trigger)
+                self.assertEqual(result.returncode, 72)
 
     def test_post_hook_fails_an_archive_without_an_export_and_passes_other_actions(self):
         result = self.run_hook("ci_post_xcodebuild.sh", CI_XCODEBUILD_ACTION="build", CI_XCODEBUILD_EXIT_CODE="0")

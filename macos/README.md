@@ -23,6 +23,13 @@ Run `python3 -B -m unittest -v macos.test_verify macos.test_cloud` from the repo
 
 ## Xcode Cloud hooks
 
+Before stamping an archive or tagged build, `ci_pre_xcodebuild.sh` runs `ci_scripts/gate.py` in the checkout with a seven-minute total subprocess budget. It requires matching package locks, the full locked `swift test` suite with a nonempty Swift Testing result, no app compiler warnings, CLI help, plist/icon validation, the standalone sync probe, release-tool tests and synthetic package replacement. It does not enable the opt-in benchmarks, interactive window and Settings renders, pointer or recording UI checks, or the disposable GitHub-only Keychain probe. The actual signed Keychain entitlement is still checked after export. GitHub retains the separate staged rehearsal and interactive checks.
+
+For a failed **pre** hook, read the completed Xcode Cloud check’s `output.text` (not just annotations). Decode its exit code at the tagged revision:
+
+- 70 SwiftPM resolution/build; 71 unclassified Swift test failure or empty result; 72 lock comparison/checkout; 73 app warnings; 74 CLI; 75 plist/icon; 76 sync compile; 77 sync run; 78 release-tool tests; 79 packaging tests; 80 time budget.
+- 100–254: run `python3 macos/ci_scripts/gate.py --codes` from the **tagged checkout** to find the first reported failing test by code. Numbers follow source order and can change between commits. Duplicate names, unrecognized output or overflow fall back to 71. Apple’s script logs have the underlying diagnostic.
+
 Xcode Cloud runs the scripts in `macos/ci_scripts` for every action on `macos/Quilla.xcodeproj`. [Apple only guarantees that directory to custom scripts](https://developer.apple.com/documentation/xcode/writing-custom-build-scripts), so the verifier lives there too, with no symbolic links.
 
 - `ci_pre_xcodebuild.sh` writes [`CI_BUILD_NUMBER`](https://developer.apple.com/documentation/xcode/environment-variable-reference) into `Quilla.xcconfig` in the cloud checkout, so every cloud build carries Apple’s increasing build number. The checked-in value stays `1`.
