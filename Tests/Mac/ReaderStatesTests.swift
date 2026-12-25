@@ -13,6 +13,12 @@ import Testing
     #expect(plan(.untranscribed(nil), failed: true).action == .transcribe(retry: true))
     #expect(plan(.untranscribed(nil), transcript: false).action == .transcribe(retry: false))
     #expect(plan(.untranscribed(.consent(ask))).action == .confirm(ask))
+    let local = MeetingPolicy.Ask(dir: ask.dir, kind: .audio, provider: "parakeet")
+    let fresh = plan(.untranscribed(.consent(local)))
+    #expect(!fresh.accepts(.confirm(ask)))
+    #expect(!fresh.accepts(.transcribe(retry: false)))
+    #expect(fresh.accepts(.confirm(local)))
+    #expect(!plan(.recordOnly).accepts(.none))
     for refused in [MeetingWork.State.recordOnly, .interrupted, .unreadable, .untranscribed(.transcriptionOff),
                     .untranscribed(.missingAudio), .untranscribed(.engine(recorded: .xai))] {
         let shown = plan(refused, failed: true)

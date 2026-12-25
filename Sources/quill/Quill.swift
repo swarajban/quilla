@@ -560,6 +560,7 @@ final class AppController {
             transcriptionActive = true
             library.failed.remove(name)
             library.processing.insert(name)
+            library.waitingForTranscription.remove(name)
             menuBar.updateTranscription(
                 queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
             )
@@ -567,6 +568,7 @@ final class AppController {
             library.outputChanged(name)
         case .finished(let name, let failed):
             library.processing.remove(name)
+            library.waitingForTranscription.remove(name)
             if failed { library.failed.insert(name) }
             library.outputChanged(name)
         case .failed(let name):

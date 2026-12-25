@@ -12,6 +12,7 @@ struct ReaderNextStep: View {
     @State private var plan: Plan?
     @State private var confirming: MeetingPolicy.Ask?
     @State private var problem: String?
+    @State private var folderExists = false
 
     struct Plan: Equatable {
         enum Action: Equatable {
@@ -24,6 +25,10 @@ struct ReaderNextStep: View {
 
         var detail: String
         var action = Action.none
+
+        func accepts(_ confirmed: Action) -> Bool {
+            action != .none && action == confirmed
+        }
     }
 
     /// The sentence and the action for one meeting. `summaryRefusal` is why
@@ -60,54 +65,71 @@ struct ReaderNextStep: View {
         let name = meeting.id.lastPathComponent
         let failed = library.failed.contains(name)
         VStack(spacing: 12) {
-            if let plan {
+            if library.waitingForTranscription.contains(name) {
+                ProgressView("Waiting to be transcribed…")
+            } else if let plan {
                 Text(problem ?? plan.detail).font(.system(size: 14)).lineSpacing(3)
                     .foregroundStyle(problem == nil ? Color.muted : Color.rust)
                     .multilineTextAlignment(.center).frame(maxWidth: 440).fixedSize(horizontal: false, vertical: true)
-                switch plan.action {
-                case .none:
-                    EmptyView()
-                case .transcribe(let retry):
-                    Button(retry ? "Try Again" : "Transcribe") { transcribe() }
-                        .buttonStyle(.borderedProminent).pointingHand().disabled(library.readOnly)
-                case .confirm(let ask):
-                    Button("Transcribe…") { confirming = ask }
-                        .buttonStyle(.borderedProminent).pointingHand().disabled(library.readOnly)
+                if library.readOnly, plan.action != .none {
+                    Text("This library is open for browsing only.").foregroundStyle(Color.muted)
+                } else {
+                    switch plan.action {
+                    case .none:
+                        EmptyView()
+                    case .transcribe(let retry):
+                        Button(retry ? "Try Again" : "Transcribe") { transcribe(plan.action) }
+                            .buttonStyle(.borderedProminent).pointingHand()
+                    case .confirm(let ask):
+                        Button("Transcribe…") { confirming = ask }
+                            .buttonStyle(.borderedProminent).pointingHand()
+                    }
                 }
             }
-            Button("Show recording in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
-            }.buttonStyle(.link).pointingHand()
+            if folderExists {
+                Button("Show recording in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
+                }.buttonStyle(.link).pointingHand()
+            }
         }
-        .task(id: failed) { plan = await Self.read(meeting.id, failed: failed, transcript: transcript) }
+        .task(id: "\(failed)-\(transcript)-\(TranscriptionPolicy.current.rawValue)") {
+            plan = await Self.read(meeting.id, failed: failed, transcript: transcript)
+            folderExists = FileManager.default.fileExists(atPath: meeting.id.path)
+        }
         .confirmationDialog("Transcribe this meeting?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { ask in
-            Button("Transcribe") {
-                do {
-                    try MeetingPolicy.grant(ask)
-                    transcribe()
-                } catch {
-                    problem = error.localizedDescription
-                }
-            }
+            Button("Transcribe") { transcribe(.confirm(ask)) }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
             Text(ask.message)
         }
     }
 
-    private func transcribe() {
+    private func transcribe(_ action: Plan.Action) {
         guard let request = library.transcribe else {
             problem = "Transcription isn’t available in this window."
             return
         }
         problem = nil
         let dir = meeting.id
+        let name = dir.lastPathComponent
+        guard library.waitingForTranscription.insert(name).inserted else { return }
         Task {
+            let failed = library.failed.contains(name)
+            let fresh = await Self.read(dir, failed: failed, transcript: transcript)
+            guard library.selection == dir, !library.readOnly, !library.processing.contains(name),
+                  fresh.accepts(action) else {
+                library.waitingForTranscription.remove(name)
+                plan = fresh
+                return
+            }
             do {
+                if case .confirm(let ask) = action { try MeetingPolicy.grant(ask) }
                 try await request(dir)
             } catch {
+                library.waitingForTranscription.remove(name)
                 problem = error.localizedDescription
+                plan = await Self.read(dir, failed: failed, transcript: transcript)
             }
         }
     }
