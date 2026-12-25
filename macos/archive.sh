@@ -20,8 +20,7 @@ mkdir "$out"
 sha=$(git rev-parse HEAD)
 echo "$sha" > "$out/commit"
 mkdir "$out/source"
-git archive "$sha" -- 'Sources/quill/*.swift' Sources/quill/Info.plist bin/Quilla.icns \
-  Package.resolved macos | tar -x -C "$out/source"
+git archive "$sha" -- Sources/quill bin/Quilla.icns Package.resolved macos | tar -x -C "$out/source"
 cd "$out/source"
 project=macos/Quilla.xcodeproj
 lock=$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

@@ -22,12 +22,14 @@ struct SettingsFile {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ENOENT { return nil }
-            throw SettingsError.file
+            throw errno == ELOOP ? SettingsError.link : SettingsError.file
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-              info.st_nlink == 1 else { throw SettingsError.file }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
+            throw SettingsError.file
+        }
+        guard info.st_nlink == 1 else { throw SettingsError.link }
         return try handle.readToEnd() ?? Data()
     }
 
@@ -44,6 +46,12 @@ struct SettingsFile {
         guard directory >= 0 else { throw SettingsError.file }
         defer { close(directory) }
         guard flock(directory, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.conflict }
+        // Every writer holds this lock for as long as its temporary file exists,
+        // so any still here was left by a save that never finished.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+        where name.hasPrefix(".settings-") {
+            unlink(parent.appendingPathComponent(name).path)
+        }
         let temp = parent.appendingPathComponent(".settings-\(UUID().uuidString)")
         let fd = open(temp.path, O_CREAT | O_WRONLY | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw SettingsError.file }
@@ -57,5 +65,22 @@ struct SettingsFile {
         guard renamex_np(temp.path, url.path, flags) == 0 else {
             throw errno == EEXIST ? SettingsError.conflict : SettingsError.file
         }
+        fsync(directory)
+    }
+
+    /// Move a settings file that can't be used out of the way, unchanged, so
+    /// that new settings can be saved. Returns where it went.
+    static func setAside(_ url: URL, now: Date = Date()) throws -> URL {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let name = url.deletingPathExtension().lastPathComponent + ".unusable-" + format.string(from: now)
+        for attempt in 0..<100 {
+            let target = url.deletingLastPathComponent()
+                .appendingPathComponent(attempt == 0 ? "\(name).json" : "\(name)-\(attempt).json")
+            if renamex_np(url.path, target.path, UInt32(RENAME_EXCL)) == 0 { return target }
+            guard errno == EEXIST else { break }
+        }
+        throw SettingsError.file
     }
 }

@@ -27,6 +27,11 @@ final class DictationController {
     private let hotkey = HotkeyMonitor()
     private var mic: MicRecorder?
     private var audioURL: URL?
+    /// The capture being transcribed after release, so a quit removes it too.
+    private var transcribingURL: URL?
+    /// Backstop for a release that never arrives: no dictation runs longer.
+    static let maxCaptureSeconds: TimeInterval = 300
+    private var captureLimit: DispatchWorkItem?
 
     // Streaming dictation (xai engine): words lock in WHILE you speak, so on
     // release the paste is a drain, not an upload. Falls back to the batch
@@ -53,6 +58,7 @@ final class DictationController {
         self.paste = paste
         self.notify = notify
         self.diagnostics = diagnostics
+        Self.sweepStaleAudio()
     }
 
     private func log(_ message: StaticString) {
@@ -79,13 +85,12 @@ final class DictationController {
         } else {
             hotkeyWaiting()
         }
-        sweepStaleTempFiles()
     }
 
     /// A process kill mid-dictation strands the temp CAF (the transcribe
-    /// defer never runs) — sweep leftovers at launch.
-    private func sweepStaleTempFiles() {
-        let tmp = FileManager.default.temporaryDirectory
+    /// defer never runs). Leftovers are removed at every launch, also when
+    /// dictation has since been turned off.
+    static func sweepStaleAudio(in tmp: URL = FileManager.default.temporaryDirectory) {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: tmp.path)
         else { return }
         for name in entries where name.hasPrefix("quill-dictation-") && name.hasSuffix(".caf") {
@@ -101,11 +106,14 @@ final class DictationController {
         mic = nil
         stream?.cancel()
         stream = nil
+        captureLimit?.cancel()
+        captureLimit = nil
         // Don't strand live mic audio in $TMPDIR on quit mid-dictation.
-        if let url = audioURL {
+        for url in [audioURL, transcribingURL].compactMap({ $0 }) {
             try? FileManager.default.removeItem(at: url)
-            audioURL = nil
         }
+        audioURL = nil
+        transcribingURL = nil
         state = .idle
     }
 
@@ -170,10 +178,38 @@ final class DictationController {
         audioURL = url
         state = .recording
         onStatus?("● dictating · release to paste")
+        let limit = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.captureLimitReached() }
+        }
+        captureLimit = limit
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxCaptureSeconds, execute: limit)
+    }
+
+    /// The key has been down for the maximum time. Far more likely its
+    /// release was lost than that someone dictated for five minutes, so the
+    /// capture is dropped: minutes of room audio must not be transcribed and
+    /// typed into whatever has focus.
+    private func captureLimitReached() {
+        guard state == .recording else { return }
+        log("dictation: stopped at the time limit; nothing was pasted")
+        captureLimit = nil
+        mic?.stop()
+        mic = nil
+        stream?.cancel()
+        stream = nil
+        if let url = audioURL { try? FileManager.default.removeItem(at: url) }
+        audioURL = nil
+        state = .idle
+        // The key now counts as released; its real release, if it ever
+        // comes, starts nothing.
+        hotkey.forceUp()
+        flash("dictation stopped after 5 minutes — nothing pasted")
     }
 
     private func stopCaptureAndTranscribe() {
         guard state == .recording else { return }
+        captureLimit?.cancel()
+        captureLimit = nil
         mic?.stop()
         mic = nil
         let stream = stream
@@ -185,6 +221,7 @@ final class DictationController {
             return
         }
         audioURL = nil
+        transcribingURL = url
         state = .transcribing
         onStatus?("transcribing dictation…")
         Task { [weak self] in
@@ -198,6 +235,7 @@ final class DictationController {
         var statusShown = false
         defer {
             try? FileManager.default.removeItem(at: url)
+            if transcribingURL == url { transcribingURL = nil }
             state = .idle
             if !statusShown { onStatus?(nil) }
         }
@@ -326,9 +364,7 @@ enum Paster {
             return false
         }
         let pasteboard = NSPasteboard.general
-        let previous = pasteboard.string(forType: .string)
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        let previous = replace(pasteboard, with: text)
         let writtenCount = pasteboard.changeCount
 
         // kVK_ANSI_V = 9
@@ -346,11 +382,43 @@ enum Paster {
         // leaving the transcript in place.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             guard pasteboard.changeCount == writtenCount else { return }
-            pasteboard.clearContents()
-            if let previous {
-                pasteboard.setString(previous, forType: .string)
-            }
+            restore(previous, to: pasteboard)
         }
         return true
+    }
+
+    /// Markers clipboard managers honor (nspasteboard.org): do not keep this
+    /// entry in history, and treat it as sensitive.
+    static var transient: NSPasteboard.PasteboardType { .init("org.nspasteboard.TransientType") }
+    static var concealed: NSPasteboard.PasteboardType { .init("org.nspasteboard.ConcealedType") }
+
+    /// Put `text` on `pasteboard`, marked transient, and return everything
+    /// that was there (every item and type: images, files and rich text, not
+    /// only plain strings) so it can be put back.
+    static func replace(_ pasteboard: NSPasteboard, with text: String) -> [[String: Data]] {
+        let saved = (pasteboard.pasteboardItems ?? []).map { item -> [String: Data] in
+            var entry = [String: Data]()
+            for type in item.types {
+                if let data = item.data(forType: type) { entry[type.rawValue] = data }
+            }
+            return entry
+        }
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setData(Data("1".utf8), forType: transient)
+        item.setData(Data("1".utf8), forType: concealed)
+        pasteboard.writeObjects([item])
+        return saved
+    }
+
+    static func restore(_ saved: [[String: Data]], to pasteboard: NSPasteboard) {
+        pasteboard.clearContents()
+        let items = saved.filter { !$0.isEmpty }.map { entry -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in entry { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
+            return item
+        }
+        if !items.isEmpty { pasteboard.writeObjects(items) }
     }
 }
