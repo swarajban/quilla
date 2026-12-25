@@ -125,6 +125,8 @@ async function list(offset = 0) {
     nextOffset = page.nextOffset;
     $("#more").hidden = nextOffset === null;
     $("#status").textContent = "";
+    const count = previousCount + page.meetings.length;
+    $("#result-count").textContent = count ? `${count} ${count === 1 ? "meeting" : "meetings"} shown${nextOffset === null ? "" : ". More available."}` : "";
     if (!results.childElementCount) {
       $("#status").textContent = Object.keys(filters).length ? "No matches. Try clearing filters."
         : input.value.trim() ? "No matches. Try another word."
@@ -188,6 +190,7 @@ function switchView(transcript, { target, match } = {}) {
   $("#words").hidden = !transcript;
   $("#finder").hidden = !transcript || !current.transcript.trim();
   $("#copy").hidden = !(transcript ? current.transcript : current.summary)?.trim();
+  $("#copy").setAttribute("aria-label", transcript ? "Copy transcript" : "Copy summary");
   reader.scrollTop = 0;
   const linked = transcript && $("#words .target");
   if (transcript && target && !linked) {
@@ -272,6 +275,7 @@ function refresh(delay) {
   for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, article")) node.hidden = true;
   $("#notice").textContent = "";
   $("#status").textContent = "Searching…";
+  $("#result-count").textContent = "";
   document.body.classList.remove("reading");
   history.replaceState(null, "", "/");
   clearTimeout(searchTimer);
@@ -348,8 +352,13 @@ window.addEventListener("hashchange", () => {
   if (!location.hash && !wide.matches && document.activeElement !== input) (previous ?? input).focus();
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+function setLibraryRole() {
+  $("#library").setAttribute("role", wide.matches ? "complementary" : "main");
+}
 wide.addEventListener("change", () => {
+  setLibraryRole();
   if (!location.hash) select();
 });
+setLibraryRole();
 if (location.hash) select();
 list();
