@@ -241,17 +241,19 @@ actor XAISttEngine: TranscriptionEngine {
         let frame = multipartFrame(boundary: boundary, language: language, keyTerms: keyTerms,
                                    fileName: fileURL.lastPathComponent, diarize: diarize)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("quill-upload-\(UUID().uuidString).body")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         do {
-            try frame.head.write(to: url)
             let output = try FileHandle(forWritingTo: url)
-            defer { try? output.close() }
-            try output.seekToEnd()
+            try output.write(contentsOf: frame.head)
             let input = try FileHandle(forReadingFrom: fileURL)
             defer { try? input.close() }
             while let piece = try input.read(upToCount: max(1, chunk)), !piece.isEmpty {
                 try output.write(contentsOf: piece)
             }
             try output.write(contentsOf: frame.tail)
+            try output.close()
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)
