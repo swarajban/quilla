@@ -42,17 +42,81 @@ struct Meeting: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct DraftStore {
+struct DraftRow: Identifiable, Decodable, Sendable {
+    let id: UUID
+    let title: String
+    let startedAt: Date
+    let durationMs: Int
+    let interrupted: Bool
+    let syncPending: Bool?
+
+    init(_ meeting: Meeting) {
+        id = meeting.id
+        title = meeting.title
+        startedAt = meeting.startedAt
+        durationMs = meeting.durationMs
+        interrupted = meeting.interrupted
+        syncPending = meeting.syncPending
+    }
+}
+
+struct DraftIndex: Sendable {
+    var rows = [DraftRow]()
+    var unreadable = false
+}
+
+struct DraftStore: Sendable {
     let directory: URL
 
     private func path(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString + ".json")
     }
 
-    func load(onUnreadable: () -> Void = {}) throws -> [Meeting] {
+    private func files() throws -> [URL] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
+    }
+
+    func index(query: String = "") async throws -> DraftIndex {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let decoder = JSONDecoder()
+        var index = DraftIndex()
+        for file in try files() {
+            try Task.checkCancellation()
+            do {
+                let data = try Data(contentsOf: file)
+                let row: DraftRow
+                if search.isEmpty {
+                    row = try decoder.decode(DraftRow.self, from: data)
+                } else {
+                    let meeting = try decoder.decode(Meeting.self, from: data)
+                    guard meeting.title.localizedStandardContains(search)
+                            || meeting.summary?.localizedStandardContains(search) == true
+                            || meeting.transcript.localizedStandardContains(search) else { continue }
+                    row = DraftRow(meeting)
+                }
+                guard file.lastPathComponent == path(row.id).lastPathComponent else {
+                    index.unreadable = true
+                    continue
+                }
+                index.rows.append(row)
+            } catch {
+                index.unreadable = true
+            }
+        }
+        index.rows.sort { $0.startedAt > $1.startedAt }
+        return index
+    }
+
+    func open(_ id: UUID) async throws -> Meeting {
+        let meeting = try JSONDecoder().decode(Meeting.self, from: Data(contentsOf: path(id)))
+        guard meeting.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return meeting
+    }
+
+    func load(onUnreadable: () -> Void = {}) throws -> [Meeting] {
+        try files()
             .compactMap { file -> Meeting? in
                 guard let meeting = try? JSONDecoder().decode(Meeting.self, from: Data(contentsOf: file)) else {
                     onUnreadable()

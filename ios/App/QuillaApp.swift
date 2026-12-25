@@ -97,7 +97,10 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var connection: Connection?
     @State private var hasKey = false
-    @State private var drafts = [Meeting]()
+    @State private var drafts = DraftIndex()
+    @State private var draftQuery = ""
+    @State private var loading = true
+    @State private var opening: UUID?
     @State private var current: Recorder?
     @State private var showSettings = false
     @State private var showLibrary = false
@@ -125,7 +128,6 @@ struct HomeView: View {
                 hasKey = try Keychain.transcriptionKey() != nil
             }
             catch { problem = "Couldn’t open Keychain. Check Settings." }
-            reload()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active, let current, current.phase == .live || current.phase == .finishing {
@@ -140,7 +142,7 @@ struct HomeView: View {
 
     private var home: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            LazyVStack(alignment: .leading, spacing: 24) {
                 HStack {
                     Image("QuillaMark").resizable().frame(width: 28, height: 28)
                         .foregroundStyle(Color.rust).accessibilityHidden(true)
@@ -193,28 +195,76 @@ struct HomeView: View {
                         .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
                     }.buttonStyle(.plain)
                 }
-                if !drafts.isEmpty {
-                    Text("On this iPhone").font(.title3.bold())
-                    ForEach(drafts) { draft in
-                        Button {
-                            current = Recorder(meeting: draft, store: store, mic: DeviceMic())
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(draft.title).font(.headline).foregroundStyle(.primary)
-                                    Text("\(draft.duration)  ·  \(draft.syncPending == true ? "Sync pending" : draft.interrupted ? "Interrupted" : "Not synced")")
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                if !drafts.rows.isEmpty || !draftQuery.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("On this iPhone").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                        HStack {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Search local drafts", text: $draftQuery)
+                                .autocorrectionDisabled()
+                                .submitLabel(.search)
+                            if !draftQuery.isEmpty {
+                                Button("Clear search", systemImage: "xmark.circle.fill") { draftQuery = "" }
+                                    .labelStyle(.iconOnly).foregroundStyle(.secondary)
                             }
-                            .multilineTextAlignment(.leading)
-                            .padding()
-                            .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
-                        }.buttonStyle(.plain)
+                        }
+                        .padding(.horizontal).frame(minHeight: 48)
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
+                if drafts.unreadable { Warning(text: "A local draft couldn’t be read. Its file hasn’t been removed.") }
+                if loading {
+                    ProgressView("Checking drafts…")
+                } else if drafts.rows.isEmpty && !draftQuery.isEmpty {
+                    Text("No matching drafts on this iPhone.").foregroundStyle(.secondary)
+                }
+                ForEach(drafts.rows) { draft in
+                    Button { opening = draft.id } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(draft.title.isEmpty ? "Untitled meeting" : draft.title)
+                                    .font(.headline).foregroundStyle(.primary)
+                                Text(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                Text("\(Meeting.clock(draft.durationMs))  ·  \(draft.syncPending == true ? "Sync pending" : draft.interrupted ? "Interrupted" : "Not synced")")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if opening == draft.id {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .padding()
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain)
+                }
             }.padding(20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: draftQuery) {
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                if !draftQuery.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+                let result = try await store.index(query: draftQuery)
+                if !Task.isCancelled { drafts = result }
+            } catch {
+                if !Task.isCancelled { problem = "Couldn’t read local drafts. Your files haven’t been removed." }
+            }
+        }
+        .task(id: opening) {
+            guard let opening else { return }
+            defer { if self.opening == opening { self.opening = nil } }
+            do {
+                let meeting = try await store.open(opening)
+                guard !Task.isCancelled, current == nil, self.opening == opening else { return }
+                current = Recorder(meeting: meeting, store: store, mic: DeviceMic())
+            } catch {
+                if !Task.isCancelled { problem = "Couldn’t open this draft. Its file hasn’t been removed." }
+            }
         }
     }
 
@@ -232,17 +282,9 @@ struct HomeView: View {
             catch { problem = "Couldn’t remove the local copy." }
             if result == .saved { message = "Saved to your library" }
         }
+        drafts = DraftIndex()
+        draftQuery = ""
         self.current = nil
-        reload()
-    }
-
-    private func reload() {
-        do {
-            drafts = try store.load {
-                problem = "A local draft couldn’t be read. Its file hasn’t been removed."
-            }
-        }
-        catch { problem = "Couldn’t read local drafts. Your files haven’t been removed." }
     }
 }
 
