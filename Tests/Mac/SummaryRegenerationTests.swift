@@ -99,8 +99,8 @@ struct SummaryRegenerationTests {
 
         // The meeting being recorded right now is never a candidate.
         let live = try RecordedMeeting()
-        ActiveCaptures.begin(live.dir)
-        defer { ActiveCaptures.end(live.dir) }
+        let hold = ActiveCaptures.begin(live.dir)
+        defer { hold.end() }
         #expect((try? live.plan()) == nil)
         do {
             _ = try live.plan()
