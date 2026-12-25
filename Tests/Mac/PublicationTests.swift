@@ -70,7 +70,7 @@ private struct Meeting {
     }
 
     func worker(summary: String? = "First note") -> TranscriptionCoordinator {
-        TranscriptionCoordinator(library: library, notesDir: { notes }, summaryDestination: { .xai }) { _, _, _ in
+        TranscriptionCoordinator(library: library, notesDir: { notes }, summaryDestination: { .xai }) { _ in
             guard let summary else { throw URLError(.timedOut) }
             return .init(text: summary, provider: "mock", model: "mock")
         }
@@ -286,7 +286,7 @@ private struct Meeting {
     let meeting = try Meeting(meet: true)
     defer { meeting.remove() }
     let dir = meeting.dir
-    let worker = TranscriptionCoordinator(library: meeting.library, notesDir: { nil }, summaryDestination: { .xai }) { _, _, _ in
+    let worker = TranscriptionCoordinator(library: meeting.library, notesDir: { nil }, summaryDestination: { .xai }) { _ in
         var edits = MeetSpeakers(try Transcript.read(dir))
         edits.names[1] = "Jo"
         try await meeting.library.saveMeetSpeakers(edits, in: dir)
