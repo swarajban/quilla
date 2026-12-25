@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import quill
@@ -62,5 +63,50 @@ struct DictationTests {
         #expect(!notices.joined().contains(secret))
         #expect(notices.first?.contains("HTTP 401") == true)
         #expect(notices.last?.contains("API key") == true)
+    }
+
+    @Test func pasteKeepsWhateverWasOnTheClipboardAndMarksDictationTransient() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("quilla-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let png = NSPasteboard.PasteboardType("public.png")
+        let image = Data([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+        pasteboard.clearContents()
+        let picture = NSPasteboardItem()
+        picture.setData(image, forType: png)
+        let rich = NSPasteboardItem()
+        rich.setString("plain", forType: .string)
+        rich.setData(Data("{\\rtf1 rich}".utf8), forType: .rtf)
+        pasteboard.writeObjects([picture, rich])
+
+        let saved = Paster.replace(pasteboard, with: "Synthetic dictation")
+        let written = try #require(pasteboard.pasteboardItems)
+        #expect(written.count == 1 && pasteboard.string(forType: .string) == "Synthetic dictation")
+        #expect(written[0].types.contains(Paster.transient) && written[0].types.contains(Paster.concealed))
+        #expect(pasteboard.data(forType: png) == nil)
+
+        Paster.restore(saved, to: pasteboard)
+        let restored = try #require(pasteboard.pasteboardItems)
+        #expect(restored.count == 2)
+        #expect(restored[0].data(forType: png) == image && restored[0].string(forType: .string) == nil)
+        #expect(restored[1].string(forType: .string) == "plain")
+        #expect(restored[1].data(forType: .rtf) == Data("{\\rtf1 rich}".utf8))
+        #expect(!restored.contains { $0.types.contains(Paster.transient) })
+
+        // An empty clipboard stays empty rather than keeping the dictation.
+        pasteboard.clearContents()
+        Paster.restore(Paster.replace(pasteboard, with: "Second"), to: pasteboard)
+        #expect(pasteboard.pasteboardItems?.isEmpty != false)
+    }
+
+    @Test func leftoverDictationAudioIsRemovedAtLaunchEvenWithDictationOff() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let stale = tmp.appendingPathComponent("quill-dictation-\(UUID().uuidString).caf")
+        let other = tmp.appendingPathComponent("quill-gap-\(UUID().uuidString).caf")
+        for url in [stale, other] { try Data("synthetic".utf8).write(to: url) }
+        DictationController.sweepStaleAudio(in: tmp)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
     }
 }

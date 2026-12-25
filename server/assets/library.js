@@ -1,4 +1,4 @@
-import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
+import { matchingWords, opensTranscript, prefixes, resultPreview, transcriptMatch } from "./search.js";
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
 import { setupMeetingActions } from "./meeting-actions.js";
@@ -15,6 +15,7 @@ let current, nextOffset, lastDay, searchTimer, noticeTimer, listing, reading;
 let openFirst = false;
 let filters = {};
 let searchAvailableAt = 0;
+let disposeTranscript;
 
 async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -44,7 +45,7 @@ function duration(ms) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 }
 
-function highlight(node) {
+function highlight(node, preferred) {
   const terms = prefixes(input.value);
   if (!terms.length) return;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
@@ -52,13 +53,20 @@ function highlight(node) {
   while (walker.nextNode()) nodes.push(walker.currentNode);
   let remaining = 500;
   for (const text of nodes) {
-    if (!remaining) break;
+    if (!remaining && !preferred) break;
     let end = 0;
     const fragment = document.createDocumentFragment();
-    for (const { index, word } of matchingWords(text.data, terms)) {
-      fragment.append(text.data.slice(end, index), element("mark", word));
+    for (const { index, word, key } of matchingWords(text.data, terms)) {
+      if (!remaining && key !== preferred) continue;
+      const mark = element("mark", word);
+      if (key === preferred) {
+        mark.className = "primary-hit";
+        preferred = undefined;
+      }
+      fragment.append(text.data.slice(end, index), mark);
       end = index + word.length;
-      if (!--remaining) break;
+      if (remaining) remaining--;
+      if (!remaining && !preferred) break;
     }
     if (!end) continue;
     fragment.append(text.data.slice(end));
@@ -82,7 +90,9 @@ function addRow(item) {
   const link = document.createElement("a");
   link.href = `#${item.id}`;
   link.append(element("strong", item.title));
-  if (item.excerpt && item.title !== item.excerpt) link.append(element("p", item.excerpt));
+  if (item.excerpt && item.title !== item.excerpt) {
+    link.append(element("p", resultPreview(item.excerpt, prefixes(input.value))));
+  }
   highlight(link);
   link.append(" ", element("small", `${time.format(started)}  ·  ${duration(item.durationMs)}`));
   results.append(link);
@@ -115,6 +125,8 @@ async function list(offset = 0) {
     nextOffset = page.nextOffset;
     $("#more").hidden = nextOffset === null;
     $("#status").textContent = "";
+    const count = previousCount + page.meetings.length;
+    $("#result-count").textContent = count ? `${count} ${count === 1 ? "meeting" : "meetings"} shown${nextOffset === null ? "" : ". More available."}` : "";
     if (!results.childElementCount) {
       $("#status").textContent = Object.keys(filters).length ? "No matches. Try clearing filters."
         : input.value.trim() ? "No matches. Try another word."
@@ -170,22 +182,32 @@ function copyLink(anchor) {
 
 function switchView(transcript, { target, match } = {}) {
   if (transcript && !$("#words").hasChildNodes()) {
-    renderTranscript($("#words"), current, { target, match, highlight, copyLink });
+    disposeTranscript = renderTranscript($("#words"), current, { target, match, highlight, copyLink });
   }
   $("#summary").setAttribute("aria-pressed", !transcript);
   $("#transcript").setAttribute("aria-pressed", transcript);
   $("#notes").hidden = transcript;
   $("#words").hidden = !transcript;
+  $("#finder").hidden = !transcript || !current.transcript.trim();
   $("#copy").hidden = !(transcript ? current.transcript : current.summary)?.trim();
+  $("#copy").setAttribute("aria-label", transcript ? "Copy transcript" : "Copy summary");
   reader.scrollTop = 0;
   const linked = transcript && $("#words .target");
   if (transcript && target && !linked) {
     notify("Linked passage not found");
   }
-  const first = linked || $(transcript ? "#words mark" : "#notes mark");
+  const first = transcript
+    ? $("#words mark.active") || linked || $("#words mark.primary-hit") || $("#words mark")
+    : $("#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
     first.scrollIntoView({ block: "center" });
   }
+}
+
+function clearTranscript() {
+  disposeTranscript?.();
+  disposeTranscript = undefined;
+  $("#words").replaceChildren();
 }
 
 function markSelection() {
@@ -195,6 +217,7 @@ function markSelection() {
 }
 
 async function select() {
+  clearTranscript();
   actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
@@ -222,7 +245,6 @@ async function select() {
     renderDetails($("#meeting-details"), current, copyText);
     $("#notes").innerHTML = current.html;
     highlight($("#notes"));
-    $("#words").replaceChildren();
     const hasSummary = !!current.summary?.trim();
     $("#summary").disabled = !hasSummary;
     $("#summary").title = hasSummary ? "" : "No summary uploaded";
@@ -245,6 +267,7 @@ async function select() {
 function refresh(delay) {
   listing?.abort();
   reading?.abort();
+  clearTranscript();
   openFirst = false;
   results.replaceChildren();
   results.ariaBusy = "true";
@@ -252,6 +275,7 @@ function refresh(delay) {
   for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, article")) node.hidden = true;
   $("#notice").textContent = "";
   $("#status").textContent = "Searching…";
+  $("#result-count").textContent = "";
   document.body.classList.remove("reading");
   history.replaceState(null, "", "/");
   clearTimeout(searchTimer);
@@ -269,7 +293,6 @@ const actions = setupMeetingActions({
     $("h1").textContent = "";
     $("#meeting-details").replaceChildren();
     $("#notes").replaceChildren();
-    $("#words").replaceChildren();
     refresh(0);
     $("#filters").focus();
     notify("Synced copy deleted");
@@ -291,7 +314,7 @@ results.addEventListener("click", event => {
   }
 });
 window.addEventListener("keydown", event => {
-  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
+  if (event.target.closest("dialog, #finder input") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
     || (event.shiftKey && event.key !== "/")) return;
   if (event.target === input && event.key === "Enter") {
     event.preventDefault();
@@ -329,8 +352,13 @@ window.addEventListener("hashchange", () => {
   if (!location.hash && !wide.matches && document.activeElement !== input) (previous ?? input).focus();
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+function setLibraryRole() {
+  $("#library").setAttribute("role", wide.matches ? "complementary" : "main");
+}
 wide.addEventListener("change", () => {
+  setLibraryRole();
   if (!location.hash) select();
 });
+setLibraryRole();
 if (location.hash) select();
 list();

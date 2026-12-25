@@ -20,7 +20,7 @@ VERSION_LINE = re.compile(r"(?m)^CURRENT_PROJECT_VERSION = [0-9]+$")
 # failed check. First match wins. 90 is a check without a code yet, 91 an unexpected error.
 CODES = (
     (10, "xcodebuild archive failed"), (11, "CI_BUILD_NUMBER"), (12, "Unexpected CI_BUNDLE_ID"),
-    (13, "Unexpected CI_TEAM_ID"), (14, "Missing Quilla.xcconfig"), (15, "exactly one CURRENT_PROJECT_VERSION"),
+    (14, "Missing Quilla.xcconfig"), (15, "exactly one CURRENT_PROJECT_VERSION"),
     (18, "names no App Store export"), (19, "App Store export does not exist"),
     (21, "more than one installer package"), (22, "Installer signature check failed"),
     (23, "Installer is not anchored to Apple"), (24, "not signed for the Mac App Store"),
@@ -97,8 +97,9 @@ def exported(environment):
         return
     check(environment.get("CI_XCODEBUILD_EXIT_CODE") == "0", "xcodebuild archive failed: no export to verify")
     build = build_number(environment)
-    for name, expected in (("CI_BUNDLE_ID", BUNDLE), ("CI_TEAM_ID", verify.TEAM)):
-        check((environment.get(name) or expected) == expected, f"Unexpected {name}")
+    # CI_TEAM_ID is not checked: a real build showed it is not the signing team ID the certificates
+    # carry. The team is verified on the signed installer, app and profile below.
+    check((environment.get("CI_BUNDLE_ID") or BUNDLE) == BUNDLE, "Unexpected CI_BUNDLE_ID")
     location = environment.get("CI_APP_STORE_SIGNED_APP_PATH", "")
     root = Path(location)
     check(location, "CI_APP_STORE_SIGNED_APP_PATH names no App Store export")

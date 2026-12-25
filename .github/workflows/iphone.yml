@@ -6,6 +6,7 @@ on:
       - .github/workflows/iphone.yml
       - .github/workflows/testflight.yml
       - ios/**
+      - macos/ci_scripts/encryption.py
       - '!**.md'
 
 permissions:
@@ -54,6 +55,12 @@ jobs:
             2>&1 | grep -Fx 'Signature=adhoc'
       - name: Check unsigned iPhone release archive
         run: bash ios/archive.sh "$RUNNER_TEMP/Quilla.xcarchive" "$GITHUB_RUN_NUMBER"
+      - name: Inventory the encryption the archived iPhone app and its sources can reach
+        run: |
+          python3 -B macos/ci_scripts/encryption.py "$RUNNER_TEMP/Quilla.xcarchive/Products/Applications/Quilla.app" \
+            --source ios/App --source ios/Core > "$RUNNER_TEMP/encryption.txt"
+          cat "$RUNNER_TEMP/encryption.txt"
+          cat "$RUNNER_TEMP/encryption.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Launch on the fresh iPhone
         run: |
           device=$DEVICE_ID
@@ -66,10 +73,20 @@ jobs:
           kill -0 "${launch##*: }"
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/first-launch.png"
           xcrun simctl terminate "$device" "$bundle"
+      - name: Render iPhone screens when the app provides a render script
+        timeout-minutes: 5
+        run: |
+          mkdir "$RUNNER_TEMP/iphone-renders"
+          if [[ -f ios/render.sh ]]; then
+            bash ios/render.sh "$DEVICE_ID" "$RUNNER_TEMP/iphone-renders"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
         with:
           name: iphone-first-launch
-          path: ${{ runner.temp }}/first-launch.png
+          path: |
+            ${{ runner.temp }}/first-launch.png
+            ${{ runner.temp }}/iphone-renders/*.png
           if-no-files-found: error
           retention-days: 3
       - name: Verify Keychain setup across app launches
