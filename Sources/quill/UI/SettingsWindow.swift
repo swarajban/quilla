@@ -3,6 +3,8 @@ import SwiftUI
 @MainActor
 final class SettingsWindow: NSObject, NSWindowDelegate {
     let rootOverride: Bool
+    /// The folder this launch records into, when it isn't the configured one.
+    var recordingsRoot: URL?
     var canSave: () -> Bool = { false }
     var onSave: () -> Void = {}
     var readMic: () -> String? = { InputDevices.selectedUID }
@@ -22,6 +24,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     environment: ProcessInfo.processInfo.environment, vault: MacKeychain(),
                     sandboxed: MacKeychain.sandboxed)
                 let editor = SettingsEditor(document: document, inputs: InputDevices.inputs(), rootOverride: rootOverride)
+                let root = recordingsRoot ?? Config.resolveRoot(cliOverride: nil)
+                let overridden = rootOverride
+                editor.diagnostics.gather = { await DiagnosticsProbe.facts(root: root, rootOverride: overridden) }
+                editor.diagnostics.usage = { DiagnosticsProbe.usage(root: root) }
                 if let guidance = Config.folders?.guidance {
                     editor.pane = .recording
                     editor.error = guidance
