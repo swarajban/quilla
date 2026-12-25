@@ -3,6 +3,7 @@ import MarkdownIt from "markdown-it";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { auth } from "./auth.js";
+import { downloadLibrary } from "./export.js";
 import { filters, meeting, meetingId, pagination, query } from "./library.js";
 import { mcp } from "./mcp.js";
 import { openAI } from "./openai.js";
@@ -70,6 +71,7 @@ export function createApp(library, env, request = fetch) {
     res.json(item);
   }
   app.post("/owner/list", smallJson, listMeetings);
+  app.post("/owner/export", smallJson, downloadLibrary(library));
   app.post("/owner/read", smallJson, readMeeting);
   app.post("/owner/delete", smallJson, (req, res) => {
     const args = deletion.safeParse(req.body);

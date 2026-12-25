@@ -66,6 +66,10 @@ Use `fly secrets import --app "$APP"` with the updated private file to replace a
 
 **Data care:** meetings and the search index persist until the volume is removed or the records are replaced. This is not end-to-end encryption: treat server, volume, snapshots and backups as sensitive. Monitor volume usage, verify Fly’s snapshot retention, and keep independent encrypted backups. Use SQLite’s online backup API or stop writes and snapshot the whole volume, not just the live `.sqlite` file. Test restoring to a separate volume before relying on backups.
 
+### Portable export
+
+The signed-in owner can `POST /owner/export` with `{}` as JSON from the same origin. Save the resulting `quilla-library.ndjson` on encrypted storage: this is **plaintext**. Each UTF-8 line holds one meeting in `/api/read` format, newest first, including notes and action items but no credentials, rendered HTML, search index or audio. An empty library produces an empty file. Use a streaming download for large libraries. Only one export may run at a time (429 with `Retry-After`); the server releases the snapshot after two minutes or on disconnect. Discard interrupted downloads. Export is not a substitute for a tested volume backup.
+
 ## Recorder API
 
 Send `Authorization: Bearer <device-token>` and `Content-Type: application/json` over HTTPS. No credentials in query strings. `PUT /api/meetings/{id}` uses a stable lowercase UUID, and **replaces** the whole record and its search entry on retry. Last write wins; reuse the same ID when adding a summary. Any 2xx means success (currently 204).

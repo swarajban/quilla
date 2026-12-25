@@ -202,6 +202,81 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(reopened.read(id).transcript, "older client");
 });
 
+test("only an authenticated owner can download portable meeting JSON lines", async t => {
+  const reader = token();
+  const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  for (const headers of [{}, bearer(device), bearer(reader), bearer(agent)]) {
+    assert.equal((await send("/owner/export", { ...headers, origin })).status, 401);
+  }
+  assert.equal((await send("/owner/export", { cookie: session.cookie })).status, 403);
+  assert.equal((await send("/owner/export", session, { id })).status, 400);
+  assert.equal(await (await send("/owner/export", session)).text(), "");
+  const notes = "first\n📌 second";
+  const actionItems = [{ text: "Test" }];
+  const newer = randomUUID();
+  assert.equal((await send(upload, bearer(device), { ...meeting, notes, actionItems })).status, 204);
+  assert.equal((await send(`/api/meetings/${newer}`, bearer(device), {
+    ...meeting, summary: null, startedAt: "2026-06-02T00:00:00Z",
+  })).status, 204);
+  const download = await send("/owner/export", session);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-disposition"), "attachment; filename=quilla-library.ndjson");
+  assert.match(download.headers.get("content-type"), /^application\/x-ndjson/);
+  assert.equal(download.headers.get("cache-control"), "no-store");
+  const lines = (await download.text()).split("\n");
+  assert.equal(lines.pop(), "");
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [
+    { id: newer, ...meeting, summary: null, startedAt: "2026-06-02T00:00:00.000Z", notes: null, actionItems: [] },
+    { id, ...meeting, startedAt: "2026-06-01T09:45:00.125Z", notes, actionItems },
+  ]);
+});
+
+test("a slow export does not open a second snapshot or block owner reads", async t => {
+  const { send, login, library } = await fixture(t);
+  const { promise, resolve } = Promise.withResolvers();
+  const session = await login();
+  library.exportRows = async function* () {
+    yield "{}\n";
+    await promise;
+  };
+  const first = await send("/owner/export", session);
+  try {
+    const busy = await send("/owner/export", session);
+    assert.equal(busy.status, 429);
+    assert.equal(busy.headers.get("retry-after"), "30");
+    assert.equal((await send("/owner/list", session)).status, 200);
+  } finally {
+    resolve();
+    await first.text();
+  }
+  assert.equal(await (await send("/owner/export", session)).text(), "{}\n");
+});
+
+test("disk export sees one snapshot while later writes succeed, including after early cancellation", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-export-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const { library } = await fixture(t, { path: join(dir, "meetings.sqlite") });
+  const newer = randomUUID();
+  library.save(id, meeting);
+  library.save(newer, { ...meeting, startedAt: "2026-06-03T00:00:00.000Z" });
+  const rows = library.exportRows();
+  assert.equal(JSON.parse((await rows.next()).value).id, newer);
+  library.save(id, { ...meeting, title: "Changed" });
+  assert.equal(JSON.parse((await rows.next()).value).title, meeting.title);
+  assert.equal((await rows.next()).done, true);
+  const cancelled = library.exportRows();
+  await cancelled.next();
+  await cancelled.return();
+  assert.equal(library.read(id).title, "Changed");
+  const checkpoint = new DatabaseSync(join(dir, "meetings.sqlite"));
+  try {
+    assert.equal(checkpoint.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get().busy, 0);
+  } finally {
+    checkpoint.close();
+  }
+});
+
 test("fail closed on absent, weak or overlapping credentials, or insecure origin", async t => {
   for (const config of [
     { OWNER_KEY: undefined }, { OWNER_KEY: "password" }, { DEVICE_TOKENS: `${device},` },
