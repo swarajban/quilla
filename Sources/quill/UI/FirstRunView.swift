@@ -45,8 +45,10 @@ struct FirstRunView: View {
                 }
                 if let plan = model.plan {
                     Button("Cancel Import") { model.cancelImport() }.pointingHand()
-                    Button("Import These Settings") { model.applyImport() }.buttonStyle(.borderedProminent)
-                        .tint(Color.clay).pointingHand().disabled(!plan.importsAnything)
+                    Button(!plan.importsAnything && plan.suggestsFolders ? "Use Folder Suggestions" : "Import These Settings") {
+                        model.applyImport()
+                    }.buttonStyle(.borderedProminent).tint(Color.clay).pointingHand()
+                        .disabled(!plan.importsAnything && !plan.suggestsFolders)
                 } else {
                     Button(model.primaryTitle) { model.advance() }.buttonStyle(.borderedProminent).pointingHand()
                         .tint(Color.clay).keyboardShortcut(.defaultAction).disabled(!model.canContinue)
@@ -304,8 +306,8 @@ struct FirstRunView: View {
                 }
             }
             if model.needsRestart {
-                Label(model.relaunch == nil ? "Quit and reopen Quilla to start using the folder you chose."
-                        : "Quilla restarts once to start using the folder you chose.",
+                Label(model.relaunch == nil ? "Quit and reopen Quilla to apply your changes."
+                        : "Quilla will restart once to apply your changes.",
                       systemImage: "arrow.clockwise")
             }
             point("record.circle", "Record a meeting",
