@@ -143,9 +143,6 @@ final class AppController {
     private let start = RecordingStart()
     private var session: RecordingSession?
     private var ticker: Timer?
-    private var checkingSpace = false
-    private var warnedAboutSpace = false
-    private var nextSpaceCheck = ContinuousClock.now
     /// True while the transcription queue has work — dictation stays out of
     /// the way of the meeting pipeline entirely (recording OR processing).
     private var transcriptionActive = false
@@ -367,6 +364,33 @@ final class AppController {
             let result = Result { try newSession.start() }
             Task { @MainActor in
                 self?.didStart(newSession, resumed: resumed, confirmed: confirmed, result: result)
+            }
+        }
+    }
+
+    private var checkingSpace = false
+    private var warnedAboutSpace = false
+    private var nextSpaceCheck = ContinuousClock.now
+
+    private func checkSpace(_ session: RecordingSession) {
+        if !checkingSpace, ContinuousClock.now >= nextSpaceCheck {
+            checkingSpace = true
+            nextSpaceCheck = .now + .seconds(5)
+            Task {
+                defer { checkingSpace = false }
+                let free = await Task.detached(priority: .utility) { TrackStorage.available(at: session.dir) }.value
+                guard self.session === session, let free else { return }
+                if free <= TrackStorage.reserve {
+                    stopSession()
+                    let reason = "Recording stopped because the disk is nearly full. Free space before recording again."
+                    library.failure = reason
+                    notifyUser(title: "quill — low disk space", body: reason)
+                } else if !warnedAboutSpace, free <= TrackStorage.warning {
+                    warnedAboutSpace = true
+                    let warning = "Less than 1 GB free. Clear disk space now to keep recording."
+                    library.failure = warning
+                    notifyUser(title: "quill — low disk space", body: warning)
+                }
             }
         }
     }
@@ -639,29 +663,10 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
+        checkSpace(session)
         if session.writeFailed {
             stopSession()
             return
-        }
-        if !checkingSpace, ContinuousClock.now >= nextSpaceCheck {
-            checkingSpace = true
-            nextSpaceCheck = .now + .seconds(5)
-            Task {
-                defer { checkingSpace = false }
-                let free = await Task.detached(priority: .utility) { TrackStorage.available(at: session.dir) }.value
-                guard self.session === session, let free else { return }
-                if free <= TrackStorage.reserve {
-                    stopSession()
-                    let reason = "Recording stopped because the disk is nearly full. Free space before recording again."
-                    library.failure = reason
-                    notifyUser(title: "quill — low disk space", body: reason)
-                } else if !warnedAboutSpace, free <= TrackStorage.warning {
-                    warnedAboutSpace = true
-                    let warning = "Less than 1 GB free. Clear disk space now to keep recording."
-                    library.failure = warning
-                    notifyUser(title: "quill — low disk space", body: warning)
-                }
-            }
         }
         menuBar.update(
             recording: true,
