@@ -49,20 +49,34 @@ final class StreamingSession: @unchecked Sendable {
         if let jsonl { return jsonl }
         let url = dir.appendingPathComponent("transcript.streaming.jsonl")
         if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
         }
+        // A resumed meeting appends to the earlier leg's log. If that one
+        // ended mid-line, start on a fresh line so the new records parse.
+        let torn = Self.endsMidLine(url)
         jsonl = try? FileHandle(forWritingTo: url)
         _ = try? jsonl?.seekToEnd()
+        if torn { try? jsonl?.write(contentsOf: Data([0x0a])) }
         return jsonl
     }
 
+    static func endsMidLine(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), size > 0, (try? handle.seek(toOffset: size - 1)) != nil,
+              let last = try? handle.read(upToCount: 1) else { return false }
+        return last != Data([0x0a])
+    }
+
+    /// One write per record, so a record is on disk whole or not at all, and
+    /// a failed write (disk full) is an error to skip rather than an
+    /// exception that ends the recording.
     private func append(_ data: Data?) {
         lock.lock()
         defer { lock.unlock() }
         guard !closed, let handle = openLogLocked(), let data
         else { return }
-        handle.write(data)
-        handle.write(Data([0x0a]))
+        try? handle.write(contentsOf: data + [0x0a])
     }
 
     /// Wire a track into the stream. Returns the sink the recorder feeds with
@@ -232,18 +246,57 @@ struct StreamRecord: Codable {
     var finished: Bool?
 }
 
+/// Picks the new words out of each final event of one connection. The
+/// provider restates earlier words in later events, so a word is taken once,
+/// recognized by what it is (text and timing) rather than by where the last
+/// event ended: neighbouring words whose times overlap, zero-length words and
+/// one bad timestamp must not cost a word or stall the stream.
 struct LockedWords {
+    private struct Key: Hashable {
+        let text: String
+        let start: Int
+        let end: Int
+    }
+
     private let scope: UUID?
+    private var seen = Set<Key>()
+    private var recent = [XAIWord]()
+    /// End of the latest word taken, in seconds since this connection opened.
     private(set) var consumedEnd = 0.0
+
+    /// A restated word may come back with its times nudged.
+    static let sameWordSlack = 0.25
+    /// A word this far behind the newest one is a restatement, whatever its times.
+    static let staleAfter = 5.0
 
     init(diarize: Bool) {
         scope = diarize ? UUID() : nil
     }
 
-    mutating func take(_ words: [XAIWord]) -> [TimedWord] {
-        let delta = words.filter { $0.start >= consumedEnd - 0.05 && $0.end > consumedEnd }
-        if let end = delta.lazy.map(\.end).max() { consumedEnd = end }
-        return delta.map { $0.timed(scope: scope) }
+    /// `limit` is how much audio this connection has been sent, in seconds:
+    /// no word can end after it.
+    mutating func take(_ words: [XAIWord], limit: Double? = nil) -> [TimedWord] {
+        var delta = [TimedWord]()
+        let horizon = consumedEnd
+        for word in words {
+            guard word.start.isFinite, word.end.isFinite, word.start >= 0 else { continue }
+            var end = max(word.start, word.end)
+            if let limit, end > max(limit, word.start) { end = max(limit, word.start) }
+            let key = Key(text: word.text, start: Int((word.start * 1000).rounded()), end: Int((end * 1000).rounded()))
+            guard !seen.contains(key), end >= horizon - Self.staleAfter,
+                  !recent.contains(where: {
+                      $0.text == word.text && abs($0.start - word.start) < Self.sameWordSlack
+                          && abs($0.end - end) < Self.sameWordSlack
+                  }) else { continue }
+            seen.insert(key)
+            var timed = word.timed(scope: scope)
+            timed.end = end
+            delta.append(timed)
+            recent.append(XAIWord(text: word.text, start: word.start, end: end, speaker: word.speaker))
+            consumedEnd = max(consumedEnd, end)
+        }
+        if recent.count > 400 { recent.removeFirst(recent.count - 200) }
+        return delta
     }
 }
 
@@ -304,7 +357,13 @@ final class StreamingSttClient: @unchecked Sendable {
     /// new — timestamp-based, robust to either cumulative or windowed events.
     private var lockedWords = LockedWords(diarize: false)
     private var backoff = 1.0
+    /// When the current connection opened. A server that accepts and then
+    /// errors must not reset the backoff and be retried every second.
+    private var liveSince: DispatchTime?
+    static let stableAfter = 30.0
     private var finishing = false
+    /// The provider's final transcript arrived for the last connection.
+    private var completed = false
     /// Resolved when transcript.done arrives — finish() returns immediately
     /// instead of waiting out a fixed grace period.
     private var doneContinuation: CheckedContinuation<Void, Never>?
@@ -385,6 +444,30 @@ final class StreamingSttClient: @unchecked Sendable {
             }
         }
         forceClose(current)
+        // The final transcript never came (timeout, or the send failed): the
+        // words locked so far are still good. Mark what they do not cover as
+        // a gap and the stream as finished, so only that tail is transcribed
+        // again instead of the whole track.
+        closeUnconfirmedTail()
+    }
+
+    /// Sync half of the above (no NSLock across awaits).
+    private func closeUnconfirmedTail() {
+        lock.lock()
+        let unfinished = !completed
+        let tail = unfinished ? Self.tail(base: timeline.base, locked: lockedWords.consumedEnd, position: position) : nil
+        completed = true
+        lock.unlock()
+        if let tail, (tail.upperBound - tail.lowerBound) * Double(sampleRate) >= 1 {
+            onGap(tail.lowerBound, tail.upperBound)
+        }
+        if unfinished { onFinished() }
+    }
+
+    /// The stretch of a live connection's audio that no locked word covers.
+    static func tail(base: Double, locked: Double, position: Double) -> Range<Double>? {
+        let from = base + max(0, locked)
+        return from < position ? from..<position : nil
     }
 
     private func setDoneContinuation(_ cont: CheckedContinuation<Void, Never>) {
@@ -417,12 +500,19 @@ final class StreamingSttClient: @unchecked Sendable {
         let end = position
         let wasClosed = state == .closed
         if current == nil && !wasClosed { state = .closed }
+        // Words were locked earlier and the connection is down at stop: with
+        // the tail recorded as a gap the stream's account of the track is
+        // complete. A track that never connected has no account at all and
+        // stays unfinished, so it is transcribed whole.
+        let accounted = current == nil && everLive && !completed
+        if accounted { completed = true }
         lock.unlock()
         handshake?.cancel()
         // A drop that never reconnected by stop time: the tail is a gap.
         if let from = pendingGap, (end - from) * Double(sampleRate) >= 1 {
             onGap(from, end)
         }
+        if accounted { onFinished() }
         if wasClosed { return nil }
         return current
     }
@@ -501,7 +591,7 @@ final class StreamingSttClient: @unchecked Sendable {
         pendingBytes = 0
         everLive = true
         state = .live
-        backoff = 1.0
+        liveSince = .now()
         // Queue the prefix before unlocking: once the state is .live, send()
         // writes straight to the socket and must not overtake the prefix.
         // Completions run on the delegate queue (this one), so they cannot
@@ -566,10 +656,11 @@ final class StreamingSttClient: @unchecked Sendable {
         lock.lock()
         guard task === connection, state == .live else { lock.unlock(); return }
         let base = timeline.base
-        let delta = lockedWords.take(event.words ?? [])
+        let delta = lockedWords.take(event.words ?? [], limit: position - base)
         let reconnect = done && !finishing
         if done && finishing {
             state = .closed
+            completed = true
             pingTimer?.cancel()
         }
         lock.unlock()
@@ -599,6 +690,8 @@ final class StreamingSttClient: @unchecked Sendable {
             pending.removeAll()
             pendingBytes = 0
         }
+        if let liveSince, Self.stable(since: liveSince) { backoff = 1.0 }
+        liveSince = nil
         let delay = backoff
         backoff = min(backoff * 2, 15)
         lock.unlock()
@@ -610,6 +703,11 @@ final class StreamingSttClient: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.connect()
         }
+    }
+
+    static func stable(since opened: DispatchTime, now: DispatchTime = .now()) -> Bool {
+        now.uptimeNanoseconds >= opened.uptimeNanoseconds
+            && Double(now.uptimeNanoseconds - opened.uptimeNanoseconds) / 1e9 >= stableAfter
     }
 
     /// Ping every 30s so a silently-dead connection (network drop without a
