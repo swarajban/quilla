@@ -73,10 +73,7 @@ actor LibrarySync {
     struct Tracking: Sendable {
         var pending: @Sendable (URL) -> Void = { _ in }
         var settled: @Sendable (URL) -> Void = { _ in }
-        /// The title the app shows for this meeting when it differs from the
-        /// one recorded at the start (a rename, a calendar or generated
-        /// title). Nil keeps the recorded title.
-        var title: @Sendable (URL) -> String? = { _ in nil }
+        var title: @Sendable (URL, Date) -> String? = { _, _ in nil }
     }
 
     /// What to do after one attempt, from its HTTP status (nil: no response).
@@ -206,10 +203,12 @@ actor LibrarySync {
     /// configured: a rename never enrolls or uploads a meeting. One that is
     /// still waiting to upload simply carries its current title when it goes.
     func rename(_ dir: URL, to title: String) {
-        let title = Self.title(title)
-        guard !title.isEmpty, CaptureMarker.state(in: dir) == .clear,
-              LibraryMeeting.resuming(in: dir, config: config()) != nil,
+        guard CaptureMarker.state(in: dir) == .clear,
+              let metadata = try? Metadata.read(dir), metadata.mayUpload,
+              let meeting = metadata.library, meeting.destination == config().destination,
               var receipt = Receipt.read(dir), receipt.state == .synced else { return }
+        let title = Self.title(tracking.title(dir, metadata.started) ?? title)
+        guard !title.isEmpty else { return }
         receipt.title = title
         receipt.failure = nil
         receipt.write(dir)
@@ -287,12 +286,13 @@ actor LibrarySync {
                       let meeting = metadata.library, meeting.destination == baseURL,
                       !publishing.contains(dir.path) else { continue }
                 if receipt.state == .synced, let title = receipt.title {
-                    await sendRename(title, of: meeting, token: token, in: dir, receipt: receipt)
+                    let resolved = tracking.title(dir, metadata.started) ?? title
+                    await sendRename(Self.title(resolved), of: meeting, token: token, in: dir, receipt: receipt)
                     continue
                 }
                 let transcript = try Transcript.read(dir)
                 guard transcript.recordingRevision == metadata.recordingRevision else { continue }
-                let title = tracking.title(dir) ?? meeting.title
+                let title = tracking.title(dir, metadata.started) ?? meeting.title
                 guard let prepared = try Self.request(dir, metadata, meeting, token, transcript, title: title) else {
                     receipt.state = .empty
                     receipt.failure = nil
@@ -329,7 +329,7 @@ actor LibrarySync {
         guard let request = try? Self.rename(meeting, token, title) else { return }
         let status = try? await send(request)
         guard var current = Receipt.read(dir), current.revision == receipt.revision, current.state == .synced else { return }
-        guard current.title == title else {
+        guard current.title == receipt.title else {
             // Renamed again while this one was in flight.
             if !queue.contains(dir) { queue.append(dir) }
             return

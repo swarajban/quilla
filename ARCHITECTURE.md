@@ -13,6 +13,8 @@ flowchart LR
     coordinator --> folder[("Meeting folder")]
     summarizer --> folder
     folder --> library["MeetingLibrary and reader"]
+    library --> ask["Ask (explicit question)"]
+    folder --> local["Local MCP (explicit client)"]
     folder --> sync["LibrarySync (opt in)"]
   end
   subgraph Phone["iPhone app (ios)"]
@@ -25,12 +27,13 @@ flowchart LR
   end
   coordinator -- "audio" --> stt["Transcription provider"]
   summarizer -- "text" --> llm["Summary provider"]
+  ask -- "permitted text" --> llm
   recorder -- "audio" --> stt
   sync -- "text" --> api
   drafts -- "text" --> api
 ```
 
-Audio goes only to the transcription provider the user configured. Text goes only to the configured summary provider and, when library sync is on, to the user's own library. The library server never receives audio, provider keys or local paths.
+The recorder sends audio to the selected transcription provider, not the library server. Summaries and Ask use the selected summary provider. Library sync is opt-in and sends text, not audio, provider keys or local paths. Manual exports, trusted hooks and [local MCP clients](docs/local-mcp.md) are separate destinations; a client can forward text outside this Mac.
 
 ## Mac app
 
@@ -43,12 +46,15 @@ One Swift 6 executable target, `quill`, for macOS 15 and later. It ships two way
 |---|---|---|
 | Entry and app glue | `Quill.swift` | Commands (`run`, `doctor`, `install`), `AppController`: the one place that starts and stops recordings and wires menu bar, library, dictation and transcription together |
 | Audio | `Audio/` | Microphone (`AVAudioEngine`) and system audio (Core Audio process tap) as two CAF tracks; input device listing |
-| Recording | `RecordingSession.swift`, `CaptureMarker.swift` | One recording's tracks, pinned policy and `capture.json` marker for interrupted captures |
+| Recording | `Recording/`, `RecordingSession.swift`, `CaptureMarker.swift`, `MeetingRecovery.swift` | One recording's tracks, status, shortcuts, pinned policy and interruption recovery |
+| Notes | `Notes/`, `UI/NotesEditor.swift` | Timestamped user edits, delayed saves and preservation of external edits |
+| Ask and policy | `Ask/`, `MeetingPolicy.swift`, `UI/AskPanel.swift` | Eligible meetings, consent, retrieval, provider requests, saved answers and citations |
+| Local MCP | `MCP/` | Read-only stdio tools over a selected local folder, separate from the hosted MCP endpoint |
 | Transcription | `Transcription/` | Engines (xAI speech-to-text, local Parakeet), live streaming, the background queue that turns audio into `transcript.json`, Meet speaker names |
 | Summaries | `Summarization/` | Prompt, provider clients (xAI, Anthropic), `summary.md` and `summary.json` |
 | Dictation | `Dictation/` | Push-to-talk hotkey, streaming dictation, paste |
 | Meeting detection | `MeetingDetection/` | Microphone-in-use hint that offers to record |
-| Library and reader | `UI/MeetingLibrary.swift`, `UI/LibraryView.swift`, `UI/MeetingReader.swift`, `UI/MeetSpeakerEditor.swift` | Reading meeting folders, search, the window that lists and shows meetings |
+| Library and reader | `Library/`, `UI/MeetingLibrary.swift`, `UI/LibraryView.swift`, `UI/MeetingReader.swift`, `UI/Reader*.swift`, `UI/MeetSpeakerEditor.swift` | Folder listing, cached search, command palette, playback, speaker review and export |
 | Recording UI | `UI/MenuBarController.swift`, `UI/RecordingPrompt.swift`, `UI/LiveTranscriptPanel.swift`, `UI/MacApplication.swift` | Menu bar item, record prompt, live transcript, app delegate and menus |
 | Settings and first run | `UI/SettingsView.swift`, `UI/SettingsWindow.swift`, `SettingsDocument.swift`, `SettingsFile.swift`, `Config.swift`, `MacAccess.swift`, `Doctor.swift`, `Install.swift` | `~/.config/quill/config.json`, Keychain credentials, sandbox folder access, permission checks, login item |
 | Library sync | `LibrarySync.swift` | Opt-in upload of finished meetings' text to the user's library |
@@ -56,7 +62,7 @@ One Swift 6 executable target, `quill`, for macOS 15 and later. It ships two way
 
 ### A meeting on disk
 
-Each recording is one folder under the recordings root (default `~/Recordings`). The folder is the database: there is no index and no import. Existing folders must keep working untouched, so new data is always an additive sidecar file.
+Each recording is one folder under the recordings root (default `~/Recordings` in the local build). The folder is authoritative. `LibraryIndex` stores a rebuildable SQLite full-text cache under the user's caches directory, outside the recordings root. Treat it as private meeting text. Indexing does not rewrite the source files.
 
 | File | Written by | Holds |
 |---|---|---|
@@ -68,8 +74,12 @@ Each recording is one folder under the recordings root (default `~/Recordings`).
 | `transcript.previous.json` | Transcription | The prior revision kept while a Meet transcript is rebuilt |
 | `summary.md`, `summary.json` | Summaries | The summary and its provenance |
 | `library-sync.json` | Library sync | Upload state for an enrolled meeting |
+| `user.json`, `context.json`, `insights.json` | Library, calendar, summaries respectively | Title and pin overrides, event context, generated title and actions |
+| `notes.md` | Notes | User-authored notes, not the summary mirror |
+| `chat.json` | Ask | This meeting’s conversation; library-wide history lives separately under `ask/library.json` beside the configuration |
+| `consent.json` | Meeting policy | Explicit processing permissions for older meetings |
 
-Sidecar names reserved for work in progress, one owner each, so features do not collide: `user.json` (user title and pin), `notes.md` (the user's own notes), `insights.json` (AI title and action items), `context.json` (calendar title and participants), `chat.json` (saved Ask conversation). The displayed title is the first present of: user title, calendar title, AI title, then the folder name or time.
+`MeetingTitle` resolves a user rename or name supplied at recording, calendar title, generated title, then folder or time. Sync excludes calendar-derived titles. The root `.quilla-work.json` tracks unfinished work by installation, not a backlog to process from every folder.
 
 ### Rules every Mac change keeps
 
@@ -102,14 +112,14 @@ Sidecar names reserved for work in progress, one owner each, so features do not 
 |---|---|---|
 | `Sources/**`, `Tests/**`, `Package.*`, `macos/**`, the packaging files under `bin/` | **Mac** (`.github/workflows/mac.yml`): one job. App steps build and test `quill` and drive the real AppKit window, Settings and Keychain; distribution steps run the verifier tests, Xcode product discovery, an unsigned archive and the installer rehearsal. Each group runs only when its files changed | one hosted Mac |
 | `ios/**` | **iPhone** (`iphone.yml`): core tests on Linux first, then simulator build, unsigned archive, encryption inventory, first launch, optional `ios/render.sh` screenshots and the UI test | Linux, then one hosted Mac |
-| `server/**` | **Server** (`server.yml`): locked install, parse check, tests | Linux |
+| `server/**` | **Server** (`server.yml`): locked install, parse check, tests and browser checks | Linux |
 | only `*.md` | nothing | |
 
-Hosted Macs are scarce and arrive unpredictably, so validate on Linux before pushing. When GitHub cancels a Mac job before a runner arrives, `retry.yml` reruns it, up to twice.
+Mac PRs keep product discovery and the staged rehearsal for app-source changes. The extra direct archive runs for project, package, icon or workflow changes. Master pushes touching Mac sources or tests run app checks and capture PNGs without cancelling the active master run. `retry.yml` retries eligible runnerless capacity cancellations up to twice while the branch head still matches.
 
 ```sh
 bin/check            # everything this machine can run: server, release tooling, iPhone core, Mac on macOS
 bin/check server ios # or name the checks
 ```
 
-Releases are built by Apple, not by a laptop. A tag starting `quilla-mac-build-` starts an Xcode Cloud archive of `QuillaMac`; `macos/ci_scripts` stamps Apple's build number, then verifies the signed installer and app and inventories their encryption inside that build ([details](macos/README.md#xcode-cloud-hooks)). The iPhone build uploads through the manual, approval-gated `testflight.yml` workflow, which runs the same encryption inventory on the archive before signing. The inventory fails any build whose app reaches beyond operating-system encryption, because the export-compliance answer depends on it. The server deploys to Fly by hand. Nothing deploys on merge.
+A `quilla-mac-build-` tag starts an Xcode Cloud archive of `QuillaMac`. The hooks run headless Swift tests and probes before stamping Apple's build number, then verify the signed installer, app, profile and encryption inventory ([failure codes](macos/README.md#xcode-cloud-hooks)). The manual, approval-gated iPhone `testflight.yml` workflow inventories the archive before signing. The inventory flags changes for review; it does not make an export-compliance declaration. The server deploys to Fly by hand. Nothing deploys on merge.

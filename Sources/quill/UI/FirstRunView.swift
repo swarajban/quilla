@@ -45,8 +45,10 @@ struct FirstRunView: View {
                 }
                 if let plan = model.plan {
                     Button("Cancel Import") { model.cancelImport() }.pointingHand()
-                    Button("Import These Settings") { model.applyImport() }.buttonStyle(.borderedProminent)
-                        .tint(Color.clay).pointingHand().disabled(!plan.importsAnything)
+                    Button(!plan.importsAnything && plan.suggestsFolders ? "Use Folder Suggestions" : "Import These Settings") {
+                        model.applyImport()
+                    }.buttonStyle(.borderedProminent).tint(Color.clay).pointingHand()
+                        .disabled(!plan.importsAnything && !plan.suggestsFolders)
                 } else {
                     Button(model.primaryTitle) { model.advance() }.buttonStyle(.borderedProminent).pointingHand()
                         .tint(Color.clay).keyboardShortcut(.defaultAction).disabled(!model.canContinue)
@@ -304,8 +306,8 @@ struct FirstRunView: View {
                 }
             }
             if model.needsRestart {
-                Label(model.relaunch == nil ? "Quit and reopen Quilla to start using the folder you chose."
-                        : "Quilla restarts once to start using the folder you chose.",
+                Label(model.relaunch == nil ? "Quit and reopen Quilla to apply your changes."
+                        : "Quilla will restart once to apply your changes.",
                       systemImage: "arrow.clockwise")
             }
             point("record.circle", "Record a meeting",
@@ -324,12 +326,16 @@ final class FirstRunWindow: NSObject, NSWindowDelegate {
     private(set) var model: FirstRunModel?
 
     private var pending = false
+    private(set) var renewalWarning: String?
 
     /// Decide at launch whether setup should open by itself. The window is
     /// shown from `didLaunch`, after the library, so it ends up in front.
     static func openAtLaunch(hidden: Bool, canSave: @escaping () -> Bool) {
         shared.canSave = canSave
-        if let folders = Config.folders { SettingsFile.renewStaleBookmarks(at: Config.path, folders: folders) }
+        if let folders = Config.folders, folders.stale,
+           !SettingsFile.renewStaleBookmarks(at: Config.path, folders: folders) {
+            shared.renewalWarning = "Folder access works for this launch, but Quilla couldn’t renew it. Choose the folder again in Settings → Recording, then restart."
+        }
         shared.pending = FirstRunProgress(defaults: .standard)
             .opensAtLaunch(config: Config.current().state, hidden: hidden)
     }

@@ -90,6 +90,10 @@ enum MeetingRecovery {
         guard let candidate = candidate(dir) else { throw Failure.notRecoverable }
         var marker: CaptureMarker?
         if case .interrupted(let found) = CaptureMarker.state(in: dir) { marker = found }
+        if let pins = marker?.pins {
+            guard TranscriptionPolicy(rawValue: pins.audio) != nil, SummaryDestination(rawValue: pins.text) != nil
+            else { throw Failure.notRecoverable }
+        }
         let live = liveWords(in: dir).filter { candidate.audio.contains($0.key) }
         let spoken = live.values.flatMap { $0.words.map(\.end) + $0.gaps.map(\.to) }.max() ?? 0
         var lengths = [String: Double]()
@@ -138,12 +142,13 @@ enum MeetingRecovery {
         ]
         if meet { meta["google_meet"] = true }
         if let marker { meta["recordingRevision"] = marker.revision.uuidString }
+        if let pins = marker?.pins {
+            meta["transcription_policy"] = pins.audio
+            meta["summary_destination"] = pins.text
+        }
         let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
+        guard WorkLedger.finish(.transcript, for: dir) else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: dir.appendingPathComponent("meta.json"), options: .withoutOverwriting)
-        // The capture that crashed here was listed as this install's work.
-        // What exists now is a recovered meeting with no pins: it is never
-        // processed automatically, only when the person asks and confirms.
-        WorkLedger.finish(.transcript, for: dir)
         log(dir, outcome.wroteTranscript
             ? "recovered on this Mac from the live transcript: \(outcome.segments) segments, about \(outcome.untranscribedSeconds)s of audio not transcribed"
             : "recovered meeting details on this Mac; audio not transcribed")

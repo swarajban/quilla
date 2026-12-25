@@ -170,8 +170,8 @@ struct PlayerBar: View {
         .onKeyPress(.space) { key { player.toggle() } }
         .onKeyPress(.leftArrow) { key { player.skip(-10) } }
         .onKeyPress(.rightArrow) { key { player.skip(10) } }
-        .onChange(of: player.jumps) { old, new in
-            if new > old { listening = true }
+        .onChange(of: player.jumps, initial: true) {
+            if player.takeKeyboardRequest() { listening = true }
         }
         .onAppear { PlaybackCommands.shared.install(for: player) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in

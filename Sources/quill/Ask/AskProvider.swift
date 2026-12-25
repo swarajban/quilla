@@ -18,6 +18,7 @@ struct AskProvider: AskAnswering {
     var configuration: @Sendable () -> URLSessionConfiguration = { HTTPClient.session().configuration }
 
     func request(_ packet: AskPacket) throws -> URLRequest {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         let messages = packet.messages.map { ["role": $0.role.rawValue, "content": $0.text] }
         var body: [String: Any] = ["model": model, "max_tokens": AskBudget.answer, "stream": true]
         var request: URLRequest

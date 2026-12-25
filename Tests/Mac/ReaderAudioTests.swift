@@ -199,6 +199,99 @@ private let twoLegLengths = ["mic.caf": 60.0, "system.caf": 60.5, "mic.r1.caf": 
     #expect(!half.player.playing && half.player.position == 5)
 }
 
+@Test func findStepsThroughMatchingTurnsAndVoicesKeepTheirColours() {
+    func turn(_ speaker: String, _ text: String) -> Transcript.Segment {
+        .init(speaker: speaker, start_ms: 0, end_ms: 1, text: text)
+    }
+    let segments = [turn("me", "Can we walk through the courtyard?"), turn("Speaker 1", "We measured it yesterday."),
+                    turn("Lee", "That keeps the projector clear."), turn("me", "Great, the café terrace too."),
+                    turn("Speaker 1", "Dusk works."), turn("them", "Agreed.")]
+    #expect(TranscriptFind.matches("", in: segments).isEmpty)
+    #expect(TranscriptFind.matches("the", in: segments) == [0, 2, 3, 5])
+    #expect(TranscriptFind.matches("CAFE", in: segments) == [3])
+    #expect(TranscriptFind.matches("speaker 1", in: segments) == [1, 4])
+    #expect(TranscriptFind.matches("you", in: segments) == [0, 3])
+    #expect(TranscriptFind.matches("zebra", in: segments).isEmpty)
+    #expect(TranscriptFind.voices(in: segments) == ["Speaker 1": 0, "Lee": 1, "them": 2])
+    #expect(TranscriptFind.voices(in: []).isEmpty)
+}
+
+@Test func findStaysQuickOnAThreeHourTranscript() {
+    let words = ["We measured it yesterday and the screen fits along the brick wall with a wide aisle.",
+                 "That also keeps the projector out of the tree canopy. I can check the sight lines on Thursday.",
+                 "Great. Let’s hold the first two rows for accessible seating. What about timing?"]
+    let segments: [Transcript.Segment] = (0..<6000).map {
+        .init(speaker: ["me", "Speaker 1", "Speaker 2", "Lee"][$0 % 4], start_ms: $0 * 1800, end_ms: $0 * 1800 + 1500, text: words[$0 % 3])
+    }
+    let clock = ContinuousClock()
+    var found = 0, voices = 0, turn = 0
+    let finding = clock.measure { for _ in 0..<10 { found = TranscriptFind.matches("sight lines", in: segments).count } }
+    let colouring = clock.measure { for _ in 0..<10 { voices = TranscriptFind.voices(in: segments).count } }
+    let reach = AudioTimeline.reach(of: segments)
+    let locating = clock.measure {
+        for ms in stride(from: 0, to: 10_800_000, by: 100) { turn = AudioTimeline.turn(at: ms, in: segments, reach: reach) ?? 0 }
+    }
+    print("find: 6000 turns, one keystroke \(finding / 10), speaker colours \(colouring / 10), 3 hours of playback ticks \(locating)")
+    #expect(found == 2000 && voices == 3 && turn == 5999)
+    #expect(finding < .seconds(2) && colouring < .seconds(1) && locating < .seconds(2))
+}
+
+@MainActor @Test func playbackKeyboardRequestSurvivesMountButNotRemountOrMeetingChange() async {
+    let deck = await Deck([("mic.caf", "me", 0)], lengths: ["mic.caf": 40])
+    let player = deck.player
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 5)
+    #expect(player.takeKeyboardRequest())
+    #expect(!player.takeKeyboardRequest())
+    player.reveal(turn: 1, at: 8_000, in: deck.dir)
+    #expect(!player.takeKeyboardRequest())
+    player.play(from: 12)
+    player.skip(10)
+    #expect(player.takeKeyboardRequest())
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 3)
+    await player.load(deck.dir.appendingPathComponent("other"))
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 5)
+    #expect(player.takeKeyboardRequest())
+}
+
+@MainActor @Test func revealMarksATurnWhetherOrNotTheMeetingHasOpened() async {
+    let segments: [Transcript.Segment] = (0..<20).map {
+        .init(speaker: $0.isMultiple(of: 2) ? "me" : "them", start_ms: $0 * 2000, end_ms: $0 * 2000 + 1500, text: "turn")
+    }
+    let deck = await Deck([("mic.caf", "me", 0)], lengths: ["mic.caf": 40])
+    let player = deck.player
+    player.segments = segments
+    #expect(player.spotlight == nil && player.reveals == 0)
+    player.reveal(turn: 7, at: 14_000, in: deck.dir)
+    #expect(player.spotlight == 7 && player.reveals == 1 && player.position == 14 && player.turn == 7)
+    #expect(player.jumps == 0 && !player.playing && deck.opened.isEmpty)
+    player.reveal(turn: 7, at: 14_000, in: deck.dir)
+    #expect(player.reveals == 2)
+    player.play()
+    #expect(player.spotlight == nil && player.playing && deck.voices["mic.caf"]?.currentTime == 14)
+    player.reveal(turn: 3, at: 6_000, in: deck.dir)
+    #expect(player.playing && player.position == 6 && deck.voices["mic.caf"]?.currentTime == 6 && player.spotlight == 3)
+    player.pause()
+
+    let other = URL(fileURLWithPath: "/tmp/quilla-reader-audio-next", isDirectory: true)
+    player.reveal(turn: 9, at: 18_000, in: other)
+    #expect(player.spotlight == 3 && player.position == 6)
+    await player.load(other)
+    player.segments = segments
+    #expect(player.spotlight == 9 && player.position == 18 && player.turn == 9 && player.jumps == 0)
+    await player.load(deck.dir)
+    #expect(player.spotlight == nil && player.position == 0 && player.turn == nil)
+
+    let silent = MeetingPlayer(measure: { _ in AudioTimeline() }, open: { _ in nil })
+    await silent.load(other)
+    silent.reveal(turn: 4, at: 8_000, in: other)
+    #expect(silent.spotlight == 4 && silent.reveals == 1 && silent.position == 0 && silent.turn == nil && !silent.available)
+    silent.unload(other)
+    #expect(silent.spotlight == nil)
+}
+
 #if canImport(AppKit)
 private func contents(_ dir: URL) throws -> [String: Data] {
     var files = [String: Data]()
@@ -366,6 +459,15 @@ private func contents(_ dir: URL) throws -> [String: Data] {
     try await render("playback-transcript-light")
     try await render("playback-transcript-dark", dark: true)
     try await render("playback-compact-light", small: true)
+    library.find = "the"
+    try await render("find-steps-light")
+    try await render("find-steps-dark", dark: true, small: true)
+    library.find = "no such words"
+    try await render("find-none-light", small: true)
+    library.find = ""
+    player.reveal(turn: 4, at: 49_000, in: dir)
+    try await settle { player.turn == 4 && player.spotlight == 4 }
+    #expect(player.position == 49 && !player.playing)
     library.startingDir = fixture.root.appendingPathComponent("starting")
     try await settle { player.held }
     try await render("playback-held-dark", dark: true, small: true)
