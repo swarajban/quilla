@@ -141,6 +141,8 @@ final class AppController {
     private let transcription = TranscriptionCoordinator()
     private let dictation = DictationController()
     private let start = RecordingStart()
+    private let hotKey = GlobalHotKey()
+    private var hotKeyRegistered = true
     private var session: RecordingSession?
     /// The one description of the recorder that the menu bar shows.
     private var status = RecorderStatus() {
@@ -262,6 +264,13 @@ final class AppController {
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
+        hotKey.pressed = { [weak self] in self?.shortcutPressed() }
+        hotKeyRegistered = hotKey.use(RecordShortcut.chosen)
+        menuBar.shortcut = { [weak self] in (RecordShortcut.chosen, self?.hotKeyRegistered ?? true) }
+        menuBar.onShortcut = { [weak self] choice in
+            RecordShortcut.chosen = choice
+            self?.hotKeyRegistered = self?.hotKey.use(choice) ?? true
+        }
         // Optional features (calendar, templates) install their recording
         // hooks and notification actions here, one line each.
 
@@ -385,6 +394,13 @@ final class AppController {
             RecordingStart.separatesMeetSpeakers = options.meet
             self.startSession(name: name.isEmpty ? nil : name, meet: options.meet, template: options.template)
         }
+    }
+
+    /// The global shortcut: stop the recording in progress, or start one at
+    /// once. It never opens a panel, because another app is in front.
+    private func shortcutPressed() {
+        guard !starting else { return }
+        if session == nil { startNow() } else { stopSession() }
     }
 
     /// One keystroke: record at once with the microphone and Google Meet
