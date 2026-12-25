@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import Foundation
+import Synchronization
 
 /// Detects other processes with live audio input — the calendar-free signal
 /// that a meeting is probably happening (Zoom/Teams/Meet-in-browser/… hold
@@ -91,13 +92,19 @@ enum MicActivityMonitor {
         return path.isEmpty ? nil : path
     }
 
+    /// Names already worked out for processes still holding input, so a
+    /// nameless daemon is asked about once, not on every poll.
+    private static let known = Mutex([pid_t: String?]())
+
     /// Candidate meeting apps: processes with live input that resolve to a
     /// user-facing app name. Daemons without one (corespeechd's Hey Siri
     /// spotting, audio drivers) can't announce a meeting by themselves.
+    /// Naming a helper runs `ps`, so call this off the main thread.
     static func meetingAppsUsingInput() -> [(pid: pid_t, name: String)] {
-        otherProcessesUsingInput().compactMap { pid in
-            guard let name = appName(for: pid) else { return nil }
-            return (pid, name)
-        }
+        let pids = otherProcessesUsingInput()
+        var names = known.withLock { $0 }.filter { pids.contains($0.key) }
+        for pid in pids where names[pid] == nil { names[pid] = .some(appName(for: pid)) }
+        known.withLock { [names] in $0 = names }
+        return pids.compactMap { pid in (names[pid] ?? nil).map { (pid, $0) } }
     }
 }

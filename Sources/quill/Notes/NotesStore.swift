@@ -21,7 +21,7 @@ final class NotesStore {
 
     @ObservationIgnored private var known: Data?
     @ObservationIgnored private var dirtySince: Date?
-    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private(set) var pending: Task<Void, Never>?
 
     static let pause: Duration = .milliseconds(800)
     static let longestUnsaved: TimeInterval = 5
@@ -74,9 +74,13 @@ final class NotesStore {
             return
         }
         if dirtySince == nil { dirtySince = now }
-        // The task keeps the store alive until the edit is on disk.
+        let deadline = ContinuousClock.now + Self.pause
         pending = Task {
-            guard (try? await Task.sleep(for: Self.pause)) != nil else { return }
+            if ContinuousClock.now < deadline {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
             flush()
         }
     }
