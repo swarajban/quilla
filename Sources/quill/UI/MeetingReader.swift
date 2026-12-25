@@ -35,7 +35,7 @@ struct MeetingReader: View {
                         .foregroundStyle(Color.rust).padding(.top, 12)
                 }
                 if notes {
-                    NotesPane(dir: meeting.id).padding(.leading, 8 - inset).padding(.top, 8)
+                    NotesPane(dir: meeting.id, editable: !library.readOnly).padding(.leading, 8 - inset).padding(.top, 8)
                 } else if transcript {
                     transcriptView
                 } else if let document, !document.summary.isEmpty {

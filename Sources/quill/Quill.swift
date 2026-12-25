@@ -229,6 +229,7 @@ final class AppController {
             }
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
+        LiveSignals.shared.keepRecording = { [weak self] in self?.keepRecording() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -524,6 +525,7 @@ final class AppController {
         microphoneMeter.update(peak: session.mic.level.take())
         systemMeter.update(peak: session.system.level.take())
         menuBar.showLevels(microphone: microphoneMeter.value, system: systemMeter.value)
+        (LiveSignals.shared.microphone, LiveSignals.shared.system) = (microphoneMeter.value, systemMeter.value)
     }
 
     /// Bring one meeting forward in the library, as a notification click asks.
@@ -700,6 +702,7 @@ final class AppController {
         menuBar.setBlinking(state != .speaking)
         status.quiet = state != .speaking
         status.stopsIn = countdown
+        LiveSignals.shared.stopsIn = countdown
         library.live?.quiet = state != .speaking
     }
 
@@ -707,7 +710,7 @@ final class AppController {
     private func keepRecording() {
         guard session != nil else { return }
         silence.kept = true
-        (status.stopsIn, silenceWarned) = (nil, false)
+        (status.stopsIn, silenceWarned, LiveSignals.shared.stopsIn) = (nil, false, nil)
     }
 
     private func stopSession() {
@@ -729,6 +732,7 @@ final class AppController {
         levelTimer = nil
         (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
         menuBar.showLevels(microphone: 0, system: 0)
+        LiveSignals.shared.reset()
         menuBar.setBlinking(false)
         (status.stream, status.quiet, status.stopsIn) = (nil, false, nil)
         status.phase = saved ? .finishing : .idle

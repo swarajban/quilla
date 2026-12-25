@@ -15,5 +15,7 @@ import Testing
     }
     for stream in [nil, "live", "reconnecting…"] {
         #expect(LiveStatus(stream: stream, quiet: true).text == "Quiet for a while")
+        #expect(LiveStatus(stream: stream, quiet: true, stopsIn: 45).text == "Stopping in 0:45")
     }
+    #expect(LiveStatus(stream: "live", quiet: true, stopsIn: 45).tone == .attention)
 }

@@ -81,6 +81,7 @@ struct NotesEditor: NSViewRepresentable {
     /// when notes are reloaded from disk.
     let text: String
     var focused = false
+    var editable = true
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var store: NotesStore
@@ -178,7 +179,7 @@ struct NotesEditor: NSViewRepresentable {
             view.needsDisplay = true
         }
         view.stamps = store.notes.lines.map(\.at)
-        view.isEditable = !store.unavailable
+        view.isEditable = editable && !store.unavailable
     }
 }
 
@@ -187,10 +188,14 @@ struct NotesEditor: NSViewRepresentable {
 struct NotesPane: View {
     @State private var store: NotesStore
     private let focused: Bool
+    private let editable: Bool
 
-    init(dir: URL, focused: Bool = false) {
+    /// `editable` is false when the library is open for browsing only:
+    /// the notes can be read and copied, and nothing is written.
+    init(dir: URL, focused: Bool = false, editable: Bool = true) {
         _store = State(initialValue: NotesStore.store(for: dir))
         self.focused = focused
+        self.editable = editable
     }
 
     var body: some View {
@@ -199,7 +204,7 @@ struct NotesPane: View {
                 notice("notes.md in this meeting’s folder can’t be opened as a text file, so Quilla is leaving it untouched.")
                 Spacer(minLength: 0)
             } else {
-                NotesEditor(store: store, text: store.notes.text, focused: focused)
+                NotesEditor(store: store, text: store.notes.text, focused: focused, editable: editable)
                 if store.tooLong {
                     notice("These notes are longer than Quilla saves (1 MB). Everything up to that point is saved; shorten them to save the rest.")
                 } else if store.saveFailed {
