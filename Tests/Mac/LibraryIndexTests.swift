@@ -119,10 +119,59 @@ private func tree(_ root: URL) throws -> [String: Data] {
     #expect(try await index.sync(list))
     #expect(try await index.search("budget").isEmpty)
 
+    let stale = fixture.root.appendingPathComponent(".cache/0ld.sqlite"), recent = fixture.root.appendingPathComponent(".cache/n3w.sqlite-wal")
+    for file in [stale, recent] { try Data("other folder".utf8).write(to: file) }
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -40 * 86_400)], ofItemAtPath: stale.path)
     let reopened = try open(fixture)
+    #expect(!FileManager.default.fileExists(atPath: stale.path) && FileManager.default.fileExists(atPath: recent.path))
     #expect(await reopened.populated)
     #expect(try await !reopened.sync(list))
     #expect(try await reopened.search("canopy").count == 1)
+    try await reopened.reset()
+    #expect(await !reopened.populated)
+    #expect(try await reopened.search("canopy").isEmpty)
+    #expect(try await reopened.previews().isEmpty)
+    #expect(try await reopened.sync(list))
+    #expect(try await reopened.search("canopy").count == 1)
+    // Rebuilding reads the library again and still writes nothing into it.
+    let expected = Set(before.keys.filter { !$0.contains(empty.lastPathComponent) })
+        .union([signage.appendingPathComponent("notes.md").path, signage.appendingPathComponent(MeetingSidecar.user).path])
+    #expect(try Set(tree(fixture.root).keys) == expected)
+}
+
+@Test func removedMeetingsLeaveNoWordsBehind() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let kept = try fixture.add("Lighting review")
+    try fixture.save(turns, in: kept)
+    let gone = try fixture.add("Board prep", 4)
+    let secret = "zeppelinquartz"
+    try fixture.save((0..<400).map { .init(speaker: "me", start_ms: $0 * 1000, end_ms: $0 * 1000 + 900, text: "The \(secret) budget line \($0) stays private.") }, in: gone)
+    try "## Summary\nAbout the \(secret) budget.".write(to: gone.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
+    var list = try await LocalMeeting.scan(fixture.root)
+    let index = try open(fixture)
+    #expect(try await index.sync(list))
+    #expect(try await index.search(secret).count == 1)
+    func traces() throws -> Int {
+        var found = 0
+        for suffix in ["", "-wal"] {
+            guard let data = FileManager.default.contents(atPath: fixture.root.appendingPathComponent(".cache/index.sqlite\(suffix)").path)
+            else { continue }
+            var from = data.startIndex
+            while let hit = data.range(of: Data(secret.utf8), in: from..<data.endIndex) {
+                found += 1
+                from = hit.upperBound
+            }
+        }
+        return found
+    }
+    #expect(try traces() > 400)
+    try FileManager.default.removeItem(at: gone)
+    list = try await LocalMeeting.scan(fixture.root)
+    #expect(try await index.sync(list))
+    #expect(try await index.search(secret).isEmpty)
+    #expect(try await index.search("canopy").count == 1)
+    #expect(try traces() == 0)
 }
 
 @Test func indexRecoversAndCancels() async throws {
@@ -203,8 +252,19 @@ private func tree(_ root: URL) throws -> [String: Data] {
     library.query = "y"
     #expect(library.results.map(\.id) == [cinema] && library.matches[cinema] == .title)
 
+    // An AI title never replaces a name that was typed; it shows at once for a meeting that has none.
     try Data(#"{"title":"Lighting plan"}"#.utf8).write(to: budget.appendingPathComponent(MeetingSidecar.insights))
     library.outputChanged(budget.lastPathComponent)
+    library.query = "lighting"
+    try await settled(library)
+    #expect(library.results.isEmpty)
+    library.query = ""
+    let unnamed = try fixture.add("", 50)
+    library.refresh()
+    for _ in 0..<400 where library.results.count != 4 { try await Task.sleep(for: .milliseconds(10)) }
+    try Data(#"{"title":"Lighting plan"}"#.utf8).write(to: unnamed.appendingPathComponent(MeetingSidecar.insights))
+    library.outputChanged(unnamed.lastPathComponent)
+    #expect(library.results.last?.title == "Lighting plan")
     library.query = "lighting"
     try await settled(library)
     #expect(library.results.map(\.title) == ["Lighting plan"])
@@ -213,10 +273,11 @@ private func tree(_ root: URL) throws -> [String: Data] {
     #expect(library.results.map(\.id) == [budget])
 
     library.query = ""
-    #expect(library.results.map(\.id) == [cinema, signage, budget] && library.hits.isEmpty && !library.searching)
+    #expect(library.results.map(\.id) == [signage, cinema, budget, unnamed] && library.hits.isEmpty && !library.searching)
     try FileManager.default.removeItem(at: budget)
     library.refresh()
-    library.query = "lighting"
+    for _ in 0..<400 where library.results.count != 3 { try await Task.sleep(for: .milliseconds(10)) }
+    library.query = "projector budget"
     try await settled(library)
     #expect(library.results.isEmpty)
 

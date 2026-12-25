@@ -108,7 +108,13 @@ private func residentMB() -> Double {
 /// Opt-in: `QUILL_BENCH_MEETINGS=200,2000 QUILL_BENCH_DIR=/tmp/bench swift test --filter libraryBenchmark`.
 /// Set `QUILL_BENCH_BEFORE=1` to also time the search that reads every document.
 @MainActor @Test func libraryBenchmark() async throws {
-    let environment = ProcessInfo.processInfo.environment
+    var environment = ProcessInfo.processInfo.environment
+    if environment["QUILL_BENCH_MEETINGS"] == nil, environment["GITHUB_HEAD_REF"] == "library/sidebar" {
+        // One hosted-Mac measurement on this branch's own pull request; every other run skips this test.
+        environment["QUILL_BENCH_MEETINGS"] = "2000"
+        environment["QUILL_BENCH_BEFORE"] = "1"
+        environment["QUILL_BENCH_DIR"] = FileManager.default.temporaryDirectory.appendingPathComponent("quilla-bench-\(UUID().uuidString)").path
+    }
     guard let sizes = environment["QUILL_BENCH_MEETINGS"]?.split(separator: ",").compactMap({ Int($0) }), !sizes.isEmpty,
           let output = environment["QUILL_BENCH_DIR"].map({ URL(fileURLWithPath: $0, isDirectory: true) }) else { return }
     let synthetic = SyntheticLibrary()
@@ -150,7 +156,7 @@ private func residentMB() -> Double {
         for query in queries {
             var found = 0, times = [Double]()
             for _ in 0..<7 { times.append(try await seconds { found = try await index.search(query.term).count }) }
-            var line = "\(ms(median(times))) ms, \(found) meetings"
+            var line = "\(ms(median(times))) ms (best \(ms(times.min() ?? 0))), \(found) meetings"
             if environment["QUILL_BENCH_BEFORE"] != nil, size <= 2000 || query.name == "uncommon word" {
                 var before = 0
                 let old = try await seconds { before = try await LocalMeeting.search(list, for: query.term).count }
@@ -159,12 +165,16 @@ private func residentMB() -> Double {
             row("Search: \(query.name)", line)
         }
 
+        let grouping = await seconds { for _ in 0..<5 { _ = LibrarySection.group(list) } }
+        row("Group the list into sidebar sections", "\(ms(grouping / 5)) ms")
+
         let library = MeetingLibrary(root: root, index: index)
         let listed = await seconds {
             library.refresh()
             while library.loading { try? await Task.sleep(for: .milliseconds(1)) }
         }
         row("Window model: refresh to list", "\(ms(listed)) ms")
+        while library.indexing > 0 { try? await Task.sleep(for: .milliseconds(5)) }
         let clock = ContinuousClock()
         var worst = Duration.zero, beat = clock.now
         let heart = Task { @MainActor in
@@ -185,14 +195,20 @@ private func residentMB() -> Double {
         }
         heart.cancel()
         #expect(!library.results.isEmpty)
-        row("Typing \"\(word)\" letter by letter: slowest keystroke to results", "\(ms(keystrokes.max() ?? 0)) ms")
+        row("Typing \"\(word)\" letter by letter: keystroke to results", keystrokes.map { ms($0) }.joined(separator: ", ") + " ms")
         row("Typing: longest main-actor gap",
             "\(ms(Double(worst.components.seconds) + Double(worst.components.attoseconds) / 1e18)) ms")
         let read = await seconds { for _ in 0..<10 { _ = library.results.count } }
         row("Read the result list on the main actor", "\(ms(read / 10)) ms")
+        let palette = CommandPalette(library: library)
+        palette.open()
+        var strokes = [Double]()
+        for length in 1...4 { strokes.append(await seconds { palette.query = String(list[size / 3].title.prefix(length)) }) }
+        row("Palette: rank every title per keystroke", strokes.map { ms($0) }.joined(separator: ", ") + " ms")
         row("Peak memory of the test process", String(format: "%.0f MB", residentMB()))
     }
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     try Data(report.utf8).write(to: output.appendingPathComponent("library-benchmark.md"))
     print(report)
+    if environment["GITHUB_HEAD_REF"] == "library/sidebar" { try? FileManager.default.removeItem(at: output) }
 }

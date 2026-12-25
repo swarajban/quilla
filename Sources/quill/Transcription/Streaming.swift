@@ -71,8 +71,9 @@ final class StreamingSession: @unchecked Sendable {
         lastSpeechAt[track] = Date()
         lock.unlock()
         return { [weak self] data in
-            self?.queue.async {
-                guard let self, self.canStream() else { return }
+            guard let self else { return }
+            queue.async {
+                guard self.canStream() else { return }
                 self.noteEnergy(data, track: track)
                 self.client(for: track)?.send(data)
             }
@@ -613,7 +614,7 @@ final class StreamingSttClient: @unchecked Sendable {
         timer.schedule(deadline: .now() + 30, repeating: 30)
         timer.setEventHandler { [weak self, weak connection] in
             guard let connection else { return }
-            connection.sendPing { error in
+            connection.sendPing { [weak self] error in
                 if error != nil { self?.connectionDropped(connection) }
             }
         }
