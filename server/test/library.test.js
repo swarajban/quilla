@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -51,6 +52,102 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
   }
   return { send, login, base, library };
 }
+
+test("device reads require a separate explicit scope and return text, never owner HTML", async t => {
+  for (const key of [owner, phone, agent, ""]) {
+    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }));
+  }
+  const reader = token();
+  const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  for (const path of ["/api/read", "/api/list"]) {
+    for (const headers of [session, bearer(owner), bearer(agent), {}]) {
+      assert.equal((await send(path, headers)).status, 401);
+    }
+    assert.equal((await send(path, bearer(phone))).status, 403);
+  }
+  const headers = bearer(reader);
+  assert.equal((await send("/mcp", headers)).status, 401);
+  assert.equal((await send("/owner/list", { ...headers, origin })).status, 401);
+  assert.equal((await send("/api/read", headers, { id })).status, 404);
+  assert.equal((await send("/api/read", headers, { id, html: true })).status, 400);
+  const extras = { notes: "# Draft", actionItems: [{ text: "Book the screen", owner: "Lee", due: "June" }, { text: "Call" }] };
+  assert.equal((await send(upload, headers, { ...meeting, ...extras })).status, 204);
+  const data = await (await send("/api/read", headers, { id })).json();
+  assert.deepEqual(data, { id, ...meeting, ...extras, startedAt: "2026-06-01T09:45:00.125Z" });
+  const { html, ...browser } = await (await send("/owner/read", session, { id })).json();
+  assert.ok(html);
+  assert.deepEqual(browser, data);
+  for (const patch of [{ notes: "a".repeat(1_000_001) }, { actionItems: [{ text: "" }] },
+    { actionItems: [{ text: "call", url: "x" }] }, { actionItems: Array(101).fill({ text: "go" }) }]) {
+    assert.equal((await send(upload, headers, { ...meeting, ...patch })).status, 400);
+  }
+  assert.deepEqual(await (await send("/api/read", headers, { id })).json(), data);
+  assert.equal((await send(upload, bearer(phone), meeting)).status, 204);
+  assert.deepEqual(await (await send("/api/read", headers, { id })).json(), { ...data, notes: null, actionItems: [] });
+});
+
+test("owner and device filter by source and half-open UTC range before paging and search", async t => {
+  const reader = token();
+  const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const ids = Array.from({ length: 5 }, () => randomUUID());
+  for (const [index, key] of ids.entries()) {
+    const startedAt = `2026-06-0${index + 1}T00:00:00Z`;
+    assert.equal((await send(`/api/meetings/${key}`, bearer(phone), {
+      ...meeting, startedAt, source: index === 2 ? "mac" : "ios",
+    })).status, 204);
+  }
+  for (const [route, headers] of [["/owner/list", await login()], ["/api/list", bearer(reader)]]) {
+    for (const data of [{ source: "web" }, { before: "yesterday" }, { from: null }, { extra: 1 }]) {
+      assert.equal((await send(route, headers, data)).status, 400);
+    }
+    for (const query of ["", "proj"]) {
+      const args = { query, limit: 1, source: "ios", from: "2026-06-02T00:00:00Z", before: "2026-06-05T00:00:00Z" };
+      const first = await (await send(route, headers, args)).json();
+      assert.deepEqual(first.meetings.map(row => row.id), [ids[3]]);
+      assert.equal(first.nextOffset, 1);
+      const second = await (await send(route, headers, { ...args, offset: first.nextOffset })).json();
+      assert.deepEqual(second.meetings.map(row => row.id), [ids[1]]);
+      assert.equal(second.nextOffset, null);
+    }
+  }
+});
+
+test("additive details migration keeps pre-upgrade rows, search and legacy positional writes", t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "meetings.sqlite");
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`
+    CREATE TABLE meetings (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, startedAt TEXT NOT NULL,
+      durationMs INTEGER NOT NULL, source TEXT NOT NULL, transcript TEXT NOT NULL, summary TEXT
+    ) STRICT;
+    CREATE VIRTUAL TABLE search USING fts5(title,summary,transcript,content='meetings',
+      content_rowid='rowid',tokenize='unicode61 remove_diacritics 2');
+  `);
+  const write = legacy.prepare(`INSERT INTO meetings VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET transcript=excluded.transcript`);
+  write.run(id, meeting.title, meeting.startedAt, 1000, "mac", "original", null);
+  legacy.exec("INSERT INTO search(search) VALUES ('rebuild')");
+  t.after(() => legacy.close());
+  const library = openLibrary(path);
+  const hits = query => library.list({ query, limit: 1, offset: 0 }).meetings.length;
+  assert.equal(hits("original"), 1);
+  assert.equal(library.read(id).notes, null);
+  library.save(id, { ...meeting, notes: "new note" });
+  legacy.exec("CREATE TRIGGER abort_details BEFORE INSERT ON details BEGIN SELECT RAISE(ABORT,'test'); END");
+  assert.throws(() => library.save(id, { ...meeting, notes: "other", transcript: "replacement" }));
+  assert.equal(library.read(id).notes, "new note");
+  assert.equal(hits("projector"), 1);
+  assert.equal(hits("replacement"), 0);
+  library.close();
+  write.run(id, meeting.title, meeting.startedAt, 1000, "mac", "older client", null);
+  const reopened = openLibrary(path);
+  t.after(() => reopened.close());
+  assert.equal(reopened.read(id).notes, null);
+  assert.equal(reopened.read(id).transcript, "older client");
+});
 
 test("fail closed on absent, weak or overlapping credentials, or insecure origin", async t => {
   for (const config of [

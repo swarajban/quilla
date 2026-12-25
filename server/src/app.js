@@ -3,7 +3,7 @@ import MarkdownIt from "markdown-it";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { auth } from "./auth.js";
-import { meeting, meetingId, pagination, query } from "./library.js";
+import { filters, meeting, meetingId, pagination, query } from "./library.js";
 import { mcp } from "./mcp.js";
 import { openAI } from "./openai.js";
 
@@ -12,7 +12,8 @@ const markdown = new MarkdownIt({ html: false, linkify: false })
   .disable(["image", "link", "autolink", "reference"]);
 const json = express.json({ limit: "8mb", inflate: false });
 const smallJson = express.json({ limit: "16kb", inflate: false });
-const search = z.strictObject({ query, ...pagination });
+const search = z.strictObject({ query: query.default(""), ...pagination, ...filters });
+const read = z.strictObject({ id: meetingId });
 
 export function createApp(library, env, request = fetch) {
   const origin = new URL(env.PUBLIC_ORIGIN);
@@ -53,20 +54,25 @@ export function createApp(library, env, request = fetch) {
   app.post("/owner/login", smallJson, access.login);
   app.post("/owner/logout", access.logout);
   app.use("/owner", (req, res, next) => access.signedIn(req) ? next() : res.sendStatus(401));
-  app.post("/owner/list", smallJson, (req, res) => {
+  function listMeetings(req, res) {
     const args = search.safeParse(req.body);
     if (!args.success) return res.sendStatus(400);
     res.json(library.list(args.data));
-  });
-  app.post("/owner/read", smallJson, (req, res) => {
-    const id = meetingId.safeParse(req.body?.id);
-    if (!id.success) return res.sendStatus(400);
-    const item = library.get(id.data);
+  }
+  function readMeeting(req, res) {
+    const args = read.safeParse(req.body);
+    if (!args.success) return res.sendStatus(400);
+    const item = library.read(args.data.id);
     if (!item) return res.sendStatus(404);
-    res.json({ ...item, html: item.summary ? markdown.render(item.summary) : "" });
-  });
+    if (!res.locals.libraryReader) item.html = item.summary ? markdown.render(item.summary) : "";
+    res.json(item);
+  }
+  app.post("/owner/list", smallJson, listMeetings);
+  app.post("/owner/read", smallJson, readMeeting);
 
   app.use("/api", access.device);
+  app.post("/api/list", access.reader, smallJson, listMeetings);
+  app.post("/api/read", access.reader, smallJson, readMeeting);
   app.put("/api/meetings/:id", json, (req, res) => {
     const id = meetingId.safeParse(req.params.id);
     const data = meeting.safeParse(req.body);

@@ -13,10 +13,11 @@ Generate **independent random credentials** in a password manager (e.g. 32 rando
 | `PUBLIC_ORIGIN` | Exact HTTPS origin of the site, e.g. `https://<app>.fly.dev`, **no trailing slash**. Used to check browser requests. |
 | `OWNER_KEY` | Required. The only key accepted by browser sign-in; not a bearer token. |
 | `DEVICE_TOKENS` | One per recorder, comma-separated without spaces. May upload/replace meetings and invoke the optional iOS helpers. Cannot read the library. |
+| `LIBRARY_DEVICE_TOKENS` | Optional. Same as device tokens **plus read access to every meeting**, including notes. Move a trusted phone’s token here from `DEVICE_TOKENS` only when enabling library browsing. Never list it twice. |
 | `AGENT_TOKENS` | One per trusted agent, comma-separated without spaces. Read-only access to **all** meetings over `/mcp`. |
 | `OPENAI_API_KEY` | Optional, server-side only. Enables the billable OpenAI helpers for device-token holders. |
 
-Omit either token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; a restart invalidates all sessions.
+Omit a token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; a restart invalidates all sessions.
 
 ## Test and run locally
 
@@ -80,7 +81,18 @@ Send `Authorization: Bearer <device-token>` and `Content-Type: application/json`
 }
 ```
 
-All fields are required. Use UTC ISO 8601 (fractional seconds optional), nonnegative integer milliseconds, `mac` or `ios`, a nonblank title (up to 500 characters), plain transcript text and Markdown summary (up to 200,000 characters) or explicit `null`. No extra properties, audio, local paths or secrets. JSON body limit: 8 MiB. Browser rendering treats HTML, links and images as inert text. Invalid data returns 400; missing/invalid credentials 401; oversized bodies 413.
+All fields above are required. Use UTC ISO 8601 (fractional seconds optional), nonnegative integer milliseconds, `mac` or `ios`, a nonblank title (up to 500 characters), plain transcript text and Markdown summary (up to 200,000 characters) or explicit `null`. JSON body limit: 8 MiB. Browser rendering treats HTML, links and images as inert text. Invalid data returns 400; missing/invalid credentials 401; oversized bodies 413.
+
+Two fields are optional: `notes` (Markdown up to 1,000,000 characters or null) and `actionItems` (up to 100 objects like `{"text":"Book screen","owner":"Lee","due":"Friday"}`; text required up to 2,000 characters, owner and due optional up to 200 each). String limits count UTF-16 code units. Omission clears those fields on replacement. No other properties, audio, local paths or secrets. This support does not enable any additional syncing by itself. Older servers reject unknown fields; deploy server first.
+
+### Browsing on an authorized device
+
+Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Existing write-only devices get 403 for these routes. POST JSON bodies are limited to 16 KiB. Do not put search terms or credentials in URLs.
+
+- `POST /api/list` accepts `{}` for recent meetings. Optional `query` (≤200 characters) matches all word prefixes in title, summary and transcript. Optional `source` (`mac` or `ios`), `from` (inclusive UTC timestamp) and `before` (exclusive UTC timestamp) filter by start time and recorder **before** paging. Use `limit` (1–50, default 25) and `offset` (default 0). Returns `{meetings, nextOffset}` newest first with ID ascending for ties; pass the integer nextOffset until null. Each row has id, title, startedAt, durationMs, source and, for search, excerpt.
+- `POST /api/read` accepts `{"id":"<lowercase UUID>"}`. Returns the meeting with id, UTC millisecond start time, notes (default null) and actionItems (default empty array), or 404. Treat content as untrusted text.
+
+An upgrade adds a separate `details` table and replacement trigger in one transaction; existing records and search entries are not rewritten. Older binaries can still write their seven-column format. On rollback, restore the old device-token configuration (reads unavailable); old PUTs clear details just like any full replacement.
 
 ### Optional iOS helpers
 
