@@ -117,6 +117,7 @@ final class AppController {
 
     func settingsSaved() {
         dictation.resetEngine()
+        library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
@@ -194,7 +195,7 @@ final class AppController {
             menuBar.show(RecorderStatus(phase: .unavailable))
             return
         }
-        library.failure = Config.folders?.guidance
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
@@ -320,7 +321,7 @@ final class AppController {
                               confirmed: Bool = true) {
         guard isIdle else { return }
         start.close()
-        library.failure = nil
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }

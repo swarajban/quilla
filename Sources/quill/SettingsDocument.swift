@@ -3,6 +3,7 @@ import Foundation
 enum SettingsError: String, Error {
     case malformed = "The configuration is malformed. Repair it outside Quilla, then reopen Settings."
     case file = "Can’t access the configuration safely. Check its permissions and try again."
+    case link = "The configuration is a link, or has a second name elsewhere. Quilla only edits a plain file of its own: change the original outside Quilla."
     case conflict = "Settings changed elsewhere. Close and reopen this window before saving."
     case busy = "Wait for recording, processing, sync or dictation to finish before saving."
     case credential = "Enter a key or token without spaces or control characters."
@@ -51,51 +52,36 @@ struct SettingsValues: Equatable {
     var bookmarks: [String: String] = [:]
 
     init(json: [String: Any], mic: String?) throws {
+        guard ConfigSchema.invalidKey(in: json) == nil else { throw SettingsError.malformed }
         self.mic = mic
-        func group(_ key: String) throws -> [String: Any] {
-            guard let value = json[key] else { return [:] }
-            guard let object = value as? [String: Any] else { throw SettingsError.malformed }
-            return object
+        func group(_ key: String) -> [String: Any] {
+            json[key] as? [String: Any] ?? [:]
         }
-        func read<T>(_ dict: [String: Any], _ key: String, _ fallback: T) throws -> T {
-            guard let value = dict[key] else { return fallback }
-            guard let result = value as? T else { throw SettingsError.malformed }
-            if T.self == Bool.self && CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID() {
-                throw SettingsError.malformed
-            }
-            return result
+        func read<T>(_ dict: [String: Any], _ key: String, _ fallback: T) -> T {
+            dict[key] as? T ?? fallback
         }
-        let speech = try group("transcription")
-        let summary = try group("summary")
-        let library = try group("library")
-        let dictation = try group("dictation")
-        let references = try group("mac_keychain")
-        _ = try group("mac_bookmarks")
-        for credential in Credential.allCases {
-            _ = try read(group(credential.group), credential.rawValue, "")
-            if references[credential.rawValue] != nil && credential.reference(in: json) == nil {
-                throw SettingsError.malformed
-            }
-        }
-        recordings = try read(json, "recordings_dir", "")
-        notes = try read(json, "notes_dir", "")
-        voice = try read(json, "mic_voice_processing", voice)
-        detection = try read(json, "meeting_detect", detection)
-        transcribe = try read(speech, "enabled", transcribe)
-        engine = try read(speech, "engine", engine)
-        language = try read(speech, "language", language)
-        stream = try read(speech, "streaming", stream)
-        terms = try read(speech, "key_terms", [String]()).joined(separator: "\n")
-        summarize = try read(summary, "enabled", summarize)
-        provider = try read(summary, "provider", provider)
-        model = try read(summary, "model", "")
-        prompt = try read(summary, "prompt", "")
-        sync = try read(library, "enabled", sync)
-        let url = try read(library, "base_url", "")
+        let speech = group("transcription")
+        let summary = group("summary")
+        let library = group("library")
+        let dictation = group("dictation")
+        recordings = read(json, "recordings_dir", "")
+        notes = read(json, "notes_dir", "")
+        voice = read(json, "mic_voice_processing", voice)
+        detection = read(json, "meeting_detect", detection)
+        transcribe = read(speech, "enabled", transcribe)
+        engine = read(speech, "engine", engine)
+        language = read(speech, "language", language)
+        stream = read(speech, "streaming", stream)
+        terms = read(speech, "key_terms", [String]()).joined(separator: "\n")
+        summarize = read(summary, "enabled", summarize)
+        provider = read(summary, "provider", provider)
+        model = read(summary, "model", "")
+        prompt = read(summary, "prompt", "")
+        sync = read(library, "enabled", sync)
+        let url = read(library, "base_url", "")
         endpoint = LibraryConfig.validURL(url) == nil ? "" : url
-        dictate = try read(dictation, "enabled", dictate)
-        hotkey = try read(dictation, "hotkey", hotkey)
-        _ = try read(json, "on_stop", "")
+        dictate = read(dictation, "enabled", dictate)
+        hotkey = read(dictation, "hotkey", hotkey)
     }
 }
 

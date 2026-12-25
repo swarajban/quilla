@@ -64,6 +64,8 @@ final class RecordingSession: @unchecked Sendable {
     private let resumeOriginStart: Date?
     private let library: LibraryMeeting?
     private let marker: CaptureMarker
+    /// What the ledger held for this folder before a resume replaced it.
+    private let priorWork: WorkLedger.Entry?
     private var micFile: String { marker.mic }
     private var systemFile: String { marker.system }
 
@@ -101,6 +103,13 @@ final class RecordingSession: @unchecked Sendable {
         }
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: 0, meet: meet)
         try marker.begin(in: dir)
+        priorWork = nil
+        ActiveCaptures.begin(dir)
+        authorizeWork()
+    }
+
+    deinit {
+        ActiveCaptures.end(dir)
     }
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
@@ -131,6 +140,17 @@ final class RecordingSession: @unchecked Sendable {
         }) { n += 1 }
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: n, meet: meet)
         try marker.begin(in: dir)
+        priorWork = WorkLedger.entry(for: dir)
+        ActiveCaptures.begin(dir)
+        authorizeWork()
+    }
+
+    /// List this recording as work the engine may finish after a relaunch.
+    /// Written before capture starts so a quit between stop and transcription
+    /// loses nothing; record-only meetings are never listed.
+    private func authorizeWork() {
+        guard policy != .recordOnly else { return }
+        WorkLedger.begin(.transcript, for: dir, revision: marker.revision)
     }
 
     // MARK: - Folder naming
@@ -216,8 +236,14 @@ final class RecordingSession: @unchecked Sendable {
         } catch {
             system.stop()
             streaming?.cancel()
+            ActiveCaptures.end(dir)
             if ![systemFile, micFile].contains(where: { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
                 marker.clear(in: dir)
+                if let priorWork, priorWork.steps.contains(.transcript) {
+                    WorkLedger.begin(.transcript, for: dir, revision: priorWork.revision)
+                } else {
+                    WorkLedger.finish(.transcript, for: dir)
+                }
             }
             throw error
         }
@@ -236,6 +262,9 @@ final class RecordingSession: @unchecked Sendable {
         system.stop()
         mic.writes.close()
         system.writes.close()
+        // Capture is over either way; from here the folder is a finished or
+        // an interrupted meeting like any other.
+        defer { ActiveCaptures.end(dir) }
         guard !writeFailed, CaptureMarker.state(in: dir) == .interrupted(marker) else { return false }
 
         let ended = Date()
