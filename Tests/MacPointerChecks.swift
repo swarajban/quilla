@@ -87,8 +87,9 @@ struct MacPointerChecks {
         for dark in [false, true] {
             let mode = dark ? "dark" : "light"
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            try await move("Space between tabs", 394, 175, .arrow)
+            try await move("Space between tabs and actions", 630, 175, .arrow)
             try snapshot("idle-\(mode)")
+            try await move("Transcript leading padding", 394, 175)
             try await move("Summary icon", 304, 175)
             try snapshot("hover-summary-selected-\(mode)")
             try await move("Summary padding", 292, 159)
