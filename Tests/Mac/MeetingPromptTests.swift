@@ -36,6 +36,15 @@ import Testing
 
     let bar = MenuBarController()
     let menu = try #require(bar.toggleItem.menu)
+    let toggle = try #require(menu.item(withTitle: "Show Meeting Prompt"))
+    #expect(toggle.isHidden)
+    var enabled = false
+    bar.promptEnabled = { enabled }
+    bar.onTogglePrompt = { enabled.toggle() }
+    bar.menuNeedsUpdate(menu)
+    #expect(!toggle.isHidden && toggle.state == .off)
+    menu.performActionForItem(at: menu.index(of: toggle))
+    #expect(enabled && toggle.state == .on)
     var ignored = ["Zoom", "FaceTime"]
     bar.ignoredApps = { ignored }
     bar.onAskAgain = { app in ignored.removeAll { $0 == app } }

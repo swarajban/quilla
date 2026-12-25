@@ -2,6 +2,21 @@ import Foundation
 import Testing
 @testable import quill
 
+@Test func aMeetingRequiresContinuousUseByTheSameApp() {
+    var detector = MeetingDetector()
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    func poll(_ apps: [String], _ seconds: TimeInterval) -> MeetingDetector.Change {
+        detector.observe(apps: apps, idle: true, now: start.addingTimeInterval(seconds))
+    }
+    #expect(poll(["Dictation"], 0) == .none)
+    #expect(poll([], 15) == .none)
+    #expect(poll(["Dictation"], 240) == .none)
+    #expect(poll(["Voice Memos"], 255) == .none)
+    #expect(poll(["Zoom"], 315) == .none)
+    #expect(poll(["Zoom"], 330) == .none)
+    #expect(poll(["Zoom"], 345) == .ask("Zoom"))
+}
+
 @Test func meetingQuestionIsAskedOncePerMeetingAndNeverWhileRecording() {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
