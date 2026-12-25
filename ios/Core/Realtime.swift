@@ -101,8 +101,8 @@ struct Transcript {
                 locked.removeAll()
             }
         case "transcript.done":
-            if !text.isEmpty {
-                completed = reconcile(text)
+            if !text.isEmpty, let revision = reconcile(text) {
+                completed = revision
                 locked.removeAll()
                 interim = nil
             }
@@ -123,13 +123,13 @@ struct Transcript {
         "[\(Meeting.clock(offset + chunk.start))] \(chunk.text)"
     }
 
-    private func reconcile(_ full: String) -> String {
+    private func reconcile(_ full: String) -> String? {
         var remaining = full[...]
         var lines = [String]()
         var chunks = turns
         if let currentTurn { chunks.append(currentTurn) }
         for (index, chunk) in chunks.enumerated() {
-            guard !remaining.isEmpty else { break }
+            guard !remaining.isEmpty else { return nil }
             var end = remaining.startIndex
             for word in chunk.text.split(whereSeparator: \.isWhitespace) {
                 let revised = remaining[end...].drop(while: \.isWhitespace).prefix { !$0.isWhitespace }
@@ -141,7 +141,12 @@ struct Transcript {
                         remaining = remaining[..<start]
                         while remaining.last?.isWhitespace == true { remaining.removeLast() }
                     }
-                    if !remaining.isEmpty { lines.append(line(Chunk(start: chunk.start, text: String(remaining)))) }
+                    guard index + 1 + suffix.count == chunks.count, !remaining.isEmpty else { return nil }
+                    let required = index < turns.count ? chunk.text : locked.map(\.text).joined(separator: " ")
+                    guard remaining.split(whereSeparator: \.isWhitespace).count >= required.split(whereSeparator: \.isWhitespace).count else {
+                        return nil
+                    }
+                    lines.append(line(Chunk(start: chunk.start, text: String(remaining))))
                     lines.append(contentsOf: suffix.reversed())
                     return lines.joined(separator: "\n")
                 }
@@ -159,7 +164,7 @@ struct Transcript {
         guard !revised.isEmpty else { return false }
         if original == revised { return true }
         let bare = original.filter { !$0.isPunctuation }
-        return !bare.isEmpty && bare == revised.filter { !$0.isPunctuation }
+        return !bare.isEmpty && bare.lowercased() == revised.filter { !$0.isPunctuation }.lowercased()
     }
 
     private func matchingSuffix(_ turn: String, in text: Substring) -> String.Index? {
