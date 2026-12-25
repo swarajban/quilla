@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Meeting recorder + transcriber. Records mic and system audio as two tracks, transcribes via xAI cloud (default) or on-device parakeet, then summarizes with an LLM.",
-        subcommands: [Run.self, Doctor.self, Install.self],
+        subcommands: [Run.self, Doctor.self, Install.self, MCPCommand.self],
         defaultSubcommand: Run.self
     )
 }
@@ -222,6 +222,9 @@ final class AppController {
         library.record = { [weak self] in self?.toggle() }
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
+        library.generateSummary = { [transcription] dir, template, plan in
+            try await transcription.request(.summarize(template: template, plan: plan), for: dir)
+        }
         library.review = { [weak self] in self?.editMeet($0) }
         library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
