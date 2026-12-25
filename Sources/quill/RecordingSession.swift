@@ -87,6 +87,7 @@ final class RecordingSession: @unchecked Sendable {
     init(root: URL, name: String? = nil, meet: Bool = false, policy: TranscriptionPolicy = .current,
          summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         self.meet = meet
         self.policy = policy
         self.summary = policy == .recordOnly ? .disabled : summary
@@ -117,6 +118,7 @@ final class RecordingSession: @unchecked Sendable {
     init(resumeInto existing: URL, policy: TranscriptionPolicy = .current,
          summary: SummaryDestination = Config.summaryDestination(),
          sync: @autoclosure () -> LibraryConfig = Config.library()) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         dir = existing
         self.policy = policy
         self.summary = policy == .recordOnly ? .disabled : summary
@@ -179,10 +181,12 @@ final class RecordingSession: @unchecked Sendable {
                 pendingDash = !out.isEmpty && !out.hasSuffix("-")
             }
         }
-        if out.count > 80 {
-            out = String(out.prefix(80))
-            while out.hasSuffix("-") { out.removeLast() }
-        }
+        if out.count > 80 { out = String(out.prefix(80)) }
+        // File names are limited in bytes, not characters: 80 letters of a
+        // script that takes three bytes each would not fit beside the
+        // timestamp, and the recording could not start.
+        while out.utf8.count > 180 { out.removeLast() }
+        while out.hasSuffix("-") { out.removeLast() }
         return out
     }
 
