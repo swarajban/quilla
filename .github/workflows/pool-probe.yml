@@ -1,0 +1,30 @@
+name: Runner pool probe
+
+# Temporary measurement, never merged: how quickly each hosted Mac pool hands out a runner tonight
+# and which toolchains it carries. Each job runs for a few seconds.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pool-probe.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pool:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, macos-15, macos-15-intel, macos-14]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 3
+    steps:
+      - run: |
+          date -u
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu hw.memsize
+          xcodebuild -version
+          swift --version
+          ls /Applications | grep -i xcode
+          xcrun simctl list runtimes | head -12
