@@ -47,7 +47,7 @@ async function fixture(t, firstTranscript = transcript, firstDetails = {}, devic
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
       summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
-      ...(i ? {} : firstDetails),
+      ...(typeof firstDetails === "function" ? firstDetails(i) : i ? {} : firstDetails),
     });
   }
   const context = await chromium.launchPersistentContext("", {
@@ -445,6 +445,112 @@ test("details without a summary or transcript are visible and treated as text", 
   assert.equal(await page.locator("#meeting-details details[open]").count(), 2);
   assert.equal(await page.locator("#meeting-details img, #meeting-details b, #meeting-details svg").count(), 0);
   assert.equal(await page.textContent("#meeting-details p"), "<img src='/invalid'>");
+});
+
+test("Action items groups by meeting, opens the selected task and preserves search and filter context", async t => {
+  const tasks = [
+    [{ text: "Send the revised proof to the printer.", owner: "You", due: "Thursday" },
+      { text: "Bring both paper samples to the studio.", owner: "Studio", due: "Friday" }],
+    [{ text: "Book the gallery for a walkthrough.", owner: "You", due: "Next week" }],
+    [{ text: "Check the new cover stock.", owner: "Press team" }, { text: "Review the foldout dimensions." }],
+  ];
+  const page = await fixture(t, transcript, i => ({ actionItems: tasks[i] ?? [] }));
+  const payloads = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/owner/actions")) payloads.push(request.postDataJSON());
+  });
+  await page.fill("#query", "timeline");
+  await page.waitForSelector("#results strong mark");
+  assert.equal(payloads.length, 0);
+  await page.focus("#actions-view");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".selected-action");
+  assert.equal(await page.locator("#results h3").count(), 3);
+  assert.equal(await page.locator(".action-link").count(), 5);
+  let reads = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/owner/read")) reads++;
+  });
+  assert.deepEqual(payloads, [{ offset: 0 }]);
+  assert.equal(await page.textContent("#results small"), "You · Due Thursday");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector('li.selected-action[data-action="1"]');
+  assert.equal(await page.evaluate(() => document.activeElement.id), "reader");
+  assert.match(await page.textContent(".selected-action"), /Bring both paper samples/);
+  assert.equal(reads, 0);
+  await render(page, "actions");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".action-link:focus");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.locator("h1", { hasText: titles[1] }).waitFor();
+  assert.match(await page.textContent(".selected-action"), /Book the gallery/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click(".back");
+  await page.waitForSelector(".action-link:focus");
+  await render(page, "actions-phone");
+  await page.click("#filters");
+  await page.selectOption("[name=source]", "ios");
+  await page.click("#filter-dialog .primary");
+  await page.waitForSelector(".action-link");
+  assert.equal(await page.locator(".action-link").count(), 1);
+  assert.deepEqual(payloads.at(-1), { offset: 0, source: "ios" });
+  await page.click(".action-link");
+  await page.waitForSelector(".selected-action");
+  await render(page, "action-reader-phone");
+  await page.click(".back");
+  await page.click("#active-filters button");
+  await page.keyboard.press("/");
+  await page.waitForSelector("#query:focus");
+  assert.equal(await page.inputValue("#query"), "timeline");
+  await page.waitForSelector("#results strong mark");
+});
+
+test("action pagination resumes within one meeting and treats untrusted tasks as text", async t => {
+  const page = await fixture(t, transcript, {
+    actionItems: Array.from({ length: 27 }, (_, i) => ({ text: `Review <b>proof</b> ${i + 1}` })),
+  }, { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
+  await page.tap("#actions-view");
+  await page.waitForSelector(".action-link");
+  assert.equal(await page.locator(".action-link").count(), 25);
+  await page.tap("#more");
+  await page.waitForSelector(".action-link:focus");
+  assert.equal(await page.locator(".action-link").count(), 27);
+  assert.equal(await page.locator("#results h3").count(), 1);
+  assert.equal(await page.locator("#results b").count(), 0);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".selected-action");
+  assert.equal(await page.textContent(".selected-action"), "Review <b>proof</b> 26");
+  assert.ok((await page.locator(".selected-action").boundingBox()).y < 520);
+  await page.tap(".back");
+  await page.waitForSelector(".action-link:focus");
+  assert.equal(await page.textContent(".action-link:focus"), "Review <b>proof</b> 26");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".selected-action");
+  await page.reload();
+  await page.waitForSelector(".selected-action");
+  assert.equal(await page.getAttribute("#actions-view", "aria-pressed"), "true");
+  assert.equal(await page.textContent(".selected-action"), "Review <b>proof</b> 26");
+});
+
+test("Action items retries failed lists and never infers tasks from a summary", async t => {
+  const page = await fixture(t);
+  await page.route("**/owner/actions", route => route.abort(), { times: 1 });
+  await page.click("#actions-view");
+  await page.getByText("Can’t load action items.").waitFor();
+  await page.click("#retry-list");
+  await page.getByRole("heading", { name: "No synced action items yet" }).waitFor();
+  assert.equal(await page.isVisible("article"), false);
+  assert.equal(await page.locator("#results a").count(), 0);
+  await render(page, "actions-empty");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText("No synced action items yet.", { exact: false }).waitFor();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.click("#no-actions button");
+  await page.waitForSelector("#query:focus");
+  await page.waitForSelector("#notes");
 });
 
 test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {

@@ -54,6 +54,33 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
   return { send, login, base, library };
 }
 
+test("only the same-origin owner can page uploaded actions without meeting bodies", async t => {
+  const reader = token();
+  const { send, login, library } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  const path = "/owner/actions";
+  for (const headers of [{}, bearer(agent), bearer(owner), bearer(reader), bearer(device)]) {
+    assert.equal((await send(path, { ...headers, origin })).status, 401);
+  }
+  assert.equal((await send(path, { cookie: session.cookie })).status, 403);
+  assert.equal((await send(path, { ...session, origin: "https://other.example" })).status, 403);
+  for (const body of [{ query: "" }, { source: "desktop" }, { limit: 51 }, { offset: -1 }]) {
+    assert.equal((await send(path, session, body)).status, 400);
+  }
+  const list = async params => (await send(path, session, params)).json();
+  const empty = { actionItems: [], nextOffset: null };
+  library.save(id, { ...meeting, notes: "Do not infer actions" });
+  assert.deepEqual(await list({}), empty);
+  const actionItems = [{ text: "Reserve screen", owner: "Studio", due: "Friday" }, { text: "Review" }];
+  library.save(id, { ...meeting, notes: "Private", actionItems });
+  const { title, source, durationMs, startedAt } = meeting;
+  const metadata = { id, title, source, durationMs, startedAt };
+  assert.deepEqual(await list({ source: "ios" }), empty);
+  assert.deepEqual(await list({ from: "2026-06-02T00:00:00Z" }), empty);
+  assert.deepEqual(await list({ limit: 1 }), { actionItems: [{ ...actionItems[0], meeting: metadata }], nextOffset: 1 });
+  assert.deepEqual(await list({ offset: 1 }), { actionItems: [{ ...actionItems[1], meeting: metadata }], nextOffset: null });
+});
+
 test("device reads require a separate explicit scope and return text, never owner HTML", async t => {
   for (const key of [owner, phone, agent, ""]) {
     assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }), /Configure a unique owner key/);
