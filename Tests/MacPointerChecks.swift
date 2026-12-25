@@ -129,30 +129,31 @@ struct MacPointerChecks {
             print("\(name): \(passed ? "pass" : "FAIL") (first responder \(responder))")
             if !passed { failures.append(name) }
         }
-        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async throws {
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], plain: String? = nil) async throws {
             for kind in [NSEvent.EventType.keyDown, .keyUp] {
                 NSApp.postEvent(NSEvent.keyEvent(
                     with: kind, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, characters: characters,
-                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!, atStart: false)
+                    charactersIgnoringModifiers: plain ?? characters, isARepeat: false, keyCode: code)!, atStart: false)
             }
             try await Task.sleep(for: .milliseconds(250))
         }
         expect("Playback loaded", player.available && player.dir == dir)
-        window.makeFirstResponder(nil)
+        player.seek(to: 5)
+        try await Task.sleep(for: .milliseconds(300))
+        expect("Choosing a place to listen gives the player the keyboard", player.position == 5 && !(window.firstResponder is NSText))
         try await press(" ", 49)
-        expect("Space starts playback", player.jumps == 1 && player.playing != player.failed)
+        expect("Space starts playback", player.jumps == 2 && player.playing != player.failed)
         if player.playing {
             try await press(" ", 49)
-            expect("Space pauses playback", !player.playing && player.jumps == 1)
+            expect("Space pauses playback", !player.playing && player.jumps == 2)
         }
         let place = player.position
         try await press("\u{F703}", 124, [.numericPad, .function])
         expect("Right arrow skips forward", abs(player.position - place - 10) < 0.5)
         try await press("\u{F702}", 123, [.numericPad, .function])
         expect("Left arrow skips back", abs(player.position - place) < 0.5)
-        if player.playing { player.pause() }
-        let jumps = player.jumps
+        var jumps = player.jumps
         library.showTranscript = true
         library.focusFind = true
         try await Task.sleep(for: .milliseconds(400))
@@ -161,11 +162,19 @@ struct MacPointerChecks {
         try await press("b", 11)
         try await press("\u{F702}", 123, [.numericPad, .function])
         expect("Typing in Find is not taken for playback", library.find == "a b" && player.jumps == jumps && !player.playing)
+        try await press("π", 35, [.command, .option], plain: "p")
+        expect("Option-Command-P plays from anywhere", player.jumps == jumps + 1 && player.playing != player.failed)
+        if player.playing {
+            try await press("π", 35, [.command, .option], plain: "p")
+            expect("Option-Command-P pauses", !player.playing)
+        }
+        jumps = player.jumps
+        try await press("\u{F703}", 124, [.command, .option, .numericPad, .function])
+        expect("Option-Command-Right skips from anywhere", player.jumps == jumps + 1 && library.find == "a b")
         player.seek(to: 20)
         try await Task.sleep(for: .milliseconds(300))
-        expect("Choosing a place to listen ends typing", !(window.firstResponder is NSText))
         try await press(" ", 49)
-        expect("Space plays after choosing a place", player.jumps == jumps + 2)
+        expect("Space plays after choosing a place again", player.jumps == jumps + 3 && library.find == "a b")
         player.pause()
         library.find = ""
         library.showTranscript = false

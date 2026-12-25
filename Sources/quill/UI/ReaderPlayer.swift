@@ -42,8 +42,8 @@ extension MeetingPlayer {
     }
 }
 
-/// The Playback menu. Space and the arrow keys are its shortcuts, and they
-/// stand down while a text field is being edited.
+/// The Playback menu. Its shortcuts carry modifiers so they never take a key
+/// from a focused control; plain Space and arrows belong to the player bar.
 @MainActor
 final class PlaybackCommands: NSObject, NSMenuItemValidation {
     static let shared = PlaybackCommands()
@@ -53,11 +53,11 @@ final class PlaybackCommands: NSObject, NSMenuItemValidation {
     override init() {
         super.init()
         func arrow(_ key: Int) -> String { UnicodeScalar(UInt16(key)).map { String(Character($0)) } ?? "" }
-        for (title, action, key) in [("Play or Pause", #selector(toggle), " "),
+        for (title, action, key) in [("Play or Pause", #selector(toggle), "p"),
                                      ("Back 10 Seconds", #selector(back), arrow(NSLeftArrowFunctionKey)),
                                      ("Forward 10 Seconds", #selector(forward), arrow(NSRightArrowFunctionKey))] {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
-            item.keyEquivalentModifierMask = []
+            item.keyEquivalentModifierMask = [.command, .option]
             item.target = self
         }
         menu.addItem(.separator())
@@ -94,16 +94,22 @@ final class PlaybackCommands: NSObject, NSMenuItemValidation {
         } else if item.action == #selector(toggle) {
             item.title = player.playing ? "Pause" : "Play"
         }
-        let window = NSApp.keyWindow
         return player.available && !player.held && NSApp.modalWindow == nil
-            && window?.contentView is NSHostingView<LibraryView> && !(window?.firstResponder is NSText)
+            && NSApp.keyWindow?.contentView is NSHostingView<LibraryView>
     }
 }
 
 struct PlayerBar: View {
+    private func key(_ action: () -> Void) -> KeyPress.Result {
+        guard !player.held else { return .ignored }
+        action()
+        return .handled
+    }
+
     @Bindable var player: MeetingPlayer
     @State private var scrub: Double?
     @State private var dragging = false
+    @FocusState private var listening: Bool
 
     var body: some View {
         let length = player.timeline.duration
@@ -113,15 +119,16 @@ struct PlayerBar: View {
             HStack(spacing: 13) {
                 HStack(spacing: 9) {
                     Button { player.skip(-10) } label: { Image(systemName: "gobackward.10") }
-                        .help("Back 10 seconds (←)").accessibilityLabel("Back 10 seconds")
+                        .help("Back 10 seconds (←, or ⌥⌘← anywhere)").accessibilityLabel("Back 10 seconds")
                     Button { player.toggle() } label: {
                         Image(systemName: player.playing ? "pause.circle.fill" : "play.circle.fill")
                             .font(.system(size: 30)).foregroundStyle(Color.rust)
                     }
-                    .help(player.held ? "Playback waits while Quilla is recording" : player.playing ? "Pause (Space)" : "Play (Space)")
+                    .help(player.held ? "Playback waits while Quilla is recording"
+                          : player.playing ? "Pause (Space, or ⌥⌘P anywhere)" : "Play (Space, or ⌥⌘P anywhere)")
                     .accessibilityLabel(player.playing ? "Pause" : "Play")
                     Button { player.skip(10) } label: { Image(systemName: "goforward.10") }
-                        .help("Forward 10 seconds (→)").accessibilityLabel("Forward 10 seconds")
+                        .help("Forward 10 seconds (→, or ⌥⌘→ anywhere)").accessibilityLabel("Forward 10 seconds")
                 }
                 .font(.system(size: 17)).pointingHand().disabled(player.held)
                 Text(Transcript.clock(Int(time * 1000)))
@@ -157,12 +164,16 @@ struct PlayerBar: View {
             .font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.muted)
             .buttonStyle(.plain).frame(height: 50)
         }
-        .onAppear { PlaybackCommands.shared.install(for: player) }
+        // The bar takes keyboard focus when the user chooses where to listen. Space and
+        // the arrows then belong to playback until focus moves to another control.
+        .focusable().focused($listening).focusEffectDisabled()
+        .onKeyPress(.space) { key { player.toggle() } }
+        .onKeyPress(.leftArrow) { key { player.skip(-10) } }
+        .onKeyPress(.rightArrow) { key { player.skip(10) } }
         .onChange(of: player.jumps) { old, new in
-            // Choosing where to listen ends typing, so Space and the arrows go to playback.
-            if new > old, let window = NSApp.keyWindow, window.contentView is NSHostingView<LibraryView>,
-               window.firstResponder is NSText { window.makeFirstResponder(nil) }
+            if new > old { listening = true }
         }
+        .onAppear { PlaybackCommands.shared.install(for: player) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if (note.object as? NSWindow)?.contentView is NSHostingView<LibraryView> { player.pause() }
         }

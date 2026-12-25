@@ -261,8 +261,8 @@ private func contents(_ dir: URL) throws -> [String: Data] {
     commands.install(for: deck.player, in: bar)
     #expect(bar.items.map(\.title) == ["Edit", "Playback", "Window"])
     let items = commands.menu.items
-    #expect(items.prefix(3).map(\.keyEquivalent) == [" ", "\u{F702}", "\u{F703}"])
-    #expect(items.prefix(3).allSatisfy { $0.keyEquivalentModifierMask.isEmpty && $0.target === commands })
+    #expect(items.prefix(3).map(\.keyEquivalent) == ["p", "\u{F702}", "\u{F703}"])
+    #expect(items.prefix(3).allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] && $0.target === commands })
     let play = try #require(items[0].action), forward = try #require(items[2].action), back = try #require(items[1].action)
     _ = commands.perform(play)
     #expect(deck.player.playing)
