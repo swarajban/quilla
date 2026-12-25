@@ -150,6 +150,7 @@ final class MeetingLibrary {
     }
 
     let root: URL
+    let player = MeetingPlayer.forRecordings()
     var record: () -> Void = {}
     var review: (URL) -> Void = { _ in }
     var resume: () -> Void = {}
