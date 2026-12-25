@@ -61,10 +61,10 @@ def write(environment, version, repository=None, folder=None):
         repository = repository or here
         try:
             git(repository, "fetch", "--quiet", "--tags", "--deepen", "500")
-        except (RuntimeError, OSError, subprocess.SubprocessError):
+        except Exception:  # a shallow or offline checkout still has its own history
             pass
         previous, changes = merged(repository)
-    except (RuntimeError, OSError, subprocess.SubprocessError):
+    except Exception:  # notes are optional; a verified build must not fail over them
         previous, changes = None, []
     try:
         folder = folder or here.parent / "TestFlight"
@@ -72,5 +72,5 @@ def write(environment, version, repository=None, folder=None):
         text = compose(version, build, commit, previous, changes)
         (folder / "WhatToTest.en-US.txt").write_text(text + "\n", encoding="utf-8")
         return text
-    except OSError:
+    except Exception:
         return None

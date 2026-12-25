@@ -103,9 +103,9 @@ private struct Unlisted {
 @Test func interruptedFirstCaptureBecomesAFinishedMeetingAndOtherFoldersAreRefused() async throws {
     let fixture = try Unlisted()
     defer { fixture.remove() }
-    let session = try RecordingSession(root: fixture.root, name: "Crashed call", meet: true, policy: .xai,
-                                       summary: .xai, sync: .disabled)
-    let dir = session.dir
+    // The app died mid-capture: the session object is gone, its marker is not.
+    let dir = try RecordingSession(root: fixture.root, name: "Crashed call", meet: true, policy: .xai,
+                                   summary: .xai, sync: .disabled).dir
     for file in ["mic.caf", "system.caf"] { try Data("synthetic".utf8).write(to: dir.appendingPathComponent(file)) }
     let voiced = #"{"track":"system.caf","base":0,"words":[{"text":"Hello.","start":0.5,"end":0.9,"voice":"a:0"},{"text":"Hi.","start":1.5,"end":1.8,"voice":"a:1"}]}"#
     try Data(voiced.utf8).write(to: dir.appendingPathComponent("transcript.streaming.jsonl"))

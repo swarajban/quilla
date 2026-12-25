@@ -311,6 +311,12 @@ private struct Meeting {
     let dir = meeting.dir
     try Data(#"{"files":{"mic":"mic.caf"}}"#.utf8).write(to: dir.appendingPathComponent("meta.json"))
     try FileManager.default.removeItem(at: dir.appendingPathComponent("system.caf"))
+    // A meeting with no recorded engine reaches one only after the person
+    // confirmed that engine for it.
+    let unconfirmed = Batch()
+    #expect(try await !meeting.worker().transcribe(dir, policy: .xai, using: unconfirmed))
+    #expect(await unconfirmed.calls.isEmpty)
+    try MeetingPolicy.grant(.init(dir: dir, kind: .audio, provider: "xai"))
     await #expect(throws: TranscriptionCoordinator.Incomplete.tracks) {
         try await meeting.worker().transcribe(dir, policy: .xai, using: Batch(failing: ["mic.caf"]))
     }

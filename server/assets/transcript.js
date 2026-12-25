@@ -1,3 +1,5 @@
+import { setupFinder } from "./find.js";
+
 const pageSize = 200;
 
 export function transcriptPages(text) {
@@ -55,11 +57,38 @@ export function renderTranscript(words, item, { target, match, highlight, copyLi
   controls.hidden = pages.length === 1;
   words.replaceChildren(controls, body, more);
 
+  let active;
+  const finder = setupFinder(transcript, (offset, length) => {
+    active = offset === undefined ? undefined : { offset, length };
+    if (active) {
+      plain = false;
+      page = pages.findLastIndex(start => start <= offset);
+    }
+    paint();
+    if (!words.hidden) body.querySelector("mark.active")?.scrollIntoView({ block: "center" });
+  });
+
   function change(delta) {
+    if (delta) {
+      finder.reset();
+      active = undefined;
+    }
     page += delta;
     paint();
     controls.scrollIntoView({ block: "start" });
     if (delta) (next.disabled ? previous : next).focus({ preventScroll: true });
+  }
+
+  function append(parent, value, offset) {
+    const start = active?.offset - offset;
+    if (start >= 0 && start < value.length) {
+      const mark = document.createElement("mark");
+      mark.className = "active";
+      mark.textContent = value.slice(start, start + active.length);
+      parent.append(value.slice(0, start), mark, value.slice(start + active.length));
+    } else {
+      parent.append(value);
+    }
   }
 
   function paint() {
@@ -70,10 +99,12 @@ export function renderTranscript(words, item, { target, match, highlight, copyLi
     previous.hidden = next.hidden = position.hidden = plain;
     toggle.textContent = plain ? "Show parts" : "Full text";
     if (plain || !transcript.trim()) {
-      body.textContent = plain ? transcript : "No transcript was uploaded.";
+      body.replaceChildren();
+      append(body, plain ? transcript : "No transcript was uploaded.", 0);
     } else {
       const fragment = document.createDocumentFragment();
-      const lines = transcript.slice(pages[page], pages[page + 1]).split("\n");
+      let offset = pages[page];
+      const lines = transcript.slice(offset, pages[page + 1]).split("\n");
       for (const [index, line] of lines.entries()) {
         const parsed = turn(line, source);
         if (parsed) {
@@ -89,16 +120,26 @@ export function renderTranscript(words, item, { target, match, highlight, copyLi
           const speaker = document.createElement("strong");
           speaker.textContent = parsed.speaker;
           const text = document.createElement("p");
-          text.textContent = parsed.text;
+          const textOffset = offset + line.length - parsed.text.length;
+          if (active?.offset >= offset && active.offset < textOffset) {
+            const label = !parsed.speaker || active.offset < offset + parsed.time.length + 2 ? stamp : speaker;
+            const mark = document.createElement("mark");
+            mark.className = "active";
+            mark.textContent = label.textContent;
+            label.replaceChildren(mark);
+          }
+          append(text, parsed.text, textOffset);
           block.append(stamp, speaker, text);
           fragment.append(block);
         } else if (line || index < lines.length - 1) {
-          fragment.append(`${line}\n`);
+          append(fragment, `${line}\n`, offset);
         }
+        offset += line.length + 1;
       }
       body.replaceChildren(fragment);
     }
-    highlight(body);
+    if (!active) highlight(body, match?.key);
   }
   paint();
+  return finder.dispose;
 }
