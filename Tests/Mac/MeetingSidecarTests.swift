@@ -238,8 +238,11 @@ private func listing(_ dir: URL) throws -> [String] {
     let added = try fixture.add("lighting", 1)
     library.refresh(quietly: true)
     try await settled()
-    for _ in 0..<200 where library.results.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<400 where library.results.count != 2 || library.document == nil {
+        try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(library.results.map(\.id) == [roadmap, added] && library.selection == roadmap)
+    try #require(library.document != nil)
     let document = library.document
     library.refresh(quietly: true)
     try await Task.sleep(for: .milliseconds(150))
