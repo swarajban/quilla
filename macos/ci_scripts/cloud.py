@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import encryption
 import verify
 from verify import check
 
@@ -58,7 +59,8 @@ def describe(root):
 
 
 def exported(environment):
-    """Verify the installer and app Apple signed for TestFlight, without launching either."""
+    """Verify the installer and app Apple signed for TestFlight, without launching either,
+    and inventory the encryption that exact app can reach."""
     action = environment.get("CI_XCODEBUILD_ACTION")
     if action != "archive":
         print(f"Nothing to verify for the {action or 'unknown'} action.")
@@ -84,6 +86,7 @@ def exported(environment):
         check(len(apps) == 1 and apps[0].name == "Quilla.app" and apps[0].is_dir(),
               "Expected exactly one Quilla.app in the installer")
         verify.verify(apps[0], build, BUNDLE, rehearsal=False)
+        encryption.inventory(apps[0], [])
     print(f"Verified Apple's App Store export of {environment.get('CI_COMMIT', 'this commit')} as build {build}.")
 
 

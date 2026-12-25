@@ -141,6 +141,11 @@ class ExportTests(unittest.TestCase):
         info = self.app / "Contents/Info.plist"
         info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIdentifier=cloud.BUNDLE)))
         self.identify()
+        binary = self.app / "Contents/MacOS/Quilla"
+        binary.parent.mkdir()
+        binary.write_bytes(bytes.fromhex("cffaedfe") + b"synthetic executable")
+        self.linked = b"Quilla:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+        self.imported = b"_SecItemAdd\n_kSecClass\n"
         self.installer = SIGNED
         self.inspected = []
 
@@ -161,7 +166,9 @@ class ExportTests(unittest.TestCase):
             return plistlib.dumps(self.fixture.profile)
         if tool == "codesign":
             self.inspected.append(args[-1])
-        return self.fixture.output(tool, *args)
+        if tool == "otool":
+            return self.linked
+        return self.fixture.output(tool, *args) + (b"\n" + self.imported if tool == "nm" else b"")
 
     def exported(self):
         signature = subprocess.CompletedProcess([], 0, stdout=self.installer, stderr="")
@@ -173,6 +180,8 @@ class ExportTests(unittest.TestCase):
     def test_verifies_the_one_app_inside_the_signed_installer(self):
         lines = self.exported()
         self.assertEqual(lines[-1], f"Verified Apple's App Store export of {'0' * 40} as build 1.")
+        self.assertIn("- Operating-system security calls (2): _SecItemAdd, _kSecClass", lines)
+        self.assertIn("- No sources were scanned.", lines)
         self.assertIn("  Quilla.pkg (9 bytes)", lines)
         self.assertEqual({path.name for path in self.inspected}, {"Quilla.app"})
         self.assertTrue(all("expanded/Quilla.pkg/Payload" in str(path) for path in self.inspected))
@@ -228,7 +237,8 @@ class ExportTests(unittest.TestCase):
                 self.payload = payload
                 self.exported()
         self.payload = ["Quilla.pkg/Payload/Quilla.app", "Quilla.pkg/Payload/Quilla.app/Contents/Helpers/Nested.app"]
-        self.exported()
+        with self.assertRaisesRegex(SystemExit, "Embedded code.*Nested.app"):
+            self.exported()
 
     def test_signed_app_failures_fail_the_cloud_build(self):
         del self.fixture.grants[test_verify.GROUPS]
@@ -247,11 +257,19 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Missing entitlement: com.apple.security.app-sandbox"):
             self.exported()
 
+    def test_signed_app_with_new_encryption_fails_the_cloud_build(self):
+        self.imported += b"_CCCrypt\n"
+        with self.assertRaisesRegex(SystemExit, "surface changed.*_CCCrypt"):
+            self.exported()
+        self.imported = b""
+        self.linked += b"\t@rpath/libcrypto.3.dylib (compatibility version 3.0.0, current version 3.0.0)\n"
+        with self.assertRaisesRegex(SystemExit, "outside the operating system"):
+            self.exported()
+
     @unittest.skipUnless(sys.platform == "darwin", "requires Apple pkgutil, productbuild and codesign")
     def test_real_unsigned_installer_is_rejected_then_expanded_to_its_one_app(self):
         (self.app / "Contents/embedded.provisionprofile").unlink(missing_ok=True)
         binary = self.app / "Contents/MacOS/Quilla"
-        binary.parent.mkdir()
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
                        input=b"int main(void) { return 0; }", check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", self.app], check=True)
