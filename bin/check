@@ -1,0 +1,58 @@
+#!/bin/bash
+# Run the checks this machine can run. With no arguments, runs every one that applies here.
+#   bin/check [server] [release] [ios] [mac]
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+SWIFT_IMAGE=swift@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122 # 6.2-noble, as in CI
+passed=() failed=() skipped=()
+
+server() {
+  command -v node >/dev/null || { echo "The server tests need Node 24.15 or newer."; return 2; }
+  (cd server && npm ci --ignore-scripts --no-audit --no-fund &&
+    find src test -name '*.js' -print0 | xargs -0 -n1 node --check && npm test)
+}
+
+release() {
+  local modules=()
+  for file in macos/test_*.py; do modules+=("macos.$(basename "$file" .py)"); done
+  python3 -W error -B -m unittest "${modules[@]}" || return 1
+  [[ $(uname) != Darwin ]] || python3 -B Tests/package_app.py
+}
+
+ios() {
+  if command -v swift >/dev/null; then
+    swift test --package-path ios
+  elif command -v docker >/dev/null; then
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/quilla:ro" "$SWIFT_IMAGE" \
+      swift test --package-path /quilla/ios --scratch-path /tmp/build
+  else
+    echo "The iPhone core tests need Swift 6 or Docker."; return 2
+  fi
+}
+
+mac() {
+  [[ $(uname) == Darwin ]] || { echo "The Mac app builds and tests only on macOS; the Mac workflow covers it."; return 2; }
+  swift build --only-use-versions-from-resolved-file --product quill &&
+    swift test --only-use-versions-from-resolved-file
+}
+
+checks=("$@")
+[[ $# -gt 0 ]] || checks=(server release ios mac)
+for name in "${checks[@]}"; do
+  case $name in
+    server|release|ios|mac) ;;
+    *) echo "Unknown check: $name. Choose from server, release, ios, mac." >&2; exit 64 ;;
+  esac
+  printf '\n== %s ==\n' "$name"
+  "$name"
+  case $? in
+    0) passed+=("$name") ;;
+    2) if [[ $# -gt 0 ]]; then failed+=("$name"); else skipped+=("$name"); fi ;;
+    *) failed+=("$name") ;;
+  esac
+done
+
+printf '\nPassed: %s\n' "${passed[*]:-none}"
+[[ ${#skipped[@]} -eq 0 ]] || printf 'Not available on this machine: %s\n' "${skipped[*]}"
+[[ ${#failed[@]} -eq 0 ]] || { printf 'Failed: %s\n' "${failed[*]}"; exit 1; }
