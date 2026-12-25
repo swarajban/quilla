@@ -140,6 +140,7 @@ final class AppController {
     let menuBar = MenuBarController()
     private let transcription = TranscriptionCoordinator()
     private let dictation = DictationController()
+    private let start = RecordingStart()
     private var session: RecordingSession?
     private var ticker: Timer?
     /// True while the transcription queue has work — dictation stays out of
@@ -207,11 +208,14 @@ final class AppController {
         }
         library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
+        library.recordNow = { [weak self] in self?.startNow() }
+        RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.configure()
         menuBar.onToggle = { [weak self] in self?.toggle() }
+        menuBar.onStartNow = { [weak self] in self?.startNow() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
         menuBar.resumeLabel = { [weak self] in self?.resumeLabelText() }
         menuBar.onToggleLive = { [weak self] in self?.toggleLivePanel() }
@@ -227,6 +231,8 @@ final class AppController {
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
         menuBar.update(recording: false, elapsed: nil)
+        // Optional features (calendar, templates) install their recording
+        // hooks here, one line each.
 
         pendingTasks += 1
         Task { [self, transcription, root] in
@@ -261,18 +267,29 @@ final class AppController {
 
     private func toggle() {
         guard !starting, NSApp.modalWindow == nil else { return }
-        if session == nil {
-            promptForName()
-        } else {
-            stopSession()
+        guard session == nil else { return stopSession() }
+        offerStart()
+    }
+
+    /// Show the start panel; a no-op unless a new recording could begin.
+    private func offerStart() {
+        guard isIdle, NSApp.modalWindow == nil else { return }
+        start.show(in: root) { [weak self] options in
+            guard let self, self.isIdle, NSApp.modalWindow == nil else { return }
+            let name = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Only a choice made in the panel replaces the saved microphone, so
+            // one picked from the status menu meanwhile is not undone.
+            if options.mic != options.openedWithMic { InputDevices.selectedUID = options.mic }
+            RecordingStart.separatesMeetSpeakers = options.meet
+            self.startSession(name: name.isEmpty ? nil : name, meet: options.meet, template: options.template)
         }
     }
 
-    private func promptForName() {
-        guard let options = RecordingPrompt.ask(in: root) else { return }
-        let raw = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        InputDevices.selectedUID = options.mic
-        startSession(name: raw.isEmpty ? nil : raw, meet: options.meet)
+    /// One keystroke: record at once with the microphone and Google Meet
+    /// choice confirmed last time.
+    private func startNow() {
+        guard isIdle, NSApp.modalWindow == nil else { return }
+        startSession(name: nil, meet: RecordingStart.separatesMeetSpeakers, confirmed: false)
     }
 
     private func editMeet(_ selected: URL?) {
@@ -310,8 +327,10 @@ final class AppController {
         }
     }
 
-    private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
+    private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false, template: String? = nil,
+                              confirmed: Bool = true) {
         guard isIdle else { return }
+        start.close()
         library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
@@ -327,6 +346,9 @@ final class AppController {
             startFailed(error)
             return
         }
+        if let template, template != RecordingHooks.defaultTemplate() {
+            RecordingHooks.templateChosen(newSession.dir, template)
+        }
         // Opening the mic can block for seconds (6.2s measured on a Bluetooth
         // headset switching to its call profile), so the tracks start off the
         // main thread and the menu bar stays responsive meanwhile.
@@ -337,7 +359,7 @@ final class AppController {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try newSession.start() }
             Task { @MainActor in
-                self?.didStart(newSession, resumed: resumed, result: result)
+                self?.didStart(newSession, resumed: resumed, confirmed: confirmed, result: result)
             }
         }
     }
@@ -349,7 +371,7 @@ final class AppController {
         notifyUser(title: "quill — recording failed", body: "\(error)")
     }
 
-    private func didStart(_ newSession: RecordingSession, resumed: Bool, result: Result<Void, Error>) {
+    private func didStart(_ newSession: RecordingSession, resumed: Bool, confirmed: Bool, result: Result<Void, Error>) {
         starting = false
         defer { if quitAfterStart { NSApp.reply(toApplicationShouldTerminate: prepareToQuit()) } }
         if case .failure(let error) = result {
@@ -384,6 +406,7 @@ final class AppController {
             if liveWanted { showLivePanel() }
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
+        if !resumed { RecordingHooks.started(newSession.dir, confirmed) }
     }
 
     private func toggleLivePanel() {

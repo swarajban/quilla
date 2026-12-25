@@ -151,6 +151,7 @@ final class MeetingLibrary {
 
     let root: URL
     var record: () -> Void = {}
+    var recordNow: () -> Void = {}
     var review: (URL) -> Void = { _ in }
     var resume: () -> Void = {}
     var openFolder: () -> Void = {}
