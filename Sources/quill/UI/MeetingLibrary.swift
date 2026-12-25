@@ -155,6 +155,8 @@ final class MeetingLibrary {
     let player = MeetingPlayer.forRecordings()
     var record: () -> Void = {}
     var recordNow: () -> Void = {}
+    var generateSummary: (@MainActor (URL, String?, SummaryRegeneration.Plan) async throws -> Void)?
+    var generatingSummaries = Set<URL>()
     var review: (URL) -> Void = { _ in }
     /// Ask the engine to transcribe one meeting: the explicit per-meeting action behind Transcribe and Try Again.
     var transcribe: ((URL) async throws -> Void)?
