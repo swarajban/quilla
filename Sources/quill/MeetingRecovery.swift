@@ -83,6 +83,7 @@ enum MeetingRecovery {
     @discardableResult
     static func rebuild(_ dir: URL, liveTranscript: Bool = true,
                         length: (URL) -> Double? = audioSeconds) throws -> Outcome {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         guard !ActiveCaptures.contains(dir) else { throw Failure.recording }
         guard !exists("meta.json", in: dir) else { throw Failure.alreadyListed }
         guard let candidate = candidate(dir) else { throw Failure.notRecoverable }

@@ -432,6 +432,10 @@ private struct Archive {
             _ = try RecordingSession(resumeInto: session.dir, policy: .xai, summary: .xai, sync: archive.config)
         }
         #expect(!WorkLedger.begin(.sync, for: session.dir) && !WorkLedger.finish(.transcript, for: session.dir))
+        #expect(throws: EngineAccess.BrowseOnly.self) { try MeetingRecovery.rebuild(archive.dir("2026-12-22-1000-unlisted")) }
+        #expect(throws: EngineAccess.BrowseOnly.self) {
+            try MeetingPolicy.grant(.init(dir: archive.dir("2026-08-20-0900-untranscribed"), kind: .audio, provider: "xai"))
+        }
         for meeting in try await LocalMeeting.scan(archive.root) { _ = await LocalMeeting.document(meeting.id) }
     }
     #expect(archive.probe.quiet)
