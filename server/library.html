@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f5ef">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191816">
+  <meta name="apple-mobile-web-app-title" content="Quilla">
   <title>Quilla · Meetings</title>
+  <link rel="manifest" href="/assets/quilla.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/quilla-180.png">
   <link rel="icon" href="/assets/quill.svg">
   <link rel="stylesheet" href="/assets/library.css">
   <script src="/assets/library.js" type="module"></script>
@@ -25,8 +30,9 @@
     <symbol id="up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
     <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
   </svg>
-  <aside aria-label="Meeting library">
+  <section id="library" role="complementary" aria-label="Meeting library">
     <header>
+      <span class="visually-hidden" role="heading" aria-level="1">Meeting library</span>
       <div class="library-heading">
         <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
         <button id="filters" aria-haspopup="dialog"><svg><use href="#filter-icon"/></svg>Filters</button>
@@ -42,6 +48,7 @@
       </div>
     </header>
     <nav aria-label="Meetings">
+      <p id="result-count" class="visually-hidden" role="status"></p>
       <div id="results" aria-busy="true"></div>
       <button id="more" hidden>Load more</button>
       <p id="status" role="status">Loading meetings…</p>
@@ -51,7 +58,7 @@
       <span><svg><use href="#lock"/></svg>Private library</span>
       <form method="post" action="/owner/logout"><button>Sign out</button></form>
     </footer>
-  </aside>
+  </section>
   <dialog id="filter-dialog" aria-labelledby="filter-title">
     <form>
       <h2 id="filter-title">Filter meetings</h2>

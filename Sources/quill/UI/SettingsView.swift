@@ -94,6 +94,9 @@ struct SettingsView: View {
                         case .sync: sync
                         case .advanced: advanced
                         }
+                        ForEach(SettingsSections.sections(in: editor.pane)) { section in
+                            group(section.title) { section.content() }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 30).padding(.vertical, 24)
@@ -117,8 +120,7 @@ struct SettingsView: View {
     }
 
     private func hint(_ text: String) -> some View {
-        Text(text).font(.callout).lineSpacing(3).foregroundStyle(Color.muted)
-            .fixedSize(horizontal: false, vertical: true)
+        SettingsHint(text)
     }
 
     private func toggle(_ label: String, _ value: Binding<Bool>) -> some View {
@@ -128,13 +130,7 @@ struct SettingsView: View {
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.system(size: 14, weight: .semibold))
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        .background(Color.rail.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.muted.opacity(0.16)))
+        SettingsCard(title, content: content)
     }
 
     private var keys: some View {
