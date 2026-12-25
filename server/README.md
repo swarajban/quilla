@@ -12,12 +12,15 @@ Generate **independent random credentials** in a password manager (e.g. 32 rando
 | --- | --- |
 | `PUBLIC_ORIGIN` | Exact HTTPS origin of the site, e.g. `https://<app>.fly.dev`, **no trailing slash**. Used to check browser requests. |
 | `OWNER_KEY` | Required. The only key accepted by browser sign-in; not a bearer token. |
+| `PERSIST_SESSIONS` | Optional, default `0`. Set `1` to preserve browser sessions through a restart on the same volume. |
 | `DEVICE_TOKENS` | One per recorder, comma-separated without spaces. May upload/replace meetings and invoke the optional iOS helpers. Cannot read the library. |
 | `LIBRARY_DEVICE_TOKENS` | Optional. Same as device tokens **plus read access to every meeting**, including notes. Move a trusted phone’s token here from `DEVICE_TOKENS` only when enabling library browsing. Never list it twice. |
 | `AGENT_TOKENS` | One per trusted agent, comma-separated without spaces. Read-only access to **all** meetings over `/mcp`. |
 | `OPENAI_API_KEY` | Optional, server-side only. Enables the billable OpenAI helpers for device-token holders. |
 
-Omit a token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; a restart invalidates all sessions.
+Omit a token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; by default a restart invalidates all sessions.
+
+Persistent sign-in stores only session digests, an owner-key fingerprint and expiration times in SQLite, never reusable cookies. Both modes keep at most 32 sessions, evicting the oldest on a new sign-in. Changing the owner key or restarting with persistence disabled clears saved sessions. After restoring an older database snapshot, start with persistence disabled or rotate the owner key first so a previously signed-out session cannot become valid again.
 
 ## Test and run locally
 
@@ -66,6 +69,10 @@ Use `fly secrets import --app "$APP"` with the updated private file to replace a
 
 **Data care:** meetings and the search index persist until the volume is removed or the records are replaced. This is not end-to-end encryption: treat server, volume, snapshots and backups as sensitive. Monitor volume usage, verify Fly’s snapshot retention, and keep independent encrypted backups. Use SQLite’s online backup API or stop writes and snapshot the whole volume, not just the live `.sqlite` file. Test restoring to a separate volume before relying on backups.
 
+### Portable export
+
+The signed-in owner can `POST /owner/export` with `{}` as JSON from the same origin. Save the resulting `quilla-library.ndjson` on encrypted storage: this is **plaintext**. Each UTF-8 line holds one meeting in `/api/read` format, newest first, including notes and action items but no credentials, rendered HTML, search index or audio. An empty library produces an empty file. Use a streaming download for large libraries. Only one export may run at a time (429 with `Retry-After`); the server releases the snapshot after two minutes or on disconnect. Discard interrupted downloads. Export is not a substitute for a tested volume backup.
+
 ## Recorder API
 
 Send `Authorization: Bearer <device-token>` and `Content-Type: application/json` over HTTPS. No credentials in query strings. `PUT /api/meetings/{id}` uses a stable lowercase UUID, and **replaces** the whole record and its search entry on retry. Last write wins; reuse the same ID when adding a summary. Any 2xx means success (currently 204).
@@ -85,6 +92,10 @@ All fields above are required. Use UTC ISO 8601 (fractional seconds optional), n
 
 Two fields are optional: `notes` (Markdown up to 1,000,000 characters or null) and `actionItems` (up to 100 objects like `{"text":"Book screen","owner":"Lee","due":"Friday"}`; text required up to 2,000 characters, owner and due optional up to 200 each). String limits count UTF-16 code units. Omission clears those fields on replacement. No other properties, audio, local paths or secrets. This support does not enable any additional syncing by itself. Older servers reject unknown fields; deploy server first.
 
+For an explicit rename of an already synced meeting, send `PATCH /api/meetings/{id}` with only `{"title":"New title"}` (16 KiB body limit). This updates the title and search index, leaving transcript, summary, notes and actions unchanged. Retries with the current title do no work. A missing ID is a no-op with the same 204 response, so a write-only credential cannot check membership or recreate a deleted record by renaming it. Older servers return 404; do not fall back to uploading historical meetings.
+
+Only the signed-in browser owner can delete a synced copy. After confirmation, `POST /owner/delete` with the same-origin session and `{"id":"<lowercase UUID>","title":"<exact current title>","confirm":true}` removes one meeting, its search entry, notes and actions together. Returns 204, or 409 when the title changed or the record disappeared; refresh before confirming again. This is a logical delete, **not** secure erasure. It does not touch devices, snapshots or backups, and a later full PUT can upload the record again.
+
 ### Browsing on an authorized device
 
 Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Existing write-only devices get 403 for these routes. POST JSON bodies are limited to 16 KiB. Do not put search terms or credentials in URLs.
@@ -94,14 +105,16 @@ Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Exis
 
 An upgrade adds a separate `details` table and replacement trigger in one transaction; existing records and search entries are not rewritten. Older binaries can still write their seven-column format. On rollback, restore the old device-token configuration (reads unavailable); old PUTs clear details just like any full replacement.
 
-File-backed full-text queries run on one read-only SQLite worker, shared by browser, device and agent requests. Retry later on 503 (eight searches already outstanding or worker unavailable). Excerpts show up to 500 UTF-16 units around the first matching word in title, summary or transcript, not necessarily every term. The preview uses the browser’s Unicode folding; a rare SQLite-only match can have an empty excerpt.
+File-backed full-text queries run on one read-only SQLite worker, shared by browser, device and agent requests. Respect `Retry-After` on 503 (eight searches already outstanding or worker unavailable). Search checks composed and decomposed prefixes without rewriting stored text. SQLite’s Unicode tokenizer can fold accents, so matches need not be verbatim. Excerpts show up to 500 UTF-16 units around the first matching word in title, summary or transcript, not necessarily every term. When browser and SQLite word boundaries disagree, the excerpt falls back to a leading preview.
 
 ### Optional iOS helpers
 
 - `POST /api/realtime-token` with `{}` returns `{"value":"<ephemeral-secret>","expiresAt":<unix-seconds>}`. Use it immediately as bearer auth on `wss://api.openai.com/v1/realtime?intent=transcription`. The server requests a [GA client secret](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create/) with a 60-second TTL and a transcription session for mono PCM16, 24 kHz, `server_vad`, `gpt-transcribe`. This is the [committed-turn model](https://developers.openai.com/api/docs/guides/realtime-transcription/); `gpt-live-transcribe` does **not** support server VAD. Audio goes directly from iOS to OpenAI, not through this service.
 - `POST /api/summarize` with `{"transcript":"<plain text>"}` (up to 500,000 characters) sends text to OpenAI Responses using `gpt-6.3-astra` and `store: false`, returning `{"summary":"<Markdown>"}`. It doesn’t save a meeting. Upload separately with PUT.
 
-Both return 503 without `OPENAI_API_KEY`, 502 for unavailable or invalid provider responses. Keep the transcript and upload with `summary: null` if summarization fails. Treat device tokens as spending credentials when enabled; use a dedicated OpenAI project and monitor usage. Revoking a device doesn’t terminate an already connected Realtime session. Obtain permission before recording or sharing meeting content with any service.
+Both return 503 without `OPENAI_API_KEY`, 502 for unavailable or invalid provider responses (including over 512 KiB). Valid requests are limited per device credential to 10 summaries and 60 realtime tokens in independent one-minute windows. Respect 429 `Retry-After`; these in-process quotas reset on restart and are **not** billing caps. The server aborts pending requests on disconnect or after 60 seconds, which does not guarantee the provider stops processing. Summary request bodies are limited to 3 MiB. Keep the transcript and upload with `summary: null` if summarization fails. Treat device tokens as spending credentials when enabled; use a dedicated OpenAI project and monitor usage. Revoking a device doesn’t terminate an already connected Realtime session. Obtain permission before recording or sharing meeting content with any service.
+
+The HTTP server accepts headers for 15 seconds and request bodies for 90 seconds. On shutdown it stops accepting connections and allows up to 25 seconds to drain requests before closing remaining connections, inside Fly’s 30-second grace period. Only self-hosted public fonts are cached (one week); pages and API responses use `no-store`.
 
 ## Connect a read-only agent
 

@@ -20,15 +20,24 @@
     <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
     <symbol id="text" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h9"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+    <symbol id="filter-icon" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    <symbol id="options-icon" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
   </svg>
   <aside aria-label="Meeting library">
     <header>
-      <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
+      <div class="library-heading">
+        <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
+        <button id="filters" aria-haspopup="dialog"><svg><use href="#filter-icon"/></svg>Filters</button>
+      </div>
       <label class="search">
         <svg><use href="#search"/></svg>
         <input type="search" id="query" aria-label="Search meetings" aria-keyshortcuts="/" placeholder="Search meetings" maxlength="200" autocomplete="off" enterkeyhint="search" spellcheck="false">
         <kbd>/</kbd>
       </label>
+      <div id="active-filters" hidden>
+        <span></span>
+        <button aria-label="Clear filters">Clear</button>
+      </div>
     </header>
     <nav aria-label="Meetings">
       <div id="results"></div>
@@ -41,13 +50,50 @@
       <form method="post" action="/owner/logout"><button>Sign out</button></form>
     </footer>
   </aside>
-  <main id="reader" tabindex="-1">
+  <dialog id="filter-dialog" aria-labelledby="filter-title">
+    <form>
+      <h2 id="filter-title">Filter meetings</h2>
+      <label>Recorded on
+        <select name="source">
+          <option value="">All devices</option>
+          <option value="mac">Mac</option>
+          <option value="ios">iPhone</option>
+        </select>
+      </label>
+      <label>From<input name="start" type="date" min="0001-01-01" max="9999-12-31"></label>
+      <label>Through<input name="end" type="date" min="0001-01-01" max="9999-12-31"></label>
+      <div class="dialog-actions">
+        <button type="reset">Clear</button>
+        <button type="button" id="cancel-filters">Cancel</button>
+        <button class="primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="meeting-dialog" aria-labelledby="action-title" aria-describedby="action-meeting action-date">
+    <h2 id="action-title">Meeting options</h2>
+    <p id="action-meeting" dir="auto"></p>
+    <p id="action-date"></p>
+    <div id="options">
+      <button id="copy-link">Copy private link</button>
+      <button class="danger" id="remove">Delete synced copy…</button>
+    </div>
+    <p id="warning" hidden>This removes the meeting from your web library and connected tools, not local recordings or backups. The next full upload restores it, including a Mac sync after a speaker edit or a pending retry.</p>
+    <p id="action-status" role="status"></p>
+    <div class="dialog-actions">
+      <button id="cancel-action" autofocus>Done</button>
+      <button id="confirm-delete" aria-describedby="action-meeting action-date warning" class="primary" hidden>Delete copy</button>
+    </div>
+  </dialog>
+  <main id="reader" aria-label="Meeting reader" tabindex="-1">
     <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
     <p id="notice" role="status"></p>
     <button id="retry-read" hidden>Try again</button>
     <article hidden>
       <header>
-        <div id="date"></div>
+        <div class="meeting-heading">
+          <div id="date"></div>
+          <button id="meeting-options" aria-haspopup="dialog" aria-label="Meeting options" title="Meeting options"><svg><use href="#options-icon"/></svg></button>
+        </div>
         <h1></h1>
         <div id="details">
           <span id="time"></span>
@@ -60,10 +106,11 @@
         <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
         <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
       </div>
-      <p id="link-status" role="status"></p>
+      <div id="meeting-details"></div>
       <section id="notes" aria-label="Summary"></section>
       <section id="words" aria-label="Transcript"></section>
     </article>
   </main>
+  <p id="link-status" role="status"></p>
 </body>
 </html>
