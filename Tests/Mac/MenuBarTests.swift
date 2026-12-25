@@ -100,3 +100,24 @@ import UserNotifications
     levels.show(microphone: 0, system: 0)
     #expect(levels.accessibilityLabel() == "Input levels. Microphone is quiet. Mac audio is quiet.")
 }
+
+@MainActor @Test func globalShortcutMenuShowsTheChoice() throws {
+    guard ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] != nil else { return }
+    _ = NSApplication.shared
+    let bar = MenuBarController()
+    let menu = try #require(bar.toggleItem.menu)
+    var chosen = RecordShortcut.off
+    bar.shortcut = { (chosen, chosen != .controlOptionSpace) }
+    bar.onShortcut = { chosen = $0 }
+    bar.menuNeedsUpdate(menu)
+    let item = try #require(menu.items.first { $0.title == "Global Shortcut" })
+    let submenu = try #require(item.submenu)
+    #expect(submenu.items.first { $0.state == .on }?.title == "Off")
+    let index = try #require(submenu.items.firstIndex { $0.title == "⌃⌥Space" })
+    submenu.performActionForItem(at: index)
+    #expect(chosen == .controlOptionSpace)
+    bar.menuNeedsUpdate(menu)
+    #expect(item.title == "Global Shortcut (⌃⌥Space)")
+    #expect(submenu.items.first { $0.state == .on }?.title == "⌃⌥Space")
+    #expect(submenu.items.last?.title == "⌃⌥Space is in use by another app")
+}
