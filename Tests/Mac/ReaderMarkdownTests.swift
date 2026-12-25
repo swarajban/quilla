@@ -149,6 +149,19 @@ func unmatchedMarksAreReadInLinearTime(_ mark: String) {
     #expect(Markdown.inline(String(repeating: "*b* ", count: Markdown.limit)).count == 1)
 }
 
+@Test func reviewedSummaryShapesReadAsWritten() {
+    #expect(Markdown.blocks("#1 risk is rain") == [.paragraph("#1 risk is rain")])
+    #expect(Markdown.blocks("- Cost is 5 ** 2 = 25") == [.item(depth: 0, marker: .bullet, text: "Cost is 5 ** 2 = 25")])
+    #expect(Markdown.inline("Cost is 5 ** 2 = 25 and 2 ** 3 = 8").map(\.style) == [[]])
+    #expect(Markdown.blocks("+ Plus bullet\n  - nested") == [
+        .item(depth: 0, marker: .bullet, text: "Plus bullet"), .item(depth: 1, marker: .bullet, text: "nested"),
+    ])
+    #expect(Markdown.blocks("# One\n### Three") == [.heading(1, "One"), .heading(3, "Three")])
+    #expect(Markdown.blocks("- **Ari**: confirm the projector (due Thursday)") ==
+            [.item(depth: 0, marker: .bullet, text: "**Ari**: confirm the projector (due Thursday)")])
+    #expect(Markdown.blocks("(Summary cut short: the provider reached its output limit.)").count == 1)
+}
+
 @Test func markdownStaysQuickOnALongSummary() {
     let section = "## Topic\n- **Owner** will check the `rig` and https://example.com/a before *Thursday*\n\nPlain paragraph with x<limit && y>floor.\n"
     let long = String(repeating: section, count: 400)
