@@ -130,7 +130,12 @@ private extension NSView {
     try await eventually("following again") { remaining(transcript) < 2 }
     scroll(transcript, toLatest: false)
     try await Task.sleep(for: .milliseconds(600))
-    scroll(transcript, toLatest: true)
+    #expect(remaining(transcript) > 1000)
+    // Scroll back down the way a reader does: keep going until the end is reached.
+    try await eventually("the end of the transcript") {
+        scroll(transcript, toLatest: true)
+        return remaining(transcript) < 2
+    }
     try await Task.sleep(for: .milliseconds(600))
     library.live?.segments += turns
     try await Task.sleep(for: .milliseconds(600))

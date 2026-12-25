@@ -126,9 +126,14 @@ private struct LiveTranscript: View {
                     Position(offset: geometry.contentOffset.y,
                              remaining: geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height)
                 } action: { old, new in
-                    if abs(new.offset - old.offset) > 0.5 {
+                    if new.remaining < 8 {
+                        // At the very end, however it got there.
+                        following = true
+                    } else if abs(new.offset - old.offset) > 0.5 {
+                        // The reader moved: keep following only near the end.
                         following = new.remaining < 60
-                    } else if following, new.remaining > 1 {
+                    } else if following {
+                        // The transcript grew underneath: stay on the newest words.
                         proxy.scrollTo("latest", anchor: .bottom)
                     }
                 }
