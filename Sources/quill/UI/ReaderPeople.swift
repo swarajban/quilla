@@ -10,7 +10,7 @@ struct ReaderPeople: View {
     @State private var people: [String] = []
 
     /// A short line for the header: the first two names, then how many more.
-    static func line(_ people: [String]) -> String {
+    nonisolated static func line(_ people: [String]) -> String {
         let shown = people.prefix(2).joined(separator: ", ")
         return people.count > 2 ? "\(shown) +\(people.count - 2)" : shown
     }
