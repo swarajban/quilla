@@ -1,4 +1,4 @@
-import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
+import { matchingWords, opensTranscript, prefixes, resultPreview, transcriptMatch } from "./search.js";
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
 import { setupMeetingActions } from "./meeting-actions.js";
@@ -45,7 +45,7 @@ function duration(ms) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 }
 
-function highlight(node) {
+function highlight(node, preferred) {
   const terms = prefixes(input.value);
   if (!terms.length) return;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
@@ -53,13 +53,20 @@ function highlight(node) {
   while (walker.nextNode()) nodes.push(walker.currentNode);
   let remaining = 500;
   for (const text of nodes) {
-    if (!remaining) break;
+    if (!remaining && !preferred) break;
     let end = 0;
     const fragment = document.createDocumentFragment();
-    for (const { index, word } of matchingWords(text.data, terms)) {
-      fragment.append(text.data.slice(end, index), element("mark", word));
+    for (const { index, word, key } of matchingWords(text.data, terms)) {
+      if (!remaining && key !== preferred) continue;
+      const mark = element("mark", word);
+      if (key === preferred) {
+        mark.className = "primary-hit";
+        preferred = undefined;
+      }
+      fragment.append(text.data.slice(end, index), mark);
       end = index + word.length;
-      if (!--remaining) break;
+      if (remaining) remaining--;
+      if (!remaining && !preferred) break;
     }
     if (!end) continue;
     fragment.append(text.data.slice(end));
@@ -83,7 +90,9 @@ function addRow(item) {
   const link = document.createElement("a");
   link.href = `#${item.id}`;
   link.append(element("strong", item.title));
-  if (item.excerpt && item.title !== item.excerpt) link.append(element("p", item.excerpt));
+  if (item.excerpt && item.title !== item.excerpt) {
+    link.append(element("p", resultPreview(item.excerpt, prefixes(input.value))));
+  }
   highlight(link);
   link.append(" ", element("small", `${time.format(started)}  ·  ${duration(item.durationMs)}`));
   results.append(link);
@@ -184,7 +193,9 @@ function switchView(transcript, { target, match } = {}) {
   if (transcript && target && !linked) {
     notify("Linked passage not found");
   }
-  const first = transcript ? $("#words mark.active") || linked || $("#words mark") : $("#notes mark");
+  const first = transcript
+    ? $("#words mark.active") || linked || $("#words mark.primary-hit") || $("#words mark")
+    : $("#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
     first.scrollIntoView({ block: "center" });
   }
