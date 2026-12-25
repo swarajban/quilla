@@ -43,7 +43,7 @@ private func worker(_ policy: TranscriptionPolicy, calls: Calls) -> Transcriptio
         library: LibrarySync(config: { .disabled }, tracking: .ledger) { _ in 204 }, notesDir: { nil },
         summaryDestination: { .xai },
         engines: .init(policy: { policy }, make: { CountingEngine(name: $0.rawValue, calls: calls) }),
-        generateSummary: { _, _, _ in throw URLError(.timedOut) })
+        generateSummary: { _ in throw URLError(.timedOut) })
 }
 
 @Test func pinsAreFollowedExactlyAndAnythingUnreadableRefuses() throws {
@@ -223,7 +223,7 @@ private func worker(_ policy: TranscriptionPolicy, calls: Calls) -> Transcriptio
             asked.add("policy")
             return asked.list.count == 1 ? .parakeet : .xai
         }, make: { CountingEngine(name: $0.rawValue, calls: calls) }),
-        generateSummary: { _, _, _ in throw URLError(.timedOut) })
+        generateSummary: { _ in throw URLError(.timedOut) })
     try await worker.request(.transcribe, for: legacy)
     for _ in 0..<200 where worker.isProcessing { try await Task.sleep(for: .milliseconds(10)) }
     #expect(asked.list.count >= 2 && calls.list.isEmpty)
