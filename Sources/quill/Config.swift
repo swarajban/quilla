@@ -58,15 +58,24 @@ enum ConfigProblem: Equatable, Sendable {
         }
     }
 
-    var notice: String {
-        "\(explanation) Recordings stay on this Mac, untranscribed, until it’s repaired in Settings (⌘,)."
+    /// The standing explanation for the library: what is wrong, where new
+    /// recordings go meanwhile, and where to repair it.
+    func notice(recordings: URL) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = recordings.path
+        let folder = path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        return "\(explanation) Until it’s repaired in Settings (⌘,), new recordings are kept in \(folder) "
+            + "and are not transcribed, summarized or synced."
     }
 }
 
 enum ConfigState {
     case missing
     case ready([String: Any])
-    case broken(ConfigProblem)
+    /// `salvage` holds the recordings folder (and its sandbox bookmark) when
+    /// the file parsed and that entry itself is sound, so a typo elsewhere
+    /// does not also move new recordings to another folder.
+    case broken(ConfigProblem, salvage: [String: Any] = [:])
 
     init(contentsOf url: URL) {
         let data: Data
@@ -86,7 +95,14 @@ enum ConfigState {
             return
         }
         if let key = ConfigSchema.invalidKey(in: json) {
-            self = .broken(.value(key))
+            var salvage: [String: Any] = [:]
+            if let folder = json["recordings_dir"] as? String {
+                salvage["recordings_dir"] = folder
+                if let bookmark = (json["mac_bookmarks"] as? [String: Any])?["recordings_dir"] as? String {
+                    salvage["mac_bookmarks"] = ["recordings_dir": bookmark]
+                }
+            }
+            self = .broken(.value(key), salvage: salvage)
         } else {
             self = .ready(json)
         }
@@ -119,13 +135,16 @@ enum ConfigSchema {
 
     /// The first known key whose value has the wrong type, as a dotted path
     /// such as `summary.enabled`, or nil when the document can be trusted.
+    ///
+    /// A JSON `null` is the same as leaving the key out: hand-edited files
+    /// use it to mean "unset", and Quilla has always read it that way.
     static func invalidKey(in json: [String: Any]) -> String? {
         for group in groups {
-            if let value = json[group], !(value is [String: Any]) { return group }
+            if let value = json[group], !(value is NSNull), !(value is [String: Any]) { return group }
         }
         for (group, key, kind) in keys {
             let container = group.map { json[$0] as? [String: Any] ?? [:] } ?? json
-            guard let value = container[key] else { continue }
+            guard let value = container[key], !(value is NSNull) else { continue }
             let valid = switch kind {
             case .string: value is String
             case .bool: isBool(value)
@@ -134,7 +153,8 @@ enum ConfigSchema {
             if !valid { return group.map { "\($0).\(key)" } ?? key }
         }
         for (key, value) in (json["mac_keychain"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key })
-        where Credential(rawValue: key) != nil && (value as? String).flatMap(UUID.init(uuidString:)) == nil {
+        where Credential(rawValue: key) != nil && !(value is NSNull)
+            && (value as? String).flatMap(UUID.init(uuidString:)) == nil {
             return "mac_keychain.\(key)"
         }
         return nil
@@ -148,7 +168,7 @@ struct ConfigSnapshot {
     let state: ConfigState
 
     var problem: ConfigProblem? {
-        if case .broken(let problem) = state { return problem }
+        if case .broken(let problem, _) = state { return problem }
         return nil
     }
 
@@ -171,8 +191,19 @@ struct ConfigSnapshot {
         return text
     }
 
+    /// Where folders are read from: the settings, or what could be salvaged
+    /// of them. A file that can't be used keeps its recordings folder when
+    /// that entry is sound, and never its notes folder.
+    var folderSettings: [String: Any] {
+        switch state {
+        case .missing: [:]
+        case .ready(let json): json
+        case .broken(_, let salvage): salvage
+        }
+    }
+
     func folder(_ key: String) -> URL? {
-        guard let path = text(json?[key]) else { return nil }
+        guard let path = text(folderSettings[key]) else { return nil }
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
@@ -260,7 +291,7 @@ enum Config {
     static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Recordings", isDirectory: true)
 
-    static let folders = MacKeychain.sandboxed ? FolderAccess(json: current().json ?? [:]) : nil
+    static let folders = MacKeychain.sandboxed ? FolderAccess(json: current().folderSettings) : nil
 
     /// Read the settings file now. A file that can't be used is reported once
     /// on stderr and in the app; it is never silently replaced by defaults.
