@@ -45,6 +45,14 @@ Keychain protects storage, not a compromised running device.
    edit the title and optionally **Generate summary**. **Save to library** sends
    text and metadata, then removes the local draft after success. Returning to
    **Meetings** without saving keeps the draft under **On this iPhone**.
+6. Tap **Browse library** to request your saved meetings. Reading requires
+   an updated server and a token explicitly enabled for library reads
+   (`LIBRARY_DEVICE_TOKENS` instead of `DEVICE_TOKENS`). A write-only token
+   still works for saving. Nothing is fetched at launch. Search the server
+   by submitting a query or filtering by device. Open a result to read
+   available summary, actions, notes and transcript. Find within a section
+   works locally; Share sends the entire selected section to the destination
+   you choose, not just the matching lines.
 
 ## Recovery
 
@@ -97,6 +105,10 @@ Keychain protects storage, not a compromised running device.
   connection follows redirects. No request to `/api/realtime-token` is needed;
   older builds can continue using their existing service. No audio, xAI key
   or local paths go to the library.
+- **Browse library** uses `POST /api/list` with search and pagination in
+  the request body and `POST /api/read` for an opened meeting. Results are
+  in memory, not copied into local drafts. Closing the library discards its
+  browsing state. No credentials or search terms are placed in query strings.
 - Only **Generate summary** sends `{transcript}` to `POST /api/summarize`
   for OpenAI processing and expects `{summary}` (Markdown). This optional
   feature requires `OPENAI_API_KEY` on the library server.

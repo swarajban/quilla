@@ -60,7 +60,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Meeting library (optional)")
                 } footer: {
-                    Text("Only for syncing text and requesting summaries. Use a trusted HTTPS server and its device token, never an API key. Enter a new token to change servers.")
+                    Text("Use a trusted HTTPS server and its device token, never an API key. Saving text and requesting summaries are optional. Browsing needs a read-enabled token. Enter a new token to change servers.")
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

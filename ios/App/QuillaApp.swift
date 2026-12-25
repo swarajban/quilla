@@ -98,6 +98,7 @@ struct HomeView: View {
     @State private var drafts = [Meeting]()
     @State private var current: Recorder?
     @State private var showSettings = false
+    @State private var showLibrary = false
     @State private var message: String?
     @State private var problem: String?
     private let store = DraftStore(directory: URL.applicationSupportDirectory.appending(path: "Drafts"))
@@ -130,6 +131,9 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showSettings) { SettingsView(connection: $connection, hasKey: $hasKey) }
+        .sheet(isPresented: $showLibrary) {
+            if let connection { LibraryView(library: Library(connection: connection)) }
+        }
     }
 
     private var home: some View {
@@ -170,6 +174,23 @@ struct HomeView: View {
                 }
                 .padding(22)
                 .background(Color.card, in: RoundedRectangle(cornerRadius: 26))
+                if connection != nil {
+                    Button { showLibrary = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "books.vertical.fill").font(.title2).foregroundStyle(Color.pine)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Browse library").font(.headline)
+                                Text("Search saved meetings from Mac and iPhone")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .padding()
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain)
+                }
                 if !drafts.isEmpty {
                     Text("On this iPhone").font(.title3.bold())
                     ForEach(drafts) { draft in

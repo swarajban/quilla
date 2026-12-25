@@ -44,7 +44,13 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 struct Library: Sendable {
-    private static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
     let connection: Connection
     var transport: @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
         try await session.data(for: $0)
@@ -76,5 +82,45 @@ struct Library: Sendable {
     func save(_ meeting: Meeting) async throws {
         _ = try await request("meetings/" + meeting.id.uuidString.lowercased(),
                               body: Meeting.Upload(meeting: meeting), method: "PUT")
+    }
+
+    func list(_ search: LibrarySearch, offset: Int = 0) async throws -> LibraryPage {
+        struct Request: Encodable {
+            let query: String
+            let source: LibrarySource?
+            let offset: Int
+            let limit = 25
+        }
+        let body = Request(query: search.query, source: search.source, offset: offset)
+        guard body.query.utf16.count <= 200 else { throw LibraryError.status(400) }
+        let data = try await request("list", body: body)
+        guard let page = try? Self.decoder().decode(LibraryPage.self, from: data),
+              page.meetings.count <= body.limit,
+              page.meetings.allSatisfy({ $0.durationMs >= 0 }),
+              page.nextOffset.map({ $0 > offset && !page.meetings.isEmpty }) ?? true else {
+            throw LibraryError.invalidResponse
+        }
+        return page
+    }
+
+    func read(_ id: UUID) async throws -> SavedMeeting {
+        let data = try await request("read", body: ["id": id.uuidString.lowercased()])
+        guard let meeting = try? Self.decoder().decode(SavedMeeting.self, from: data),
+              meeting.entry.id == id, meeting.entry.durationMs >= 0 else {
+            throw LibraryError.invalidResponse
+        }
+        return meeting
+    }
+
+    private static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(String.self)
+            if let date = try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) {
+                return date
+            }
+            return try Date(value, strategy: .iso8601)
+        }
+        return decoder
     }
 }

@@ -11,6 +11,8 @@
 		32BA082A148BA6F86D3A70B5 /* LibrarySetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500EAC49359BF5883DBE70A8 /* LibrarySetupTests.swift */; };
 		5331F19BF0229DF5F413BE5D /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */; };
 		88333BE35676FA33C5C210B0 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 209DE193330EE082F8564F13 /* Library.swift */; };
+		C0775C62271443B785084766 /* LibraryFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A34739E82D44133AE77BED1 /* LibraryFeed.swift */; };
+		C05CD6052FD34C468A7BCAF6 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E5B36DFC8534354BAF3721D /* LibraryView.swift */; };
 		8B8F93BB258FD55A7A35BFDA /* QuillaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */; };
 		8CB3D14671D4A68CA455084F /* Recorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E1B336523B5A8A6763D1D66 /* Recorder.swift */; };
 		8CD930AED761B4A68A94178D /* Meeting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 508202F2A2D2F8508DA6A6D0 /* Meeting.swift */; };
@@ -38,6 +40,8 @@
 		1289D478B08F68D2B8D5F0C9 /* MeetingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MeetingView.swift; sourceTree = "<group>"; };
 		0CF316C1057F4CAF8323B823 /* LiveCapture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveCapture.swift; sourceTree = "<group>"; };
 		209DE193330EE082F8564F13 /* Library.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		8A34739E82D44133AE77BED1 /* LibraryFeed.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibraryFeed.swift; sourceTree = "<group>"; };
+		5E5B36DFC8534354BAF3721D /* LibraryView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		2FDB72B02E7A5B408F03D8E4 /* Keychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
 		3F9F42D7ED4BEA1341B0424B /* Quilla.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Quilla.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		500EAC49359BF5883DBE70A8 /* LibrarySetupTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibrarySetupTests.swift; sourceTree = "<group>"; };
@@ -85,6 +89,7 @@
 			isa = PBXGroup;
 			children = (
 				209DE193330EE082F8564F13 /* Library.swift */,
+				8A34739E82D44133AE77BED1 /* LibraryFeed.swift */,
 				508202F2A2D2F8508DA6A6D0 /* Meeting.swift */,
 				6F9BAB7E92B1682169D81295 /* Realtime.swift */,
 				0E1B336523B5A8A6763D1D66 /* Recorder.swift */,
@@ -120,6 +125,7 @@
 				0CF316C1057F4CAF8323B823 /* LiveCapture.swift */,
 				C79F2C78E4DD8EF46794F3BB /* QuillaApp.swift */,
 				69CF0885107267C51219BE3B /* SettingsView.swift */,
+				5E5B36DFC8534354BAF3721D /* LibraryView.swift */,
 				7CDEFAE9E31853736ACEBDBD /* Info.plist */,
 			);
 			name = App;
@@ -256,6 +262,8 @@
 				8B8F93BB258FD55A7A35BFDA /* QuillaApp.swift in Sources */,
 				939E87035894908EDDE316A0 /* SettingsView.swift in Sources */,
 				88333BE35676FA33C5C210B0 /* Library.swift in Sources */,
+				C0775C62271443B785084766 /* LibraryFeed.swift in Sources */,
+				C05CD6052FD34C468A7BCAF6 /* LibraryView.swift in Sources */,
 				8CD930AED761B4A68A94178D /* Meeting.swift in Sources */,
 				ECD71CAF976A609B00134410 /* Realtime.swift in Sources */,
 				8CB3D14671D4A68CA455084F /* Recorder.swift in Sources */,
