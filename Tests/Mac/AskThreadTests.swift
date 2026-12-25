@@ -548,6 +548,10 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         #expect(text.contains("HERON-7.") && text.contains("HERON-41.") && !text.contains("HERON-8.") && !text.contains("walrus"))
         #expect(Set(prepared.disclosure.sources.map(\.folder)) == ["m7", "m41"])
         #expect(prepared.disclosure.searched == 60 && prepared.disclosure.excluded == ["recorded with transcription off": 1])
+        scope.ranked = { _, limit in Array(repeating: "private", count: limit) }
+        let crowded = await scope.prepare("heron budget marker", chat: AskChat(), provider: .anthropic)
+        guard case .send(let fallback) = crowded.outcome else { Issue.record("Excluded hits hid eligible meetings"); return }
+        #expect(!fallback.meetings.isEmpty && !fallback.messages.map(\.text).joined().contains("walrus"))
         // No index answer (not built yet): every allowed meeting is read, as in a small library.
         scope.ranked = { _, _ in nil }
         let scanned = await scope.prepare("What is the marker HERON-8?", chat: AskChat(), provider: .anthropic)
