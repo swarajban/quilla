@@ -2,6 +2,7 @@ import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./sea
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
 import { setupMeetingActions } from "./meeting-actions.js";
+import { renderDetails } from "./meeting-details.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -195,6 +196,7 @@ async function select() {
     $("#duration").textContent = duration(current.durationMs);
     $("#device-icon").setAttribute("href", `#${current.source}`);
     $("#device").textContent = current.source === "mac" ? "Mac" : "iPhone";
+    renderDetails($("#meeting-details"), current, copyText);
     $("#notes").innerHTML = current.html;
     highlight($("#notes"));
     $("#words").replaceChildren();
@@ -237,6 +239,7 @@ const actions = setupMeetingActions({
   refresh() {
     current = undefined;
     $("h1").textContent = "";
+    $("#meeting-details").replaceChildren();
     $("#notes").replaceChildren();
     $("#words").replaceChildren();
     refresh(0);

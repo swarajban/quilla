@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t, firstTranscript = transcript) {
+async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -47,6 +47,7 @@ async function fixture(t, firstTranscript = transcript) {
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
       summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
+      ...(i ? {} : firstDetails),
     });
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
@@ -166,6 +167,52 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("read and copy only uploaded actions and notes, independently of the summary", async t => {
+  const page = await fixture(t, transcript, {
+    actionItems: [
+      { text: "Send the revised proof to the printer.", owner: "You", due: "Thursday" },
+      { text: "Bring both paper samples to the studio.", owner: "Studio", due: "Friday" },
+      { text: "Confirm the foldout dimensions." },
+    ],
+    notes: "Look at the linen stock again. <!-- 0:05 -->\nCheck the margin on page 16.",
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details");
+  await page.getByText("Copy action items").click();
+  await page.getByText("Action items copied").waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /printer\. \(You · Due Thursday\)/);
+  await page.getByText("Copy notes").click();
+  await page.getByText("Notes copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Look at the linen stock again.\nCheck the margin on page 16.");
+  await page.click("#copy");
+  await page.getByText("Summary copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), summary);
+  await page.reload();
+  await page.waitForSelector("#notes");
+  await page.click("#results a");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector("#notes");
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details-phone");
+  await page.click(".back");
+  await page.locator("#results a").nth(1).click();
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#meeting-details details").count(), 0);
+});
+
+test("details without a summary or transcript are visible and treated as text", async t => {
+  const page = await fixture(t, "", {
+    summary: null, notes: "<img src='/invalid'>", actionItems: [{ text: "<b>Proof</b>", owner: "<svg>" }],
+  });
+  await page.waitForSelector("#meeting-details p");
+  assert.equal(await page.locator("#meeting-details details[open]").count(), 2);
+  assert.equal(await page.locator("#meeting-details img, #meeting-details b, #meeting-details svg").count(), 0);
+  assert.equal(await page.textContent("#meeting-details p"), "<img src='/invalid'>");
 });
 
 test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
