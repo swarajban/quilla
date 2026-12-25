@@ -16,6 +16,7 @@ import Testing
          text: "Line \($0) about the courtyard seating plan and the rain cover.")
     }
     panel.render(segments)
+    #expect(view.frame.height > 2000 && scroll.documentVisibleRect.maxY >= view.frame.height - 30)
     try await Task.sleep(for: .milliseconds(200))
     let first = panel.shown
     #expect(first.hasPrefix("me: Line 0 about") && first.hasSuffix("Line 199 about the courtyard seating plan and the rain cover."))
