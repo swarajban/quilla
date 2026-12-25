@@ -36,14 +36,67 @@ enum MeetingRecovery {
         case notRecoverable
         case alreadyListed
         case recording
+        case recent
+        case alreadyCopied
 
         var errorDescription: String? {
             switch self {
             case .recording: "This meeting is still being recorded."
+            case .recent: "The audio changed recently. Make sure recording has stopped on every Mac, then wait three minutes and try again."
+            case .alreadyCopied: "This continuation already has a recovered copy in the library."
             case .notRecoverable: "There is no recorded audio in this folder to recover."
             case .alreadyListed: "This meeting already has its details. Nothing was changed."
             }
         }
+    }
+
+    static func requireStable(_ audio: [String], in dir: URL) throws {
+        for name in audio {
+            let changed = try dir.appendingPathComponent(name)
+                .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            guard let changed, changed.timeIntervalSinceNow < -180 else { throw Failure.recent }
+        }
+    }
+
+    static func copyContinuation(in dir: URL, marker: CaptureMarker,
+                                 length: (URL) -> Double? = audioSeconds) throws -> (URL, [String]) {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
+        guard !ActiveCaptures.contains(dir) else { throw Failure.recording }
+        guard marker.leg > 0, CaptureMarker.state(in: dir) == .interrupted(marker),
+              let info = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              info.isDirectory == true, info.isSymbolicLink != true,
+              let prior = try? SessionMeta.read(from: dir),
+              let json = try? JSONSerialization.jsonObject(with: prior.snapshot) as? [String: Any],
+              let audio = json["transcription_policy"] as? String, TranscriptionPolicy(rawValue: audio) != nil,
+              let text = json["summary_destination"] as? String, SummaryDestination(rawValue: text) != nil
+        else { throw Failure.notRecoverable }
+        let pins = CaptureMarker.Pins(audio: audio, text: text)
+        guard marker.pins == nil || marker.pins == pins else { throw Failure.notRecoverable }
+        let copy = CaptureMarker(revision: marker.revision, started: marker.started, leg: 0, meet: marker.meet, pins: pins)
+        let pairs = [(marker.mic, copy.mic), (marker.system, copy.system)].filter { size($0.0, in: dir) > 0 }
+        guard !pairs.isEmpty, !prior.tracks.contains(where: { $0.file == marker.mic || $0.file == marker.system })
+        else { throw Failure.notRecoverable }
+        try requireStable(pairs.map(\.0), in: dir)
+        let root = dir.deletingLastPathComponent()
+        let name = RecordingSession.folderBase(for: "Recovered continuation", at: marker.started)
+        let destination = root.appendingPathComponent("\(name)-\(marker.revision.uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: destination.path) else { throw Failure.alreadyCopied }
+        let staging = root.appendingPathComponent(".recover-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: staging) }
+        try copy.begin(in: staging)
+        for (source, target) in pairs {
+            try fm.copyItem(at: dir.appendingPathComponent(source), to: staging.appendingPathComponent(target))
+            guard size(target, in: staging) > 0, size(target, in: staging) == size(source, in: dir)
+            else { throw Failure.notRecoverable }
+        }
+        let outcome = try rebuild(staging, liveTranscript: false, length: length)
+        try requireStable(pairs.map(\.0), in: dir)
+        guard CaptureMarker.state(in: dir) == .interrupted(marker), !ActiveCaptures.contains(dir),
+              try Data(contentsOf: dir.appendingPathComponent("meta.json")) == prior.snapshot else { throw Failure.recording }
+        try fm.moveItem(at: staging, to: destination)
+        return (destination, outcome.unreadableTracks)
     }
 
     static let tracks = [(file: "mic.caf", key: "mic", speaker: "me"), (file: "system.caf", key: "system", speaker: "them")]

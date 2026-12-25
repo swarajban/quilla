@@ -5,6 +5,7 @@ struct MeetingReader: View {
     let meeting: LocalMeeting
     private var player: MeetingPlayer { library.player }
     @State private var follow = true
+    @State private var continuation: LocalMeeting?
 
     private var live: MeetingLibrary.Live? { library.isLive ? library.live : nil }
     private var document: LocalMeeting.Document? { library.document }
@@ -27,13 +28,7 @@ struct MeetingReader: View {
                         Text("Audio may be incomplete. Any notes or transcript shown here are from before the interruption.")
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 16) {
-                            if case .interrupted(let marker) = meeting.capture, marker.leg == 0, !library.readOnly {
-                                Button(library.recovering == meeting.id ? "Recovering…" : "Recover recording") {
-                                    library.recoverInterrupted(meeting)
-                                }
-                                .disabled(library.recovering != nil || library.isLive || library.starting)
-                                .pointingHand().help("Rebuild meeting details on this Mac. No audio is changed or sent.")
-                            }
+                            recoverButton
                             Button("Show local files in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting(meeting.recoveryFiles)
                             }.buttonStyle(.link).pointingHand()
@@ -76,6 +71,26 @@ struct MeetingReader: View {
         .task(id: library.isLive) { await player.load(library.isLive ? nil : meeting.id) }
         .onChange(of: segments, initial: true) { player.segments = library.isLive ? [] : segments }
         .onDisappear { player.unload(meeting.id) }
+    }
+
+    @ViewBuilder
+    private var recoverButton: some View {
+        if case .interrupted(let marker) = meeting.capture, !library.readOnly {
+            Button(library.recovering == meeting.id ? "Recovering…" :
+                    (marker.leg == 0 ? "Recover recording" : "Recover continuation…")) {
+                if marker.leg == 0 { library.recoverInterrupted(meeting) }
+                else { continuation = meeting }
+            }
+            .disabled(library.recovering != nil || library.isLive || library.starting)
+            .pointingHand().help("Recover on this Mac. No original audio is changed or sent.")
+            .confirmationDialog("Recover this continuation as a separate meeting?", isPresented: Binding(
+                get: { continuation != nil }, set: { if !$0 { continuation = nil } }
+            ), presenting: continuation) { selected in
+                Button("Copy resumed audio") { library.recoverInterrupted(selected) }
+            } message: { _ in
+                Text("Only audio from the interrupted continuation will be copied. The original meeting, its transcript and notes stay unchanged. Nothing is sent.")
+            }
+        }
     }
 
     private var heading: some View {

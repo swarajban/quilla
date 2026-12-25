@@ -184,6 +184,40 @@ private struct Unlisted {
     }
 }
 
+@Test func interruptedResumeCanOnlyBecomeASeparateLocalCopyWithTheSameRestrictions() throws {
+    let fixture = try Unlisted()
+    defer { fixture.remove() }
+    let first = try RecordingSession(root: fixture.root, policy: .parakeet, summary: .disabled, sync: .disabled)
+    let dir = first.dir
+    try Data("old audio".utf8).write(to: dir.appendingPathComponent("mic.caf"))
+    try #require(first.stop(destination: nil))
+    try Data("old publication".utf8).write(to: dir.appendingPathComponent("transcript.md"))
+    _ = try RecordingSession(resumeInto: dir, policy: .parakeet, summary: .disabled, sync: .disabled)
+    guard case .interrupted(let marker) = CaptureMarker.state(in: dir) else {
+        Issue.record("Expected interrupted continuation")
+        return
+    }
+    let mic = dir.appendingPathComponent(marker.mic)
+    let data = Data("resumed audio".utf8)
+    try data.write(to: mic)
+    #expect(throws: MeetingRecovery.Failure.recent) {
+        try MeetingRecovery.copyContinuation(in: dir, marker: marker) { _ in 30 }
+    }
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: mic.path)
+    let original = try fixture.contents(dir)
+    let (copy, unreadable) = try MeetingRecovery.copyContinuation(in: dir, marker: marker) { _ in 30 }
+    #expect(copy != dir && unreadable.isEmpty)
+    #expect(try fixture.contents(dir) == original)
+    #expect(try Data(contentsOf: copy.appendingPathComponent("mic.caf")) == data)
+    #expect(!FileManager.default.fileExists(atPath: copy.appendingPathComponent("transcript.md").path))
+    #expect(WorkLedger.entry(for: copy) == nil)
+    #expect(MeetingPolicy.decide(.audio, for: copy, provider: "xai") == .refused(.pinned(to: "parakeet")))
+    #expect(MeetingPolicy.decide(.text, for: copy, provider: "xai") == .refused(.summariesOff))
+    #expect(throws: MeetingRecovery.Failure.alreadyCopied) {
+        try MeetingRecovery.copyContinuation(in: dir, marker: marker) { _ in 30 }
+    }
+}
+
 @Test func recoveredStartTimeComesFromTheFolderNameInEitherScheme() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "America/Chicago")!
