@@ -1,5 +1,6 @@
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -213,8 +214,8 @@ class ExportTests(unittest.TestCase):
             self.exported()
 
     def test_missing_ambiguous_or_unsigned_exports_fail(self):
-        for location in ("", str(self.export / "missing")):
-            with self.subTest(location=location), self.assertRaisesRegex(SystemExit, "no App Store export"), \
+        for location, message in (("", "names no App Store export"), (str(self.export / "missing"), "does not exist")):
+            with self.subTest(location=location), self.assertRaisesRegex(SystemExit, message), \
                     patch.dict(self.environment, CI_APP_STORE_SIGNED_APP_PATH=location):
                 self.exported()
         self.installer = 'Package "Quilla.pkg":\n   Status: no signature\n'
@@ -222,15 +223,28 @@ class ExportTests(unittest.TestCase):
             self.exported()
         self.installer = SIGNED
         (self.export / "Other.pkg").touch()
-        with self.assertRaisesRegex(SystemExit, "exactly one installer"):
+        with self.assertRaisesRegex(SystemExit, "more than one installer"):
             self.exported()
         (self.export / "Other.pkg").unlink()
         (self.export / "Quilla.pkg").rename(self.export / "Quilla.app")
-        with self.assertRaisesRegex(SystemExit, "exactly one installer"):
+        with self.assertRaisesRegex(SystemExit, "holds an app but no installer"):
             self.exported()
-        with self.assertRaisesRegex(SystemExit, "exactly one installer"), \
+        with self.assertRaisesRegex(SystemExit, "holds an app but no installer"), \
                 patch.dict(self.environment, CI_APP_STORE_SIGNED_APP_PATH=str(self.export / "Quilla.app")):
             self.exported()
+        (self.export / "Quilla.app").unlink()
+        with self.assertRaisesRegex(SystemExit, "holds no installer package"):
+            self.exported()
+        (self.export / "Quilla.pkg").mkdir()
+        with self.assertRaisesRegex(SystemExit, "holds no installer package"):
+            self.exported()
+
+    def test_empty_product_variables_and_dangling_links_do_not_fail_a_good_export(self):
+        (self.export / "Dangling.log").symlink_to(self.export / "missing")
+        with patch.dict(self.environment, CI_BUNDLE_ID="", CI_TEAM_ID=""):
+            lines = self.exported()
+        self.assertIn("  Dangling.log (%d bytes)" % (self.export / "Dangling.log").lstat().st_size, lines)
+        self.assertTrue(lines[-2].startswith("Verified Apple's App Store export"))
 
     def test_export_path_may_name_the_installer_itself(self):
         with patch.dict(self.environment, CI_APP_STORE_SIGNED_APP_PATH=str(self.export / "Quilla.pkg")):
@@ -314,11 +328,81 @@ class HookTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout), (0, "Stamped build 42.\n"), result.stderr)
             self.assertIn("CURRENT_PROJECT_VERSION = 42\n", Path(config).read_text())
             result = self.run_hook("ci_pre_xcodebuild.sh", CI_PRIMARY_REPOSITORY_PATH=directory)
-            self.assertEqual((result.returncode, result.stderr), (1, "Expected a positive integer CI_BUILD_NUMBER\n"))
+            self.assertEqual((result.returncode, result.stderr),
+                             (11, "error: Quilla cloud check 11: Expected a positive integer CI_BUILD_NUMBER\n"))
 
     def test_post_hook_fails_an_archive_without_an_export_and_passes_other_actions(self):
         result = self.run_hook("ci_post_xcodebuild.sh", CI_XCODEBUILD_ACTION="build", CI_XCODEBUILD_EXIT_CODE="0")
         self.assertEqual((result.returncode, result.stdout), (0, "Nothing to verify for the build action.\n"))
         result = self.run_hook("ci_post_xcodebuild.sh", CI_XCODEBUILD_ACTION="archive",
                                CI_XCODEBUILD_EXIT_CODE="0", CI_BUILD_NUMBER="42")
-        self.assertEqual((result.returncode, result.stderr), (1, "Xcode Cloud produced no App Store export\n"))
+        self.assertEqual((result.returncode, result.stderr),
+                         (18, "error: Quilla cloud check 18: CI_APP_STORE_SIGNED_APP_PATH names no App Store export\n"))
+        result = self.run_hook("ci_post_xcodebuild.sh", CI_XCODEBUILD_ACTION="archive", CI_XCODEBUILD_EXIT_CODE="65")
+        self.assertEqual(result.returncode, 10)
+
+
+class CodeTests(unittest.TestCase):
+    """Apple's summary on GitHub shows only the hook's exit code, so each check needs its own."""
+
+    def messages(self):
+        found = []
+        for name in ("cloud.py", "verify.py", "encryption.py"):
+            text = (SCRIPTS / name).read_text()
+            for call in re.finditer(r"\bcheck\(", text):
+                depth, end = 1, call.end()
+                while depth:
+                    depth += {"(": 1, ")": -1}.get(text[end], 0)
+                    end += 1
+                message = " ".join(re.findall(r'f?"((?:[^"\\]|\\.)*)"', text[call.end():end]))
+                if message and "check failed" not in message and "Expected stamp or verify" not in message:
+                    found.append(message.replace("{source}", "app"))
+        return found
+
+    def test_every_check_has_a_code_and_codes_fit_an_exit_status(self):
+        numbers = [number for number, _ in cloud.CODES]
+        self.assertEqual(len(numbers), len(set(numbers)))
+        self.assertTrue(all(2 < number < 90 for number in numbers))
+        messages = self.messages()
+        self.assertGreater(len(messages), 40)
+        for message in messages:
+            with self.subTest(message=message):
+                self.assertNotEqual(cloud.code(message), 90)
+        self.assertEqual(cloud.code("A check nobody has numbered yet"), 90)
+
+    def test_distinct_failures_get_distinct_codes(self):
+        expected = {
+            "xcodebuild archive failed: no export to verify": 10, "Unexpected CI_TEAM_ID": 13,
+            "The App Store export holds an app but no installer package": 28,
+            "The App Store export holds no installer package": 29,
+            "The App Store export holds more than one installer package": 21,
+            "Installer is signed by the wrong team": 25, "pkgutil --expand-full check failed": 26,
+            "Unexpected CFBundleVersion": 31, "Unexpected LSMinimumSystemVersion": 33,
+            "Missing usage description NSAudioCaptureUsageDescription": 34, "xattr -r check failed": 36,
+            "lipo -verify_arch check failed": 37, "codesign --verify --deep --strict check failed": 40,
+            "codesign --display --entitlements --xml check failed": 41,
+            "Missing entitlement: com.apple.security.app-sandbox": 42, "codesign --verify -R check failed": 43,
+            "Mac TestFlight requires an embedded provisioning profile": 44, "security -D -i check failed": 45,
+            "Wrong Mac app ID in the app": 49, "Wrong Mac app ID in the profile": 50, "Wrong team in the profile": 52,
+            "Provisioning profile does not authorize the private Keychain group": 55,
+            "Embedded code that this inventory does not cover: Contents/Frameworks/X": 62,
+            "otool -L check failed": 63, "Encryption surface changed. Review": 67,
+        }
+        self.assertEqual({message: cloud.code(message) for message in expected}, expected)
+
+    def test_real_tool_failures_carry_their_options(self):
+        with self.assertRaisesRegex(SystemExit, "^false --strict -R check failed$"):
+            verify.output("false", "--strict", "-R", "=requirement", Path("/tmp/app"), "-")
+
+    def test_unexpected_errors_exit_91_and_checks_exit_with_their_code(self):
+        with patch.object(cloud, "exported", side_effect=KeyError("ExpirationDate")), patch("sys.stderr"), \
+                self.assertRaises(SystemExit) as failure:
+            cloud.main(["verify"], {})
+        self.assertEqual(failure.exception.code, 91)
+        with patch.object(cloud, "exported", side_effect=SystemExit("Wrong team in the app")), patch("sys.stderr"), \
+                self.assertRaises(SystemExit) as failure:
+            cloud.main(["verify"], {})
+        self.assertEqual(failure.exception.code, 51)
+        with patch.object(cloud, "exported") as exported:
+            cloud.main(["verify"], {"CI": "TRUE"})
+        exported.assert_called_once_with({"CI": "TRUE"})
