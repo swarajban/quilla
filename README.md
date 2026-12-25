@@ -273,6 +273,8 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `summary.md` | the same summary rendered for reading |
 | `insights.json` | a short title and the action items, decisions and open questions read out of that summary |
 | `summary.error.json` | why the last summary attempt produced none, in a sentence; removed when one succeeds |
+| `summary.options.json` | the template chosen for this meeting, when one was |
+| `summary.previous.md`, `.json` | the summary a newer one replaced |
 | `transcribe.log` | transcription + summary progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -401,6 +403,20 @@ off at its output limit says so in its last line.
 A recording with next to nothing in it is not sent anywhere. A meeting too
 long for one request (roughly four hours of speech) is read in parts and the
 parts are combined, which costs one request per part plus one.
+
+**Templates.** Besides the general summary there are templates for a 1:1,
+a standup, an interview, a customer call and a brainstorm. Your own are
+plain files in `~/.config/quill/templates/`: an optional first line
+`# Name`, an optional `> one line description`, then which sections you
+want, in your own words. The grounding rules, the title and the action item
+format are added around it. A file named `general.md` replaces the default.
+
+**Writing a new summary for one meeting** (after a failure, or with another
+template) is always an explicit action on that meeting. It runs only with
+the provider that recording was pinned to, never re-transcribes, and keeps
+the summary it replaces as `summary.previous.md` (an older previous one is
+kept as `summary.previous-<time>.md`). A recording made with summaries off
+or as record-only is never sent.
 
 `insights.json` holds a short title for the meeting and the structured
 action items, derived from the summary that was just written with no extra

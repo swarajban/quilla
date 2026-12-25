@@ -318,27 +318,19 @@ struct URLSessionTransport: ChatTransport {
             state.withLock { $0.continuation = continuation }
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-            if let http = response as? HTTPURLResponse {
-                state.withLock {
-                    $0.response.status = http.statusCode
-                    $0.response.retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-                }
-            }
-            completionHandler(.allow)
-        }
-
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            let ok = state.withLock { state -> Bool in
-                state.response.body.append(data)
-                return state.response.status == 200
-            }
-            if ok { onData?(data) }
+            let status = (dataTask.response as? HTTPURLResponse)?.statusCode
+            state.withLock { $0.response.body.append(data) }
+            if status == 200 { onData?(data) }
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let http = task.response as? HTTPURLResponse
             let finished = state.withLock { state -> State in
+                if let http {
+                    state.response.status = http.statusCode
+                    state.response.retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                }
                 let finished = state
                 state.continuation = nil
                 return finished
