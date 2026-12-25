@@ -6,6 +6,7 @@ on:
       - .github/workflows/iphone.yml
       - .github/workflows/testflight.yml
       - ios/**
+      - '!**.md'
 
 permissions:
   contents: read
