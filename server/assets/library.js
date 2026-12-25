@@ -1,4 +1,7 @@
-import { matchingWords, opensTranscript, prefixes } from "./search.js";
+import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
+import { renderTranscript } from "./transcript.js";
+import { setupFilters } from "./filters.js";
+import { setupMeetingActions } from "./meeting-actions.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -7,16 +10,22 @@ const input = $("#query");
 const wide = matchMedia("(min-width: 800px)");
 const date = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
-let current, nextOffset, lastDay, searchTimer, copyTimer, listing, reading;
+let current, nextOffset, lastDay, searchTimer, noticeTimer, listing, reading;
 let openFirst = false;
+let filters = {};
 
-async function load(path, data, signal) {
+async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
     method: "POST", signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
   if (response.status === 401) location.reload();
+  return response;
+}
+
+async function load(path, data, signal) {
+  const response = await post(path, data, signal);
   if (!response.ok) throw new Error("Library unavailable");
   return response.json();
 }
@@ -84,7 +93,7 @@ async function list(offset = 0) {
   $("#retry-list").hidden = true;
   $("#status").textContent = "Loading meetings…";
   try {
-    const page = await load("list", { query: input.value, offset }, controller.signal);
+    const page = await load("list", { query: input.value, offset, ...filters }, controller.signal);
     if (controller.signal.aborted) return;
     if (!offset) {
       results.replaceChildren();
@@ -97,7 +106,8 @@ async function list(offset = 0) {
     $("#more").hidden = nextOffset === null;
     $("#status").textContent = "";
     if (!results.childElementCount) {
-      $("#status").textContent = input.value.trim() ? "No matches. Try another word."
+      $("#status").textContent = Object.keys(filters).length ? "No matches. Try clearing filters."
+        : input.value.trim() ? "No matches. Try another word."
         : "No meetings yet. Upload a meeting from your Mac or iPhone to see it here.";
     }
     if (offset) {
@@ -118,49 +128,54 @@ async function list(offset = 0) {
   }
 }
 
-function showTranscript() {
-  const words = $("#words");
-  if (words.hasChildNodes()) return;
-  if (current.transcript.length > 500_000) {
-    words.textContent = current.transcript;
-    highlight(words);
-    return;
-  }
-  const lines = current.transcript.split("\n");
-  for (const line of lines) {
-    const label = line.match(/^(\[\d+:\d\d(?::\d\d)?\])\s*([^:\n]{1,40}:)?\s*/);
-    if (label) {
-      const heading = element("strong", label[2] ?? "");
-      heading.prepend(element("span", label[1]));
-      words.append(heading, line.slice(label[0].length));
-    } else {
-      words.append(line);
-    }
-    words.append("\n");
-  }
-  if (!current.transcript.trim()) words.textContent = "No transcript was uploaded.";
-  highlight(words);
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("#link-status").textContent = message;
+  noticeTimer = setTimeout(() => $("#link-status").textContent = "", 3000);
 }
 
-function switchView(transcript) {
-  if (transcript) showTranscript();
+async function copyText(text, confirmation) {
+  const item = current;
+  let message;
+  try {
+    await navigator.clipboard.writeText(text);
+    message = confirmation;
+  } catch {
+    message = "Couldn’t copy to the clipboard";
+  }
+  if (item !== current) return;
+  notify(message);
+}
+
+function copyLink(anchor) {
+  copyText(`${location.origin}/#${anchor}`, "Private link copied");
+}
+
+function switchView(transcript, { target, match } = {}) {
+  if (transcript && !$("#words").hasChildNodes()) {
+    renderTranscript($("#words"), current, { target, match, highlight, copyLink });
+  }
   $("#summary").setAttribute("aria-pressed", !transcript);
   $("#transcript").setAttribute("aria-pressed", transcript);
   $("#notes").hidden = transcript;
   $("#words").hidden = !transcript;
   $("#copy").hidden = !(transcript ? current.transcript : current.summary)?.trim();
-  $("#copy span").textContent = "Copy";
   reader.scrollTop = 0;
-  const first = $(transcript ? "#words mark" : "#notes mark");
+  const linked = transcript && $("#words .target");
+  if (transcript && target && !linked) {
+    notify("Linked passage not found");
+  }
+  const first = linked || $(transcript ? "#words mark" : "#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
     first.scrollIntoView({ block: "center" });
   }
 }
 
 async function select() {
+  actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
-  const selected = location.hash.slice(1);
+  const [selected, kind, line, timecode] = location.hash.slice(1).split("/");
   document.body.classList.toggle("reading", !!selected);
   const id = selected || (wide.matches && results.querySelector("a")?.hash.slice(1));
   results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
@@ -188,7 +203,10 @@ async function select() {
     $("#summary").title = hasSummary ? "" : "No summary uploaded";
     $("#notice").textContent = "";
     $("article").hidden = false;
-    switchView(opensTranscript(current, prefixes(input.value)));
+    const target = kind === "turn" && /^\d{1,8}$/.test(line) ? { line: Number(line), time: timecode } : null;
+    const terms = prefixes(input.value);
+    const match = transcriptMatch(current, terms) ?? null;
+    switchView(!!target || opensTranscript(current, terms, match), { target, match });
   } catch {
     if (controller.signal.aborted) return;
     $("#notice").textContent = "Can’t open this meeting.";
@@ -196,7 +214,7 @@ async function select() {
   }
 }
 
-input.addEventListener("input", () => {
+function refresh(delay) {
   listing?.abort();
   reading?.abort();
   openFirst = false;
@@ -207,24 +225,36 @@ input.addEventListener("input", () => {
   document.body.classList.remove("reading");
   history.replaceState(null, "", "/");
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => list(), 180);
+  searchTimer = setTimeout(() => list(), delay);
+}
+input.addEventListener("input", () => refresh(180));
+setupFilters(value => {
+  filters = value;
+  refresh(0);
 });
+const actions = setupMeetingActions({
+  post, copyLink,
+  refresh() {
+    current = undefined;
+    $("h1").textContent = "";
+    $("#notes").replaceChildren();
+    $("#words").replaceChildren();
+    refresh(0);
+    $("#filters").focus();
+    notify("Synced copy deleted");
+  },
+});
+$("#meeting-options").onclick = () => actions.open(current,
+  `${$("#date").textContent} · ${$("#time").textContent} · ${$("#device").textContent}`);
 $("#retry-read").onclick = select;
 $("#more").onclick = () => list(nextOffset);
 $("#summary").onclick = () => switchView(false);
 $("#transcript").onclick = () => switchView(true);
-$("#copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($("#words").hidden ? current.summary : current.transcript);
-    $("#copy span").textContent = "Copied";
-  } catch {
-    $("#copy span").textContent = "Copy failed";
-  }
-  clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => $("#copy span").textContent = "Copy", 2000);
-};
+$("#copy").onclick = () => $("#words").hidden
+  ? copyText(current.summary, "Summary copied")
+  : copyText(current.transcript, "Transcript copied");
 window.addEventListener("keydown", event => {
-  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   if (event.target === input && event.key === "Enter") {
     event.preventDefault();
     const first = results.querySelector("a");

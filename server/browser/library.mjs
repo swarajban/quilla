@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t) {
+async function fixture(t, firstTranscript = transcript) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -46,7 +46,7 @@ async function fixture(t) {
       title: titles[i] ?? `Design critique ${30 - i}`,
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
-      summary: i === 1 ? null : summary, transcript,
+      summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
     });
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
@@ -64,6 +64,28 @@ async function fixture(t) {
   await page.press("#key", "Enter");
   await page.waitForSelector("#results a");
   return page;
+}
+
+if (process.env.BENCH) {
+  for (const count of [5000, 15000]) {
+    test(`open ${count} turns`, async t => {
+      const text = Array.from({ length: count }, (_, i) =>
+        `[${i}:05] Studio: The ink on the natural stock needs another day to dry before we send the proof.`).join("\n");
+      const page = await fixture(t, text);
+      const times = [];
+      for (let i = 0; i < 7; i++) {
+        await page.waitForSelector("#notes");
+        times.push(await page.evaluate(() => {
+          const start = performance.now();
+          document.querySelector("#transcript").click();
+          document.querySelector("#words").getBoundingClientRect();
+          return Math.round(performance.now() - start);
+        }));
+        await page.reload();
+      }
+      t.diagnostic(`${text.length} chars, click to forced layout (ms): ${times.join(", ")}; median ${times.sort((a, b) => a - b)[3]}`);
+    });
+  }
 }
 
 async function render(page, name) {
@@ -124,4 +146,142 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
+  const page = await fixture(t);
+  await page.click("#filters");
+  await page.selectOption("select[name=source]", "ios");
+  await page.fill("[name=start]", "2026-10-14");
+  await page.fill("[name=end]", "2026-10-13");
+  await page.click("#filter-dialog .primary");
+  assert.equal(await page.locator("[name=end]").evaluate(input => input.validity.customError), true);
+  await page.fill("[name=end]", "2026-10-14");
+  await page.click("#filter-dialog .primary");
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#results a").count(), 3);
+  assert.equal(await page.textContent("h1"), titles[1]);
+  await render(page, "filtered");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#filters");
+  await render(page, "filter-phone");
+  await page.click("#filter-dialog [type=reset]");
+  await page.keyboard.press("Escape");
+  await page.fill("#query", "timeline");
+  await page.waitForSelector("#status:text('clearing filters')");
+  await page.click("#active-filters button");
+  await page.waitForSelector("#results a");
+  assert.equal(await page.inputValue("#query"), "timeline");
+  assert.equal(await page.textContent("#results strong"), titles[4]);
+  assert.equal(await page.isVisible("#active-filters"), false);
+});
+
+test("owner options: private link, cancel by default, then delete exactly one synced copy", async t => {
+  const page = await fixture(t);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/owner/delete")) requests.push(request.postDataJSON());
+  });
+  const id = (await page.locator("#results a").first().getAttribute("href")).slice(1);
+  await page.click("#meeting-options");
+  await page.click("#copy-link");
+  await page.getByText("Private link copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${page.url()}#${id}`);
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  assert.equal(await page.textContent("#action-meeting"), titles[0]);
+  await page.waitForSelector("#cancel-action:focus");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.isVisible("#meeting-dialog"), false);
+  assert.equal(requests.length, 0);
+  await page.reload();
+  await page.click("#meeting-options");
+  await render(page, "options");
+  await page.click("#remove");
+  await render(page, "delete");
+  await page.keyboard.press("Escape");
+  assert.equal(requests.length, 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#results a");
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  await render(page, "delete-phone");
+  await page.locator("#confirm-delete").evaluate(button => { button.click(); button.click(); });
+  await page.getByText("Synced copy deleted").waitFor();
+  await page.waitForSelector("#results a");
+  assert.deepEqual(requests, [{ id, title: titles[0], confirm: true }]);
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+  assert.equal(await page.textContent("#words"), "");
+  assert.equal(await page.textContent("#notes"), "");
+  await page.reload();
+  await page.waitForSelector("#results a");
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+});
+
+test("stale or failed deletion never hides a meeting or retries automatically", async t => {
+  const page = await fixture(t);
+  let requests = 0;
+  await page.route("**/owner/delete", route => ++requests === 1
+    ? route.fulfill({ status: 409 }) : route.abort());
+  for (const message of ["changed", "Couldn’t confirm"]) {
+    await page.click("#meeting-options");
+    await page.click("#remove");
+    await page.click("#confirm-delete");
+    await page.getByText(message).waitFor();
+    assert.equal(await page.isVisible("#confirm-delete"), false);
+    assert.equal(await page.textContent("h1"), titles[0]);
+    await page.click("#cancel-action");
+    await page.waitForSelector("#notes");
+  }
+  assert.equal(requests, 2);
+});
+
+test("large transcripts: late search, private turn links, pagination and unabridged copy", async t => {
+  const lines = Array.from({ length: 6200 }, (_, i) =>
+    `[${new Date(i * 1000).toISOString().slice(11, 19)}] Studio: The natural paper stock was approved for the next run after the color check.`);
+  lines.splice(6140, 7,
+    "[1:42:20] Me: Are we still on track for Thursday?",
+    "[1:42:21] Studio: The cover is ready. We just need a final count.",
+    "[1:42:22] Me: Four hundred copies, including the samples.",
+    "[1:42:23] Me: Please confirm the bindery reservation by Friday.",
+    "[1:42:24] Studio: I’ll call them this afternoon.",
+    "[1:42:25] Me: Thanks. What about the foldout?",
+    "[1:42:26] Studio: It’s in the center of the new proof.");
+  const text = lines.join("\n");
+  const page = await fixture(t, text);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.fill("#query", "bindery");
+  await page.waitForSelector("#words mark");
+  assert.equal(await page.textContent("#words mark"), "bindery");
+  assert.ok((await page.locator("#words mark").boundingBox()).y < 650);
+  assert.equal(await page.locator(".turn").count(), 200);
+  await page.click(".stamp[aria-label$='1:42:23']");
+  await page.getByText("Private link copied").waitFor();
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(link, /^http:\/\/127\.0\.0\.1:\d+\/#[a-f0-9-]{36}\/turn\/6143\/1:42:23$/);
+  await page.goto(link);
+  await page.reload();
+  await page.waitForSelector(".turn.target");
+  assert.equal((await page.locator(".toolbar").boundingBox()).y, 0);
+  assert.equal(await page.textContent(".target p"), "Please confirm the bindery reservation by Friday.");
+  assert.ok((await page.locator(".target").boundingBox()).y < 650);
+  await render(page, "linked");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector(".turn.target");
+  await render(page, "linked-phone");
+  await page.click("#copy");
+  await page.getByText("Transcript copied").waitFor();
+  assert.ok(await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text));
+  await page.getByText("Previous", { exact: true }).click();
+  assert.equal(await page.textContent(".parts span"), "30 / 31");
+  await page.getByText("Next", { exact: true }).click();
+  assert.equal(await page.textContent(".parts span"), "31 / 31");
+  await page.getByText("Full text").click();
+  assert.equal(await page.textContent(".passages"), text);
+  await page.getByText("Show parts").click();
+  await page.waitForSelector(".target");
+  await page.goto(link.replace("1:42:23", "1:42:24"));
+  await page.getByText("Linked passage not found").waitFor();
+  assert.equal(await page.locator(".target").count(), 0);
 });

@@ -122,7 +122,7 @@ doesn’t start a recording or contact either service.
 
 ## Internal TestFlight
 
-The **Apple clients** PR check builds an unsigned generic iPhone Release
+The **iPhone** PR check builds an unsigned generic iPhone Release
 archive without Apple credentials. To rehearse from the repo root:
 
 ```sh

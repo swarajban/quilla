@@ -7,7 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from macos import verify
+sys.path.insert(0, str(Path(__file__).parent / "ci_scripts"))
+import cloud  # noqa: E402
+import verify  # noqa: E402
 
 
 TEAM = "8G7N7547R6"

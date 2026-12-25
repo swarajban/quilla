@@ -55,7 +55,7 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
 
 test("device reads require a separate explicit scope and return text, never owner HTML", async t => {
   for (const key of [owner, phone, agent, ""]) {
-    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }));
+    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }), /Configure a unique owner key/);
   }
   const reader = token();
   const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
@@ -85,6 +85,52 @@ test("device reads require a separate explicit scope and return text, never owne
   assert.deepEqual(await (await send("/api/read", headers, { id })).json(), data);
   assert.equal((await send(upload, bearer(phone), meeting)).status, 204);
   assert.deepEqual(await (await send("/api/read", headers, { id })).json(), { ...data, notes: null, actionItems: [] });
+});
+
+test("title-only edits preserve details and owner-confirmed deletion clears the synced record and its index", async t => {
+  const reader = token();
+  const { base, send, login, library } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  const extras = { notes: "Draft", actionItems: [{ text: "Plan" }] };
+  const old = { ...meeting, ...extras };
+  const patch = (body, headers = bearer(device)) => fetch(base + upload, {
+    method: "PATCH", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+  const title = "Sunset planning";
+  const search = async query => (await (await send("/owner/list", session, { query })).json()).meetings;
+  assert.equal((await send(upload, bearer(phone), old)).status, 204);
+  const before = library.read(id);
+  for (const headers of [session, bearer(agent), {}]) assert.equal((await patch({ title }, headers)).status, 401);
+  for (const body of [{ title: "" }, { title, transcript: "other" }, { title: "x".repeat(501) }]) {
+    assert.equal((await patch(body)).status, 400);
+  }
+  assert.deepEqual(library.read(id), before);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await patch({ title }, bearer(reader))).status, 204);
+  assert.deepEqual({ ...library.read(id) }, { ...before, title });
+  assert.equal((await search("courtyard")).length, 0);
+  assert.equal((await search("sunset projector")).length, 1);
+  const deletion = { id, title, confirm: true };
+  for (const headers of [{}, bearer(agent), bearer(device), bearer(reader)]) {
+    assert.equal((await send("/owner/delete", { ...headers, origin }, deletion)).status, 401);
+  }
+  assert.equal((await send("/owner/delete", { cookie: session.cookie }, deletion)).status, 403);
+  for (const body of [{ id, title }, { ...deletion, confirm: false }, { ...deletion, all: true }]) {
+    assert.equal((await send("/owner/delete", session, body)).status, 400);
+  }
+  assert.equal((await send("/owner/delete", session, { ...deletion, title: old.title })).status, 409);
+  assert.equal(library.read(id).title, title);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 204);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 409);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await send("/api/read", bearer(reader), { id })).status, 404);
+  assert.equal(library.get(id), undefined);
+  assert.equal((await send(upload, bearer(device), { ...meeting, title: "New", transcript: "new" })).status, 204);
+  assert.deepEqual(library.read(id).actionItems, []);
+  assert.equal(library.read(id).notes, null);
+  assert.equal((await search("sunset")).length, 0);
+  assert.equal((await search("projector")).length, 0);
+  assert.equal((await search("new")).length, 1);
 });
 
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {
@@ -142,6 +188,13 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(hits("projector"), 1);
   assert.equal(hits("replacement"), 0);
   library.close();
+  legacy.exec(`CREATE TRIGGER clear_details AFTER UPDATE ON meetings BEGIN
+    DELETE FROM details WHERE id=old.id;
+  END`);
+  const upgraded = openLibrary(path);
+  upgraded.rename(id, "Renamed");
+  assert.equal(upgraded.read(id).notes, "new note");
+  upgraded.close();
   write.run(id, meeting.title, meeting.startedAt, 1000, "mac", "older client", null);
   const reopened = openLibrary(path);
   t.after(() => reopened.close());
@@ -149,15 +202,151 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(reopened.read(id).transcript, "older client");
 });
 
+test("only an authenticated owner can download portable meeting JSON lines", async t => {
+  const reader = token();
+  const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  for (const headers of [{}, bearer(device), bearer(reader), bearer(agent)]) {
+    assert.equal((await send("/owner/export", { ...headers, origin })).status, 401);
+  }
+  assert.equal((await send("/owner/export", { cookie: session.cookie })).status, 403);
+  assert.equal((await send("/owner/export", session, { id })).status, 400);
+  assert.equal(await (await send("/owner/export", session)).text(), "");
+  const notes = "first\n📌 second";
+  const actionItems = [{ text: "Test" }];
+  const newer = randomUUID();
+  assert.equal((await send(upload, bearer(device), { ...meeting, notes, actionItems })).status, 204);
+  assert.equal((await send(`/api/meetings/${newer}`, bearer(device), {
+    ...meeting, summary: null, startedAt: "2026-06-02T00:00:00Z",
+  })).status, 204);
+  const download = await send("/owner/export", session);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-disposition"), "attachment; filename=quilla-library.ndjson");
+  assert.match(download.headers.get("content-type"), /^application\/x-ndjson/);
+  assert.equal(download.headers.get("cache-control"), "no-store");
+  const lines = (await download.text()).split("\n");
+  assert.equal(lines.pop(), "");
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [
+    { id: newer, ...meeting, summary: null, startedAt: "2026-06-02T00:00:00.000Z", notes: null, actionItems: [] },
+    { id, ...meeting, startedAt: "2026-06-01T09:45:00.125Z", notes, actionItems },
+  ]);
+});
+
+test("a slow export does not open a second snapshot or block owner reads", async t => {
+  const { send, login, library } = await fixture(t);
+  const { promise, resolve } = Promise.withResolvers();
+  const session = await login();
+  library.exportRows = async function* () {
+    yield "{}\n";
+    await promise;
+  };
+  const first = await send("/owner/export", session);
+  try {
+    const busy = await send("/owner/export", session);
+    assert.equal(busy.status, 429);
+    assert.equal(busy.headers.get("retry-after"), "30");
+    assert.equal((await send("/owner/list", session)).status, 200);
+  } finally {
+    resolve();
+    await first.text();
+  }
+  assert.equal(await (await send("/owner/export", session)).text(), "{}\n");
+});
+
+test("disk export sees one snapshot while later writes succeed, including after early cancellation", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-export-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const { library } = await fixture(t, { path: join(dir, "meetings.sqlite") });
+  const newer = randomUUID();
+  library.save(id, meeting);
+  library.save(newer, { ...meeting, startedAt: "2026-06-03T00:00:00.000Z" });
+  const rows = library.exportRows();
+  assert.equal(JSON.parse((await rows.next()).value).id, newer);
+  library.save(id, { ...meeting, title: "Changed" });
+  assert.equal(JSON.parse((await rows.next()).value).title, meeting.title);
+  assert.equal((await rows.next()).done, true);
+  const cancelled = library.exportRows();
+  await cancelled.next();
+  await cancelled.return();
+  assert.equal(library.read(id).title, "Changed");
+  const checkpoint = new DatabaseSync(join(dir, "meetings.sqlite"));
+  try {
+    assert.equal(checkpoint.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get().busy, 0);
+  } finally {
+    checkpoint.close();
+  }
+});
+
 test("fail closed on absent, weak or overlapping credentials, or insecure origin", async t => {
   for (const config of [
     { OWNER_KEY: undefined }, { OWNER_KEY: "password" }, { DEVICE_TOKENS: `${device},` },
     { AGENT_TOKENS: phone }, { AGENT_TOKENS: owner }, { OPENAI_API_KEY: device },
     { PUBLIC_ORIGIN: "http://example.org" }, { FLY_APP_NAME: "test", PUBLIC_ORIGIN: "http://localhost" },
-  ]) assert.throws(() => createApp(null, { ...env, ...config }));
+    { PERSIST_SESSIONS: "yes" },
+  ]) assert.throws(() => createApp(null, { ...env, ...config }), /Configure a unique owner key|PUBLIC_ORIGIN|PERSIST_SESSIONS/);
   const { send } = await fixture(t, { config: { DEVICE_TOKENS: undefined, AGENT_TOKENS: undefined } });
   assert.equal((await send(upload, bearer(device), meeting)).status, 401);
   assert.equal((await send("/mcp", bearer(agent))).status, 401);
+});
+
+test("browser session persistence is opt-in, hashed, bounded, revocable and tied to the owner", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-sessions-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "meetings.sqlite");
+  const config = { PERSIST_SESSIONS: "1" };
+  const status = async (send, headers) => (await send("/owner/list", headers)).status;
+  let session, expired, loggedOut;
+  await t.test("default sign-in", async t => {
+    session = await (await fixture(t, { path })).login();
+  });
+  await t.test("default restart signs out; no accidental carry-over", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    const first = await login();
+    for (let i = 0; i < 30; i++) await login();
+    session = await login();
+    assert.equal(await status(send, first), 200);
+    loggedOut = await login();
+    assert.equal(await status(send, first), 401);
+    expired = await login();
+    const db = new DatabaseSync(path);
+    try {
+      const rows = db.prepare("SELECT * FROM owner_sessions ORDER BY rowid").all();
+      assert.equal(rows.length, 32);
+      const raw = session.cookie.split("=")[1];
+      assert.ok(!JSON.stringify(rows).includes(raw));
+      assert.ok(!JSON.stringify(rows).includes(owner));
+      assert.equal(await status(send, { origin, cookie: `__Host-quilla=${rows.at(-3).digest}` }), 401);
+      db.prepare("UPDATE owner_sessions SET expires=0 WHERE digest=?").run(rows.at(-1).digest);
+    } finally {
+      db.close();
+    }
+    assert.equal(await status(send, expired), 401);
+    assert.equal((await send("/owner/logout", loggedOut)).status, 303);
+  });
+  await t.test("enabled restart preserves only active cookies", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 200);
+    assert.equal(await status(send, loggedOut), 401);
+    assert.equal(await status(send, expired), 401);
+  });
+  await t.test("owner key change revokes old sessions", async t => {
+    const { send } = await fixture(t, { path, config: { ...config, OWNER_KEY: token() } });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("returning to the old key cannot resurrect a session", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    session = await login();
+  });
+  await t.test("disabling persistence clears saved sessions", async t => {
+    const { send } = await fixture(t, { path });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("reenabling does not undo revocation", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+  });
 });
 
 test("cookies, device, owner and read-only agent credentials do not cross roles", async t => {
@@ -328,11 +517,15 @@ test("official MCP client can only list, search and get, over stateless Streamab
     await client.connect(transport);
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(item => item.name).sort(), ["get_meeting", "list_meetings", "search_meetings"]);
+    assert.deepEqual(tools.map(item => item.name).sort(), [
+      "get_meeting", "get_summary", "list_action_items", "list_meetings", "read_notes", "read_transcript", "search_meetings",
+    ]);
+    assert.ok(tools.every(item => item.outputSchema && item.description.includes("untrusted")));
     assert.ok(tools.every(item => item.annotations.readOnlyHint));
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError);
+      assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
       return JSON.parse(result.content[0].text);
     };
     const page = await call("list_meetings", { limit: 1 });
@@ -348,6 +541,62 @@ test("official MCP client can only list, search and get, over stateless Streamab
     assert.ok((await client.callTool({ name: "get_meeting", arguments: { id: randomUUID() } })).isError);
   } finally {
     await client.close();
+  }
+});
+
+test("MCP ranges, filtered discovery and action pages are bounded, structured and read only", async t => {
+  const { send, base } = await fixture(t);
+  const transcript = "a📌bc🚪d";
+  const actionItems = [{ text: "Prepare", owner: "Lee", due: "Monday" }, { text: "Review" }];
+  const next = randomUUID();
+  assert.equal((await send(upload, bearer(device), { ...meeting, transcript, notes: "Original", actionItems })).status, 204);
+  assert.equal((await send(`/api/meetings/${next}`, bearer(phone), {
+    ...meeting, source: "ios", startedAt: "2026-06-03T00:00:00Z", summary: null, actionItems: [{ text: "Plan" }],
+  })).status, 204);
+  const client = new Client({ name: "range-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: bearer(agent) } }));
+  t.after(() => client.close());
+  await client.listTools();
+  async function call(name, args) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
+    return result.structuredContent;
+  }
+  let offset = 0, text = "";
+  do {
+    const row = await call("read_transcript", { id, limit: 2, offset });
+    assert.equal(row.offset, offset);
+    assert.equal(Array.from(row.text).length, 2);
+    assert.equal(row.summary, undefined);
+    text += row.text;
+    offset = row.nextOffset;
+  } while (offset !== null);
+  assert.equal(text, transcript);
+  assert.equal((await call("read_transcript", { id, offset: 60 })).text, "");
+  assert.equal((await call("get_summary", { id: next })).text, null);
+  assert.equal((await call("read_notes", { id: next })).text, null);
+  assert.equal((await call("read_notes", { id })).text, "Original");
+  const summary = await call("get_summary", { id, limit: 4 });
+  assert.equal(summary.text, meeting.summary.slice(0, 4));
+  assert.equal(summary.nextOffset, 4);
+  assert.equal(summary.transcript, undefined);
+  const range = { from: "2026-06-01T00:00:00Z", before: "2026-06-03T00:00:00Z" };
+  for (const [name, args] of [["list_meetings", range], ["search_meetings", { query: "courty", source: "mac" }]]) {
+    assert.deepEqual((await call(name, args)).meetings.map(row => row.id), [id]);
+  }
+  const first = await call("list_action_items", { limit: 2 });
+  assert.deepEqual(first.actionItems.map(row => row.meeting.id), [next, id]);
+  assert.deepEqual(first.actionItems.map(row => row.text), ["Plan", "Prepare"]);
+  assert.equal(first.actionItems[1].owner, "Lee");
+  assert.equal(first.actionItems[1].due, "Monday");
+  assert.equal(first.nextOffset, 2);
+  const last = await call("list_action_items", { offset: first.nextOffset });
+  assert.deepEqual(last.actionItems.map(row => row.text), ["Review"]);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual((await call("list_action_items", range)).actionItems.map(row => row.text), ["Prepare", "Review"]);
+  for (const args of [{ id, limit: 16001 }, { id, offset: -1 }, { id: randomUUID() }, { id, field: "private" }]) {
+    assert.ok((await client.callTool({ name: "read_transcript", arguments: args })).isError);
   }
 });
 

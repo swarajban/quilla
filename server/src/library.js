@@ -1,7 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { listing } from "./listing.js";
+import { actionListing, listing } from "./listing.js";
 import { searchQueue } from "./search.js";
+import { exportRows } from "./export.js";
+import { sessions } from "./sessions.js";
 
 export const meetingId = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
 const text = z.string().refine(value => !value.includes("\0") && value.isWellFormed());
@@ -9,7 +11,7 @@ const timestamp = z.string().transform(value => value.replace(/\+00:00$/, "Z"))
   .pipe(z.iso.datetime()).transform(value => new Date(value).toISOString());
 const source = z.enum(["mac", "ios"]);
 const label = text.trim().min(1).max(200);
-const actionItem = z.strictObject({
+export const actionItem = z.strictObject({
   text: text.trim().min(1).max(2000),
   owner: label.optional(),
   due: label.optional(),
@@ -48,6 +50,7 @@ export function openLibrary(path) {
 function initialize(db, path) {
   db.exec(`
     PRAGMA busy_timeout = 3000;
+    PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     BEGIN IMMEDIATE;
@@ -60,7 +63,8 @@ function initialize(db, path) {
       id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
       notes TEXT, actionItems TEXT NOT NULL
     ) STRICT;
-    CREATE TRIGGER IF NOT EXISTS clear_details AFTER UPDATE ON meetings BEGIN
+    DROP TRIGGER IF EXISTS clear_details;
+    CREATE TRIGGER IF NOT EXISTS clear_replaced_details AFTER UPDATE OF transcript ON meetings BEGIN
       DELETE FROM details WHERE id=old.id;
     END;
     CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
@@ -77,6 +81,10 @@ function initialize(db, path) {
       INSERT INTO search(rowid,title,summary,transcript)
       VALUES (new.rowid,new.title,new.summary,new.transcript);
     END;
+    CREATE TRIGGER IF NOT EXISTS on_delete AFTER DELETE ON meetings BEGIN
+      INSERT INTO search(search,rowid,title,summary,transcript)
+      VALUES ('delete',old.rowid,old.title,old.summary,old.transcript);
+    END;
     COMMIT;
   `);
 
@@ -87,8 +95,16 @@ function initialize(db, path) {
       source=excluded.source, transcript=excluded.transcript, summary=excluded.summary
   `);
   const read = db.prepare("SELECT * FROM meetings WHERE id=?");
+  const rename = db.prepare("UPDATE meetings SET title=$title WHERE id=$id AND title<>$title");
+  const remove = db.prepare("DELETE FROM meetings WHERE id=? AND title=?");
   const saveDetails = db.prepare("INSERT INTO details (id,notes,actionItems) VALUES (?,?,?)");
   const full = db.prepare("SELECT m.*, d.notes, d.actionItems FROM meetings m LEFT JOIN details d USING(id) WHERE m.id=?");
+  const passages = new Map(["transcript", "summary", "notes"].map(field => [
+    field, db.prepare(`
+      SELECT m.id, m.title, m.startedAt, m.durationMs, m.source, substr(${field}, ?, ?) AS text
+      FROM meetings m LEFT JOIN details d USING(id) WHERE m.id=?
+    `),
+  ]));
   const list = listing(db);
   const queue = path === ":memory:" ? null : searchQueue(path);
 
@@ -105,12 +121,25 @@ function initialize(db, path) {
       }
     },
     get: id => read.get(id),
+    rename: (id, title) => rename.run({ id, title }),
+    remove: (id, title) => remove.run(id, title).changes === 1,
     read(id) {
       const row = full.get(id);
       if (row) row.actionItems = JSON.parse(row.actionItems ?? "[]");
       return row;
     },
     list,
+    sessions: ownerTag => sessions(db, ownerTag),
+    exportRows: () => exportRows(path, db),
+    actions: actionListing(db),
+    passage(field, { id, offset, limit }) {
+      const row = passages.get(field).get(offset + 1, limit + 1, id);
+      if (!row) return;
+      const characters = Array.from(row.text ?? "");
+      const more = characters.length > limit;
+      if (more) row.text = characters.slice(0, limit).join("");
+      return { ...row, offset, nextOffset: more ? offset + limit : null };
+    },
     search: args => queue && args.query ? queue.run(args) : list(args),
     close() {
       db.close();

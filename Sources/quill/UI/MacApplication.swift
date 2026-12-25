@@ -24,7 +24,12 @@ final class RecorderLock {
         fd = handle
     }
 
-    deinit { close(fd) }
+    deinit {
+        // Unlock explicitly: a child spawned on another thread can briefly hold a duplicate
+        // of this descriptor, and closing ours alone would leave the lock held through it.
+        flock(fd, LOCK_UN)
+        close(fd)
+    }
 }
 
 @MainActor
