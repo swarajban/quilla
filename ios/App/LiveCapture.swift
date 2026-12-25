@@ -105,7 +105,7 @@ struct LiveCapture: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if recorder.meeting.hasText {
-                    TranscriptRows(text: recorder.meeting.annotatedTranscript) {
+                    MeetingTextRows(text: recorder.meeting.annotatedTranscript, kind: .transcript) {
                         if following { proxy.scrollTo("end", anchor: .bottom) }
                     }.padding()
                 } else {

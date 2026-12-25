@@ -1,4 +1,5 @@
 import AppIntents
+import Foundation
 
 struct RecordMeetingIntent: AppIntent {
     static let title: LocalizedStringResource = "Record Meeting"

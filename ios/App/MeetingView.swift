@@ -116,12 +116,12 @@ struct MeetingView: View {
                     }
                     if let summary = meeting.summary {
                         Text("Summary").font(.title3.bold())
-                        Text(summary).textSelection(.enabled).lineSpacing(4)
+                        MeetingTextRows(text: summary, kind: .summary)
                     }
                     Text("Transcript").font(.title3.bold())
                     Group {
                         if meeting.hasText {
-                            TranscriptRows(text: meeting.annotatedTranscript)
+                            MeetingTextRows(text: meeting.annotatedTranscript, kind: .transcript)
                         } else {
                             Text("No speech was transcribed.").foregroundStyle(.secondary)
                         }
@@ -177,8 +177,10 @@ struct MeetingView: View {
     }
 }
 
-struct TranscriptRows: View {
+struct MeetingTextRows: View {
+    enum Kind { case summary, transcript }
     let text: String
+    let kind: Kind
     var didUpdate: () -> Void = {}
     @State private var lines = [Substring]()
     @State private var revision = 0
@@ -187,7 +189,10 @@ struct TranscriptRows: View {
         let displayed = lines
         LazyVStack(alignment: .leading, spacing: 16) {
             ForEach(displayed.indices, id: \.self) { index in
-                SpokenTurnView(line: displayed[index])
+                switch kind {
+                case .summary: ReadingLine(text: String(displayed[index]))
+                case .transcript: SpokenTurnView(line: displayed[index])
+                }
             }
         }
         .task(id: text) {

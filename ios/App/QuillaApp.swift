@@ -28,7 +28,8 @@ private struct RenderScene: View {
         [00:11:39] Let’s start with a map of the gardens and a short walking route.
         [00:12:04] We can try it on the west trail this Friday.
         [00:12:30] I’ll bring a printed copy
-        """, interim: "I’ll bring a printed copy")
+        """, summary: scene == "summary" ? "## Route\nTest the west trail on Friday.\n## Next steps\n- Bring a printed map" : nil,
+                              interim: "I’ll bring a printed copy")
         let recorder = Recorder(meeting: meeting, store: DraftStore(directory: .temporaryDirectory), mic: DeviceMic())
         ZStack {
             Color.paper.ignoresSafeArea()
@@ -36,7 +37,7 @@ private struct RenderScene: View {
                 LibraryPreview(detail: scene == "reader")
             } else if scene == "drafts" || scene == "shortcut" {
                 HomeView()
-            } else if scene == "review" {
+            } else if scene == "review" || scene == "summary" {
                 MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
             } else if scene == "denied" {
                 let _ = recorder.previewDeniedPermission()

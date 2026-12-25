@@ -252,7 +252,7 @@ struct LibraryPreview: View {
 }
 #endif
 
-private struct ReadingLine: View {
+struct ReadingLine: View {
     let text: String
 
     var body: some View {
