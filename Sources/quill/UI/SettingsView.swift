@@ -3,6 +3,7 @@ import SwiftUI
 enum SettingsPane: String, CaseIterable {
     case keys = "API Keys", recording = "Recording", speech = "Transcription"
     case summary = "Summaries", sync = "Library Sync", advanced = "Advanced"
+    case diagnostics = "Diagnostics", about = "About"
 
     var symbol: String {
         switch self {
@@ -12,6 +13,8 @@ enum SettingsPane: String, CaseIterable {
         case .summary: "doc.text"
         case .sync: "arrow.triangle.2.circlepath"
         case .advanced: "slider.horizontal.3"
+        case .diagnostics: "stethoscope"
+        case .about: "info.circle"
         }
     }
 }
@@ -21,17 +24,39 @@ final class SettingsEditor {
     let document: SettingsDocument
     let inputs: [InputDevices.Device]
     let rootOverride: Bool
-    var draft: SettingsValues
+    let diagnostics = DiagnosticsModel()
+    var draft: SettingsValues {
+        didSet { if draft != oldValue { error = nil } }
+    }
     var pane = SettingsPane.keys
-    var error: String?
+    var error: String? {
+        didSet { if let error, error != oldValue { MacPermissions.announce(error) } }
+    }
     var close: () -> Void = {}
     var save: () -> Void = {}
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var setup: () -> Void = {}
 
     init(document: SettingsDocument, inputs: [InputDevices.Device], rootOverride: Bool) {
         self.document = document
         self.inputs = inputs
         self.rootOverride = rootOverride
         draft = document.initial
+    }
+
+    /// Follow a diagnostics row to where it can be fixed.
+    func open(_ fix: Diagnostics.Fix) {
+        let address: String
+        switch fix {
+        case .pane(let title):
+            if let pane = SettingsPane(rawValue: title) { self.pane = pane }
+            return
+        case .privacy(let anchor):
+            address = "x-apple.systempreferences:com.apple.preference.security?" + anchor
+        case .notifications:
+            address = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        }
+        if let url = URL(string: address) { openURL(url) }
     }
 
     func choose(_ key: String) {
@@ -93,6 +118,9 @@ struct SettingsView: View {
                         case .summary: summaries
                         case .sync: sync
                         case .advanced: advanced
+                        case .diagnostics: DiagnosticsView(model: editor.diagnostics) { editor.open($0) }
+                        case .about:
+                            AboutView(sandboxed: doc.sandboxed, reveal: revealSettingsFile, setup: { editor.setup() })
                         }
                         ForEach(SettingsSections.sections(in: editor.pane)) { section in
                             group(section.title) { section.content() }
@@ -113,14 +141,27 @@ struct SettingsView: View {
                     Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent).pointingHand()
                         .tint(Color.clay).keyboardShortcut("s").disabled(editor.draft == doc.initial)
                 }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
-            }.background(Color.paper.ignoresSafeArea())
+            }
         }
+        .background(Color.paper.ignoresSafeArea())
         .foregroundStyle(Color.type).tint(Color.rust)
         .toggleStyle(.switch).textFieldStyle(.roundedBorder)
     }
 
+    private var revealSettingsFile: (@MainActor () -> Void)? {
+        guard doc.file.original != nil else { return nil }
+        let url = doc.file.url
+        return { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
     private func hint(_ text: String) -> some View {
         SettingsHint(text)
+    }
+
+    @ViewBuilder private func problem(_ error: SettingsError?) -> some View {
+        if let error {
+            Text(error.rawValue).font(.callout).foregroundStyle(Color.rust).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func toggle(_ label: String, _ value: Binding<Bool>) -> some View {
@@ -145,7 +186,8 @@ struct SettingsView: View {
                 credential(.anthropic, "Anthropic API key")
             }
             Label {
-                hint("New keys go to this Mac’s Keychain. Replacing a config key removes its plaintext copy. Environment variables still take priority.")
+                hint(doc.sandboxed ? "Keys are saved in this Mac’s Keychain, never in the settings file."
+                    : "New keys go to this Mac’s Keychain. Replacing a config key removes its plaintext copy. Environment variables still take priority.")
             } icon: { Image(systemName: "lock.shield").foregroundStyle(Color.sage) }
         }
     }
@@ -154,7 +196,40 @@ struct SettingsView: View {
         let edit = Binding(get: { editor.draft.credentials[key] ?? SecretEdit() }, set: {
             editor.draft.credentials[key] = $0.changed ? $0 : nil
         })
-        return secret(edit, label, status: doc.status(key), saved: doc.has(key))
+        return VStack(alignment: .leading, spacing: 7) {
+            secret(edit, label, status: doc.status(key), saved: doc.has(key))
+            if let verdict = KeyFormat.check(edit.wrappedValue.value, for: key) {
+                Text(verdict.message).font(.callout).foregroundStyle(verdict.blocks ? Color.rust : Color.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The stop command is shown in full: it is something the user must be
+    /// able to read before trusting, not a secret.
+    private var hook: some View {
+        let edit = $editor.draft.hook
+        let clearing = edit.wrappedValue.clear
+        return VStack(alignment: .leading, spacing: 9) {
+            if let command = doc.hook {
+                Text(command).font(.system(.callout, design: .monospaced)).strikethrough(clearing)
+                    .foregroundStyle(clearing ? Color.muted : Color.type).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(clearing ? "Command to be cleared: \(command)" : "Current command: \(command)")
+            } else {
+                hint("No command.")
+            }
+            HStack {
+                TextField(doc.hook == nil ? "Command to run" : "Replace with another command", text: edit.value)
+                    .font(.system(.body, design: .monospaced)).accessibilityLabel("Stop command").disabled(clearing)
+                if doc.hook != nil {
+                    Button(clearing ? "Undo" : "Clear") {
+                        edit.wrappedValue = SecretEdit(clear: !clearing)
+                    }.pointingHand().accessibilityLabel(clearing ? "Undo clear command" : "Clear command")
+                }
+            }
+            problem(SettingsDocument.problem(hook: edit.wrappedValue.value))
+        }
     }
 
     private func secret(_ edit: Binding<SecretEdit>, _ label: String, status: String, saved: Bool) -> some View {
@@ -203,7 +278,7 @@ struct SettingsView: View {
                 hint("Apple voice processing can lower playback volume. Leave it off for headphones.")
                 Divider()
                 toggle("Detect meetings", $editor.draft.detection)
-                hint("Blink the menu bar icon when another app uses the mic for 30 seconds. Restart to apply.")
+                hint("When another app uses the microphone for 30 seconds, the menu bar icon blinks. Quilla never starts recording by itself. Restart to apply.")
             }
             group("Storage") {
                 folder("Recordings", key: "recordings_dir", path: $editor.draft.recordings,
@@ -211,7 +286,7 @@ struct SettingsView: View {
                 if editor.rootOverride { hint("The --out option overrides this folder for this launch.") }
                 folder("Copy summaries to", key: "notes_dir", path: $editor.draft.notes, placeholder: "No additional copy")
                 hint(doc.sandboxed ? "Choose grants access after restart. No files move." : "Restart to switch recording folders. Files stay in place.")
-                hint("At launch, unfinished meetings can be sent to providers, pending syncs retried and missing notes copied.")
+                hint("At launch Quilla can resume its own unfinished work. Choosing an existing folder doesn’t start transcription, summaries, sync or notes copies for its history.")
             }
         }
     }
@@ -220,7 +295,7 @@ struct SettingsView: View {
         Group {
             group("Speech to text") {
                 toggle("Transcribe meetings", $editor.draft.transcribe)
-                hint("New record-only meetings stay untranscribed. Older unfinished recordings without a policy can be processed at launch.")
+                hint("When this is off, new meetings are recorded only. Turning it back on won’t transcribe those recordings.")
                 Picker("Engine", selection: $editor.draft.engine) {
                     Text("xAI · Cloud").tag("xai")
                     Text("Parakeet · On device").tag("parakeet")
@@ -241,10 +316,15 @@ struct SettingsView: View {
                 LabeledContent("Language hint") {
                     TextField("en", text: $editor.draft.language).frame(width: 90).accessibilityLabel("Language hint")
                 }
+                problem(SettingsDocument.problem(language: editor.draft.language))
                 Text("Key terms")
                 TextEditor(text: $editor.draft.terms).frame(height: 72).accessibilityLabel("Key terms")
                     .border(Color.muted.opacity(0.22))
-                hint("One name or phrase per line. Up to 100 terms, 50 characters each.")
+                if let error = SettingsDocument.problem(terms: editor.draft.terms) {
+                    problem(error)
+                } else {
+                    hint("One name or phrase per line. Up to 100 terms, 50 characters each.")
+                }
             }.disabled(editor.draft.engine != "xai")
         }
     }
@@ -267,7 +347,11 @@ struct SettingsView: View {
                     TextField(editor.draft.provider == "anthropic" ? "claude-sonnet-5" : "grok-4.5",
                               text: $editor.draft.model).accessibilityLabel("Model")
                 }
-                hint("Leave blank for the provider default.")
+                if let error = SettingsDocument.problem(model: editor.draft.model) {
+                    problem(error)
+                } else {
+                    hint("Leave blank for the provider default.")
+                }
             }
             group("Custom instructions") {
                 TextEditor(text: $editor.draft.prompt).frame(height: 120).accessibilityLabel("Summary prompt")
@@ -287,6 +371,7 @@ struct SettingsView: View {
                 Text("Library URL")
                 TextField("https://library.example.com", text: $editor.draft.endpoint)
                     .accessibilityLabel("Library URL")
+                problem(SettingsDocument.problem(endpoint: editor.draft.endpoint))
                 hint("Changing the destination requires removing or replacing its token first.")
             }
             group("Device token") {
@@ -299,8 +384,11 @@ struct SettingsView: View {
     private var advanced: some View {
         Group {
             if doc.sandboxed {
+                group("At login") {
+                    LoginItemToggle(item: .app)
+                }
                 group("App Sandbox") {
-                    hint("Global dictation, shell commands and the CLI login agent aren’t available in this build.")
+                    hint("Global dictation and the stop command aren’t available in this build of Quilla.")
                 }
             } else {
                 group("Push-to-talk dictation") {
@@ -313,13 +401,19 @@ struct SettingsView: View {
                     }.pointingHand()
                     hint("Release to paste. Requires Input Monitoring and Accessibility in System Settings. Restart Quilla after changing dictation.")
                 }
+                group("At login") {
+                    hint(LoginItem.agentInstalled
+                        ? "The login agent is installed: Quilla starts in the menu bar when you log in. To remove it, quit Quilla and run “quill install --uninstall” in Terminal."
+                        : "To start Quilla in the menu bar at login, quit it and run “quill install --launch-at-login” in Terminal.")
+                }
                 group("After recording") {
                     hint("Run a trusted shell command after processing. Quilla appends the session folder as an argument. Stored in config, not Keychain. Never include secrets.")
-                    secret($editor.draft.hook, "command", status: doc.hasHook ? "Command configured" : "No command", saved: doc.hasHook)
+                    hook
                 }
             }
             group("Privacy & permissions") {
-                hint("Manage microphone and system audio access in System Settings → Privacy & Security. Restart Quilla after fixing startup checks.")
+                hint("Diagnostics shows what Quilla is allowed to do, what is missing, and where to change it in System Settings.")
+                Button("Open Diagnostics") { editor.pane = .diagnostics }.pointingHand()
             }
         }
     }
