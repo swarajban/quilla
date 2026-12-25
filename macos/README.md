@@ -34,6 +34,8 @@ Last, the post hook writes `macos/TestFlight/WhatToTest.en-US.txt` in the cloud 
 
 **Version and build numbers.** `MARKETING_VERSION` in `Quilla.xcconfig` is the version testers see; `verify.py` pins the same value and a test keeps them equal, so bump both in one commit. The build number is always Apple’s `CI_BUILD_NUMBER`. Mac build numbers must keep increasing across versions; [set the next build number in App Store Connect](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds) only if a build was ever uploaded another way with a higher number.
 
+**Reading a failed cloud build without App Store Connect.** GitHub’s Xcode Cloud check only says `ci_post_xcodebuild.sh script failed (exited with code N)`, so `N` names the failed check. The full table is `CODES` in `ci_scripts/cloud.py`: 10–15 the build and its number, 18–29 finding the installer in Apple’s export, 22–25 the installer’s signature, 30–39 the app’s Info.plist and binary, 40–56 its code signature, entitlements and provisioning profile, 60–69 the encryption inventory, 90 a check with no code yet, 91 an unexpected error. The build log in App Store Connect has the same number with the message.
+
 A failing post-build script should stop Apple before any later distribution step, but that ordering is Apple’s and is only proven by a real cloud build. Keep the workflow’s distribution set to **None** until one tagged build has passed these hooks.
 
 ## First Xcode Cloud setup (after approval only)

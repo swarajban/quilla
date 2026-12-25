@@ -68,6 +68,25 @@ async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
 }
 
 if (process.env.BENCH) {
+  test("open a private link on a delayed connection", async t => {
+    const page = await fixture(t);
+    await page.click("#results a");
+    await page.waitForURL(/#/);
+    for (const path of ["list", "read"]) {
+      await page.route(`**/owner/${path}`, async route => {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        await route.continue();
+      });
+    }
+    const times = [];
+    for (let i = 0; i < 7; i++) {
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector("article").hidden);
+      times.push(await page.evaluate(() => Math.round(performance.now())));
+    }
+    t.diagnostic(`Navigation to visible article (ms): ${times.join(", ")}; median ${times.sort((a, b) => a - b)[3]}`);
+  });
+
   for (const count of [5000, 15000]) {
     test(`open ${count} turns`, async t => {
       const text = Array.from({ length: count }, (_, i) =>
@@ -150,6 +169,112 @@ test("keyboard activation enters the reader, including reopening the active row"
     await page.keyboard.press("Escape");
     assert.equal(await second.evaluate(row => row === document.activeElement), true);
   }
+});
+
+test("links open independently of the list and survive list retries and resizing", async t => {
+  const page = await fixture(t);
+  await page.locator("#results a").nth(2).click();
+  await page.waitForURL(/#/);
+  await page.locator("h1", { hasText: titles[2] }).waitFor();
+  const list = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/owner/list", async route => {
+    await list.promise;
+    await route.abort();
+  }, { times: 1 });
+  await page.route("**/owner/read", async route => {
+    reads++;
+    await read.promise;
+    await route.continue();
+  });
+  await page.reload();
+  await page.waitForSelector('#reader[aria-busy="true"]');
+  await render(page, "opening");
+  read.resolve();
+  await page.waitForSelector("#notes");
+  assert.equal(await page.textContent("h1"), titles[2]);
+  await page.click("#transcript");
+  list.resolve();
+  await page.click("#retry-list");
+  await page.waitForSelector('#results [aria-current="true"]');
+  assert.equal(await page.textContent('#results [aria-current="true"] strong'), titles[2]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector(".back");
+  await render(page, "resized");
+  assert.equal(await page.isVisible("#words"), true);
+  assert.equal(reads, 1);
+});
+
+test("search overload honors Retry-After and defers only the latest query", async t => {
+  const page = await fixture(t);
+  const sent = [];
+  let busy;
+  await page.route("**/owner/list", route => {
+    sent.push(route.request().postDataJSON().query);
+    if (sent.length > 1) return route.continue();
+    busy = performance.now();
+    return route.fulfill({ status: 503, headers: { "Retry-After": "1" } });
+  });
+  await page.fill("#query", "paper");
+  await page.getByText("Library busy. Try again shortly.").waitFor();
+  await page.click("#retry-list");
+  await page.fill("#query", "walkthrough");
+  await page.waitForSelector("#results a");
+  assert.ok(performance.now() - busy >= 950);
+  assert.deepEqual(sent, ["paper", "walkthrough"]);
+  assert.equal(await page.textContent("#results strong"), titles[3]);
+});
+
+test("a link to a removed meeting explains the missing copy and keeps the library reachable", async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${page.url()}#${randomUUID()}`);
+  await page.getByText("This meeting is no longer in your library.").waitFor();
+  assert.equal(await page.isVisible("#retry-read"), false);
+  await page.click(".back");
+  await page.waitForSelector("#results a");
+});
+
+test("find phrases locally across transcript parts, wrap and clear without changing the library query", async t => {
+  const lines = Array.from({ length: 550 }, (_, i) =>
+    `[${Math.floor(i / 60)}:${String(i % 60).padStart(2, "0")}] Studio: We have a few more proofs to check.`);
+  lines[41] = "[0:41] Studio: Shall we try the linen cover on this proof?";
+  lines[447] = "[7:27] Me: The Linen Cover looks best with a narrow spine.";
+  lines[448] = "[7:28] Studio: Right, the binding sits flat that way.";
+  const page = await fixture(t, lines.join("\n"));
+  await page.fill("#query", "linen");
+  await page.waitForSelector("#notes mark");
+  await page.click("#results a");
+  await page.waitForURL(/#/);
+  await page.click("#transcript");
+  await page.waitForSelector(".passages");
+  const requests = [];
+  page.on("request", request => requests.push(request.method()));
+  const find = page.getByRole("searchbox", { name: "Find in transcript" });
+  await find.fill("linen cover");
+  await page.getByText("1 / 2", { exact: true }).waitFor();
+  await find.press("Enter");
+  await page.getByText("2 / 2", { exact: true }).waitFor();
+  assert.equal(await page.textContent(".passages mark.active"), "Linen Cover");
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await find.press("Shift+Enter");
+  await page.getByRole("button", { name: "Previous match" }).click();
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find-phone");
+  await page.getByRole("button", { name: "Next match" }).click();
+  assert.equal(await page.textContent(".parts span"), "1 / 3");
+  await find.fill("Studio");
+  await find.press("Enter");
+  await page.waitForSelector(".turn strong mark.active");
+  await find.fill("no/such-term");
+  await page.getByText("No matches", { exact: true }).waitFor();
+  await find.press("Escape");
+  assert.equal(await find.inputValue(), "");
+  assert.equal(await page.inputValue("#query"), "linen");
+  assert.deepEqual(requests, []);
 });
 
 test("phone: sticky return path, restored focus and compact controls", async t => {

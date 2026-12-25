@@ -31,12 +31,23 @@ concurrency:
 # anything the native Mac project builds. A push to master only refreshes the dependency cache.
 jobs:
   mac:
-    runs-on: macos-26
+    # GitHub hands out macOS 15 and macOS 26 runners from separate pools, and either one alone leaves jobs
+    # waiting. Odd pull requests take macOS 26, even ones and pushes take macOS 15, and both select the
+    # same Xcode so a result never depends on the pool. Xcode Cloud builds master with the newest Xcode.
+    runs-on: >-
+      ${{ (endsWith(github.event.pull_request.number, '1') || endsWith(github.event.pull_request.number, '3') ||
+      endsWith(github.event.pull_request.number, '5') || endsWith(github.event.pull_request.number, '7') ||
+      endsWith(github.event.pull_request.number, '9')) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Select the Xcode both runner pools carry
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          sw_vers -productVersion
+          xcodebuild -version
       - name: Decide which checks this change needs
         id: changes
         env:
@@ -75,7 +86,7 @@ jobs:
         id: toolchain
         run: |
           swift --version
-          echo "id=$( (swift --version; xcodebuild -version) 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "id=$( (sw_vers -productVersion | cut -d. -f1; swift --version; xcodebuild -version) 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Reuse compiled package dependencies
         if: steps.changes.outputs.app == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
