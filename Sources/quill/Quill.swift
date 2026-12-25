@@ -264,7 +264,10 @@ final class AppController {
         }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
-        menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
+        menuBar.onSelectMic = { [weak self] uid in
+            InputDevices.selectedUID = uid
+            self?.start.selectedFromMenu(uid)
+        }
         hotKey.pressed = { [weak self] in self?.shortcutPressed() }
         hotKeyRegistered = hotKey.use(RecordShortcut.chosen)
         menuBar.shortcut = { [weak self] in (RecordShortcut.chosen, self?.hotKeyRegistered ?? true) }
