@@ -61,24 +61,46 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
             ))
         }
         guard let storage = textView.textStorage, storage.string != out.string else { return }
-        let following = atEnd
-        if out.string.hasPrefix(storage.string) {
+        let following = storage.length == 0 || atEnd
+        let selection = textView.selectedRange()
+        let offset = textView.enclosingScrollView?.contentView.bounds.origin
+        if out.string.utf16.starts(with: storage.string.utf16) {
             storage.append(out.attributedSubstring(from: NSRange(location: storage.length, length: out.length - storage.length)))
         } else {
-            storage.setAttributedString(out)
+            let prefix = storage.string.commonPrefix(with: out.string, options: .literal).utf16.count
+            let suffix = out.attributedSubstring(from: NSRange(location: prefix, length: out.length - prefix))
+            storage.replaceCharacters(in: NSRange(location: prefix, length: storage.length - prefix), with: suffix)
+            if selection.length > 0, NSMaxRange(selection) <= prefix { textView.setSelectedRange(selection) }
         }
-        if following { textView.scrollToEndOfDocument(nil) }
+        if following {
+            scrollToLatest()
+        } else if let offset, let scroll = textView.enclosingScrollView {
+            scroll.contentView.scroll(to: offset)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     /// The text on screen, for checks.
     var shown: String { textView.string }
 
     private var pinned = false
-    private var atEnd: Bool { textView.visibleRect.maxY >= textView.bounds.maxY - 24 }
+    private var atEnd: Bool {
+        guard let scroll = textView.enclosingScrollView else { return true }
+        return scroll.documentVisibleRect.maxY >= textView.bounds.maxY - 24
+    }
+
+    private func scrollToLatest() {
+        guard let scroll = textView.enclosingScrollView, let container = textView.textContainer else { return }
+        scroll.layoutSubtreeIfNeeded()
+        textView.layoutManager?.ensureLayout(for: container)
+        textView.sizeToFit()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, textView.bounds.height - scroll.contentView.bounds.height)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
 
     // Resizing keeps the newest words in view when they were in view before.
     func windowWillStartLiveResize(_ notification: Notification) { pinned = atEnd }
-    func windowDidResize(_ notification: Notification) { if pinned { textView.scrollToEndOfDocument(nil) } }
+    func windowDidResize(_ notification: Notification) { if pinned { scrollToLatest() } }
     func windowDidEndLiveResize(_ notification: Notification) { pinned = false }
 
     func windowWillClose(_ notification: Notification) {

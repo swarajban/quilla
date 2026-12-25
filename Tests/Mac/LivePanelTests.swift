@@ -36,6 +36,12 @@ import Testing
     panel.render(segments)
     #expect(view.textStorage?.length == length && view.selectedRange() == NSRange(location: 10, length: 20))
 
+    segments.insert((speaker: "them", start: 198.5, text: "A late turn."), at: 199)
+    panel.render(segments)
+    #expect(panel.shown.contains("them: A late turn."))
+    #expect(view.selectedRange() == NSRange(location: 10, length: 20))
+    #expect(scroll.documentVisibleRect.minY < 5)
+
     view.scrollToEndOfDocument(nil)
     try await Task.sleep(for: .milliseconds(200))
     segments.append((speaker: "me", start: 201, text: "Following again."))
