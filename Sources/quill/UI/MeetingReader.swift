@@ -35,6 +35,12 @@ struct MeetingReader: View {
                 }
                 if transcript {
                     transcriptView
+                } else if !meeting.interrupted, live == nil, let draft = SummaryDrafts.shared.draft(for: meeting.id) {
+                    ReaderDraft(text: draft)
+                } else if !meeting.interrupted, live == nil, !processing, let document, !document.previousRevision,
+                          document.summary.isEmpty, let source = document.transcript, !source.segments.isEmpty {
+                    ReaderGenerate(library: library, dir: meeting.id, revision: source.recordingRevision)
+                        .id(meeting.id)
                 } else if let document, !document.summary.isEmpty {
                     ScrollView {
                         Summary(markdown: document.summary)

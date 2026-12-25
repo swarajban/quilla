@@ -207,6 +207,9 @@ final class AppController {
         }
         library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
+        library.generateSummary = { [transcription] dir, template, plan in
+            try await transcription.request(.summarize(template: template, plan: plan), for: dir)
+        }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
