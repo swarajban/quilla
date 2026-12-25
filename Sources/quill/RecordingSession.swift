@@ -65,13 +65,15 @@ final class RecordingSession: @unchecked Sendable {
     /// Zero on the meeting's clock: transcript and note times count from here.
     var timelineStart: Date { resumeOriginStart ?? startedAt }
     private let library: LibraryMeeting?
-    private let marker: CaptureMarker
+    private var marker: CaptureMarker
     /// What the ledger held for this folder before a resume replaced it.
     private let priorWork: WorkLedger.Entry?
     /// Marks this folder as being recorded for as long as capture lasts.
     private let capture: ActiveCaptures.Hold
     private var micFile: String { marker.mic }
     private var systemFile: String { marker.system }
+    private var stoppedTracks = [TrackStorage.ClosedTrack]()
+    private var startedCapture = false
 
     private static let folderFormat: DateFormatter = {
         let f = DateFormatter()
@@ -235,8 +237,13 @@ final class RecordingSession: @unchecked Sendable {
             streaming = stream
         }
         do {
+            if let free = TrackStorage.available(at: dir), free <= TrackStorage.reserve {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try marker.pin(.init(audio: policy.rawValue, text: summary.rawValue), in: dir)
             try system.start(writingTo: dir.appendingPathComponent(systemFile))
-            try mic.start(writingTo: dir.appendingPathComponent(micFile))
+            try mic.start(writingTo: dir.appendingPathComponent(micFile), meeting: true)
+            startedCapture = true
         } catch {
             system.stop()
             streaming?.cancel()
@@ -257,6 +264,11 @@ final class RecordingSession: @unchecked Sendable {
     /// session folder is enqueued for transcription.
     func finishStreaming() async {
         await streaming?.finish()
+        let tracks = stoppedTracks
+        stoppedTracks = []
+        await Task.detached(priority: .utility) {
+            for track in tracks { _ = try? track.compress() }
+        }.value
     }
 
     /// Stop both tracks and write meta.json.
@@ -342,6 +354,9 @@ final class RecordingSession: @unchecked Sendable {
             let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
             marker.clear(in: dir)
+            if startedCapture {
+                stoppedTracks = [micFile, systemFile].compactMap { TrackStorage.ClosedTrack(dir.appendingPathComponent($0)) }
+            }
             return true
         } catch {
             return false
