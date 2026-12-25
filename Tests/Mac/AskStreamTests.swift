@@ -211,6 +211,16 @@ struct AskProviderTests {
         AskMessage(role: .user, text: "Material and question"),
     ], refs: [:])
 
+    @Test func browsingNeverBuildsAProviderRequest() {
+        EngineAccess.$scoped.withValue(true) {
+            for provider in [SummaryDestination.xai, .anthropic] {
+                #expect(throws: EngineAccess.BrowseOnly.self) {
+                    try AskProvider(destination: provider, model: "test", apiKey: "test").request(packet)
+                }
+            }
+        }
+    }
+
     @Test func buildsTheXAIRequest() throws {
         let request = try AskProvider(destination: .xai, model: "grok-4.5", apiKey: "k-test").request(packet)
         #expect(request.url?.absoluteString == "https://api.x.ai/v1/chat/completions" && request.httpMethod == "POST")
