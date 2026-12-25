@@ -496,7 +496,7 @@ private final class SettingsFixture {
         settings.prepare(next)
         settings.canSave = { true }
         var offered: [[String]] = []
-        settings.offerRestart = { offered.append($0) }
+        settings.offerRestart = { offered.append($0); return false }
         next.draft.voice = true
         next.save()
         #expect(try fixture.open().initial.voice == true)

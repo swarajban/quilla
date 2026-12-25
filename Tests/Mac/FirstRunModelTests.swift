@@ -164,6 +164,32 @@ final class SetupFixture {
         #expect(model.primaryTitle == "Get Started" && !model.needsRestart)
     }
 
+    @Test func restartRefusedIfBusyAfterConfirmation() {
+        var declined = false
+        Relaunch.now(whenIdle: { false }, failed: { declined = true })
+        #expect(declined)
+    }
+
+    @Test func concurrentSettingsChangeStopsImportAndFolderSave() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.model(sandboxed: true)
+        let old = fixture.root.appendingPathComponent("old.json")
+        fixture.file = old
+        try JSONSerialization.data(withJSONObject: ["api_keys": ["xai": "xai-imported-0123456789abcdef"]]).write(to: old)
+        model.chooseImport()
+        #expect(model.plan?.importsAnything == true)
+        let other = Data(#"{"transcription":{"enabled":false}}"#.utf8)
+        try other.write(to: fixture.url)
+        model.applyImport()
+        #expect(model.error == SettingsError.conflict.rawValue && fixture.keychain.isEmpty)
+        model.cancelImport()
+        model.advance()
+        model.advance()
+        #expect(model.step == .folders && model.error == SettingsError.conflict.rawValue)
+        #expect(try Data(contentsOf: fixture.url) == other)
+    }
+
     @Test func importedSettingsArePreviewedThenSavedOnlyWhenConfirmed() throws {
         let fixture = try SetupFixture()
         defer { fixture.cleanUp() }
@@ -183,9 +209,12 @@ final class SetupFixture {
         model.chooseImport()
         let plan = try #require(model.plan)
         #expect(model.error == nil && plan.importsAnything)
+        #expect(!model.canContinue)
+        model.advance()
+        #expect(model.step == .welcome && model.plan != nil)
         #expect(!FileManager.default.fileExists(atPath: fixture.url.path) && fixture.keychain.isEmpty)
         model.cancelImport()
-        #expect(model.plan == nil && fixture.keychain.isEmpty)
+        #expect(model.plan == nil && fixture.keychain.isEmpty && model.canContinue)
 
         model.chooseImport()
         model.applyImport()

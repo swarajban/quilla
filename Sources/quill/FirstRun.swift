@@ -213,13 +213,13 @@ struct ConfigImport: Equatable {
         for (key, name) in [(Credential.xai, "xAI key"), (.anthropic, "Anthropic key")] {
             if let value = key.fileValue(in: json), !value.contains("REPLACE_WITH") {
                 if let verdict = KeyFormat.check(value, for: key), verdict.blocks {
-                    add(key.rawValue, name, "Found, but it isn’t a usable key. Enter it in the next step.", imported: false)
+                    add(key.rawValue, name, "Found, but it isn’t a usable key. Enter it in Transcripts and summaries.", imported: false)
                 } else {
                     values.credentials[key] = SecretEdit(value: value)
                     add(key.rawValue, name, "Found. It will be saved in this Mac’s Keychain.")
                 }
             } else if key.reference(in: json) != nil {
-                add(key.rawValue, name, "Kept in the other install’s Keychain, which this app can’t read. Enter it in the next step.",
+                add(key.rawValue, name, "Kept in the other install’s Keychain, which this app can’t read. Enter it in Transcripts and summaries.",
                     imported: false)
             }
         }
