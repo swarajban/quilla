@@ -194,21 +194,11 @@ final class AppController {
     /// more have been locked.
     private var liveWords = -1
 
-    // Meeting detection: another app holding the mic for a sustained stretch
-    // while we're idle ≈ a meeting we didn't record. Notify once per
-    // episode; rearm only after the mic fully releases plus a cooldown.
-    private static let meetingSustainSeconds: TimeInterval = 30
-    private var micBusySince: Date?
-    private var meetingNotified = false
-    /// User dismissed the blink for this episode — no more asks until the
-    /// mic has been free for a sustained stretch (a new meeting).
-    private var meetingDismissed = false
-    /// Mic-free since when? An episode ends only after 5 CONTINUOUS minutes
-    /// free — mute/unmute cycles release the input device and must not
-    /// rearm the detector mid-call.
-    private var micFreeSince: Date?
-    private static let episodeEndFreeSeconds: TimeInterval = 300
-    private var meetingBlinkAt: Date?
+    // Meeting detection: another app holding the microphone for a sustained
+    // stretch while nothing records is probably a meeting. The detector only
+    // ever asks; the menu-bar blink and the prompt are how it asks.
+    private var detector = MeetingDetector()
+    private let prompt = MeetingPrompt()
 
     init(root: URL, ready: Bool) {
         self.root = root
@@ -250,7 +240,18 @@ final class AppController {
         menuBar.onEditMeet = { [weak self] dir in self?.editMeet(dir) }
         menuBar.meetRoot = root
         menuBar.onDismissMeeting = { [weak self] in self?.dismissMeetingAsk() }
+        menuBar.ignoredApps = { MeetingPrompts.ignored.sorted() }
+        menuBar.onAskAgain = { app in
+            var ignored = MeetingPrompts.ignored
+            ignored.remove(app)
+            MeetingPrompts.ignored = ignored
+        }
         if detectsMeetings {
+            menuBar.promptEnabled = { MeetingPrompts.enabled }
+            menuBar.onTogglePrompt = { [weak self] in
+                MeetingPrompts.enabled.toggle()
+                if !MeetingPrompts.enabled { self?.prompt.close() }
+            }
             Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
             }
@@ -503,7 +504,7 @@ final class AppController {
         }
         if case .failure(let error) = result {
             status.phase = .idle
-            menuBar.setMeetingHint(meetingBlinkAt != nil)
+            menuBar.setMeetingHint(detector.asking != nil)
             if resumed, CaptureMarker.state(in: newSession.dir) != .clear {
                 resumable = nil
                 library.resumable = nil
@@ -522,8 +523,9 @@ final class AppController {
             "● recording → \(newSession.dir.path)\(resumed ? " (resumed)" : "")\n".utf8
         ))
 
+        _ = detector.recordingStarted()
         menuBar.setBlinking(false)
-        menuBar.setMeetingHint(false)
+        show(.withdraw)
         (silence, silenceWarned, liveWords) = (SilenceWatch(), false, -1)
         status.quitsWhenDone = false
         status.stream = newSession.streaming?.stateDescription
@@ -644,60 +646,53 @@ final class AppController {
         }
     }
 
-    /// Sustained use of the microphone by another app while we're not
-    /// recording → offer to start one.
     private func checkMeetingSignal(_ apps: [String]) {
-        if apps.isEmpty {
-            if micFreeSince == nil { micFreeSince = Date() }
-            if Date().timeIntervalSince(micFreeSince!) >= Self.episodeEndFreeSeconds {
-                // Episode truly over — rearm everything.
-                micBusySince = nil
-                meetingNotified = false
-                meetingDismissed = false
-                meetingBlinkAt = nil
-                menuBar.setBlinking(false)
-                menuBar.setMeetingHint(false)
-                menuBar.updateMeetingDismiss(visible: false)
-            }
+        let ignored = MeetingPrompts.ignored
+        let candidates = apps.map(MeetingDetector.displayName).filter { !ignored.contains($0) }
+        show(detector.observe(apps: candidates, idle: isIdle, now: Date()))
+    }
+
+    /// Put the detector's question on screen, or take it down. The feather
+    /// alternates with a red record dot and a small prompt offers Record;
+    /// both go away when answered, when a recording starts, or by themselves.
+    private func show(_ change: MeetingDetector.Change) {
+        switch change {
+        case .none:
             return
-        }
-        micFreeSince = nil
-        // Unanswered record-dot blink expires after two minutes (the episode
-        // stays marked notified/dismissed either way — one ask per meeting).
-        if let since = meetingBlinkAt, Date().timeIntervalSince(since) > 120 {
-            meetingBlinkAt = nil
-            menuBar.setBlinking(false)
+        case .ask(let app):
+            askAboutMeeting(app)
+        case .withdraw:
+            prompt.close()
+            if session == nil { menuBar.setBlinking(false) }
             menuBar.setMeetingHint(false)
             menuBar.updateMeetingDismiss(visible: false)
         }
-        guard isIdle, !meetingDismissed else { return }
-        if micBusySince == nil { micBusySince = Date() }
-        let sustained = Date().timeIntervalSince(micBusySince!) >= Self.meetingSustainSeconds
-        guard sustained, !meetingNotified else { return }
-        meetingNotified = true
-        let name = apps[0]
-        FileHandle.standardError.write(Data(
-            "meeting signal: \(name) has held the mic for 30s — blinking icon\n".utf8
-        ))
-        // The feather alternates with a red record dot until the user starts
-        // recording, the mic releases, or two minutes pass. (Notification
-        // banners proved unreliable — screen-share suppression, Focus, and
-        // Apple Intelligence summaries can all swallow them.)
+    }
+
+    func askAboutMeeting(_ app: String) {
         menuBar.setBlinking(true, style: .meeting)
         menuBar.setMeetingHint(true)
         menuBar.updateMeetingDismiss(visible: true)
-        meetingBlinkAt = Date()
+        guard MeetingPrompts.enabled else { return }
+        prompt.show(
+            app: app,
+            record: { [weak self] in
+                guard let self, self.isIdle, NSApp.modalWindow == nil else { return }
+                self.prompt.close()
+                self.startNow()
+            },
+            notNow: { [weak self] in self?.dismissMeetingAsk() },
+            never: { [weak self] in
+                MeetingPrompts.ignored.insert(app)
+                self?.dismissMeetingAsk()
+            })
     }
 
-    /// "Not a meeting — stop asking": silence the detector until the mic has
-    /// been free for a sustained stretch (i.e. the next real meeting).
+    /// "Not now": stay quiet until the microphone has been free for a
+    /// sustained stretch, which is the next meeting.
     func dismissMeetingAsk() {
-        meetingDismissed = true
-        meetingBlinkAt = nil
-        menuBar.setBlinking(false)
-        menuBar.setMeetingHint(false)
-        menuBar.updateMeetingDismiss(visible: false)
-        FileHandle.standardError.write(Data("meeting ask dismissed for this episode\n".utf8))
+        _ = detector.dismiss()
+        show(.withdraw)
     }
 
     private static let silenceCategory = "silence"
