@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t, firstTranscript = transcript) {
+async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -47,6 +47,7 @@ async function fixture(t, firstTranscript = transcript) {
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
       summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
+      ...(i ? {} : firstDetails),
     });
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
@@ -131,6 +132,26 @@ test("desktop: keyboard search, pagination, matching transcript and retry", asyn
   assert.equal(await page.textContent("h1"), titles[3]);
 });
 
+test("keyboard activation enters the reader, including reopening the active row", async t => {
+  const page = await fixture(t);
+  await page.dispatchEvent("body", "keydown", { key: "/", shiftKey: true });
+  await page.waitForSelector("#query:focus");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const second = page.locator("#results a").nth(1);
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#words");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "reader");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "meeting-options");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "transcript");
+    await page.keyboard.press("Escape");
+    assert.equal(await second.evaluate(row => row === document.activeElement), true);
+  }
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -146,6 +167,142 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("read and copy only uploaded actions and notes, independently of the summary", async t => {
+  const page = await fixture(t, transcript, {
+    actionItems: [
+      { text: "Send the revised proof to the printer.", owner: "You", due: "Thursday" },
+      { text: "Bring both paper samples to the studio.", owner: "Studio", due: "Friday" },
+      { text: "Confirm the foldout dimensions." },
+    ],
+    notes: "Look at the linen stock again. <!-- 0:05 -->\nCheck the margin on page 16.",
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details");
+  await page.getByText("Copy action items").click();
+  await page.getByText("Action items copied").waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /printer\. \(You · Due Thursday\)/);
+  await page.getByText("Copy notes").click();
+  await page.getByText("Notes copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Look at the linen stock again.\nCheck the margin on page 16.");
+  await page.click("#copy");
+  await page.getByText("Summary copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), summary);
+  await page.reload();
+  await page.waitForSelector("#notes");
+  await page.click("#results a");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector("#notes");
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details-phone");
+  await page.click(".back");
+  await page.locator("#results a").nth(1).click();
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#meeting-details details").count(), 0);
+});
+
+test("details without a summary or transcript are visible and treated as text", async t => {
+  const page = await fixture(t, "", {
+    summary: null, notes: "<img src='/invalid'>", actionItems: [{ text: "<b>Proof</b>", owner: "<svg>" }],
+  });
+  await page.waitForSelector("#meeting-details p");
+  assert.equal(await page.locator("#meeting-details details[open]").count(), 2);
+  assert.equal(await page.locator("#meeting-details img, #meeting-details b, #meeting-details svg").count(), 0);
+  assert.equal(await page.textContent("#meeting-details p"), "<img src='/invalid'>");
+});
+
+test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
+  const page = await fixture(t);
+  await page.click("#filters");
+  await page.selectOption("select[name=source]", "ios");
+  await page.fill("[name=start]", "2026-10-14");
+  await page.fill("[name=end]", "2026-10-13");
+  await page.click("#filter-dialog .primary");
+  assert.equal(await page.locator("[name=end]").evaluate(input => input.validity.customError), true);
+  await page.fill("[name=end]", "2026-10-14");
+  await page.click("#filter-dialog .primary");
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#results a").count(), 3);
+  assert.equal(await page.textContent("h1"), titles[1]);
+  await render(page, "filtered");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#filters");
+  await render(page, "filter-phone");
+  await page.click("#filter-dialog [type=reset]");
+  await page.keyboard.press("Escape");
+  await page.fill("#query", "timeline");
+  await page.waitForSelector("#status:text('clearing filters')");
+  await page.click("#active-filters button");
+  await page.waitForSelector("#results a");
+  assert.equal(await page.inputValue("#query"), "timeline");
+  assert.equal(await page.textContent("#results strong"), titles[4]);
+  assert.equal(await page.isVisible("#active-filters"), false);
+});
+
+test("owner options: private link, cancel by default, then delete exactly one synced copy", async t => {
+  const page = await fixture(t);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/owner/delete")) requests.push(request.postDataJSON());
+  });
+  const id = (await page.locator("#results a").first().getAttribute("href")).slice(1);
+  await page.click("#meeting-options");
+  await page.click("#copy-link");
+  await page.getByText("Private link copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${page.url()}#${id}`);
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  assert.equal(await page.textContent("#action-meeting"), titles[0]);
+  assert.match(await page.textContent("#warning"), /next full upload restores it/);
+  await page.waitForSelector("#cancel-action:focus");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.isVisible("#meeting-dialog"), false);
+  assert.equal(requests.length, 0);
+  await page.reload();
+  await page.click("#meeting-options");
+  await render(page, "options");
+  await page.click("#remove");
+  await render(page, "delete");
+  await page.keyboard.press("Escape");
+  assert.equal(requests.length, 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#results a");
+  await page.click("#meeting-options");
+  await page.click("#remove");
+  await render(page, "delete-phone");
+  await page.locator("#confirm-delete").evaluate(button => { button.click(); button.click(); });
+  await page.getByText("Synced copy deleted").waitFor();
+  await page.waitForSelector("#results a");
+  assert.deepEqual(requests, [{ id, title: titles[0], confirm: true }]);
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+  assert.equal(await page.textContent("#words"), "");
+  assert.equal(await page.textContent("#notes"), "");
+  await page.reload();
+  await page.waitForSelector("#results a");
+  assert.equal(await page.textContent("#results strong"), titles[1]);
+});
+
+test("stale or failed deletion never hides a meeting or retries automatically", async t => {
+  const page = await fixture(t);
+  let requests = 0;
+  await page.route("**/owner/delete", route => ++requests === 1
+    ? route.fulfill({ status: 409 }) : route.abort());
+  for (const message of ["changed", "Couldn’t confirm"]) {
+    await page.click("#meeting-options");
+    await page.click("#remove");
+    await page.click("#confirm-delete");
+    await page.getByText(message).waitFor();
+    assert.equal(await page.isVisible("#confirm-delete"), false);
+    assert.equal(await page.textContent("h1"), titles[0]);
+    await page.click("#cancel-action");
+    await page.waitForSelector("#notes");
+  }
+  assert.equal(requests, 2);
 });
 
 test("large transcripts: late search, private turn links, pagination and unabridged copy", async t => {

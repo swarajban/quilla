@@ -36,7 +36,8 @@ def verify(app, build, bundle, rehearsal):
     }
     for key, value in expected.items():
         check(info.get(key) == value, f"Unexpected {key}")
-    for key in ("NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription"):
+    for key in ("NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription",
+                "NSCalendarsFullAccessUsageDescription"):
         check(info.get(key, "").strip(), f"Missing {key}")
     check((contents / "Resources/Quilla.icns").is_file(), "Missing icon")
     check(b"com.apple.quarantine" not in output("xattr", "-r", app), "Quarantined file")
@@ -52,6 +53,7 @@ def verify(app, build, bundle, rehearsal):
         "com.apple.security." + name for name in (
             "app-sandbox", "device.microphone", "device.audio-input", "network.client",
             "files.user-selected.read-write", "files.bookmarks.app-scope",
+            "personal-information.calendars",
         )
     }
     for name in required:
