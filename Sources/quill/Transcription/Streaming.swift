@@ -150,6 +150,13 @@ final class StreamingSession: @unchecked Sendable {
         return Date().timeIntervalSince(mostRecent)
     }
 
+    /// How many words are locked so far; live views rebuild only when it grows.
+    var lockedWordCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return words.values.reduce(0) { $0 + $1.count }
+    }
+
     /// Live transcript snapshot for the floating panel: locked words run
     /// through the same segmentizer as the final transcript, merged across
     /// tracks by (track-relative) time. Track start offsets (~tens of ms)

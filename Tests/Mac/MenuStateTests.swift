@@ -22,9 +22,13 @@ import Testing
     status.stream = "reconnecting…"
     #expect(status.streamLine == "Live transcript reconnecting · audio is still recording")
     status.quiet = true
-    #expect(status.streamLine?.hasPrefix("Quiet for a while") == true)
+    #expect(status.streamLine == "Quiet for a while")
+    status.stopsIn = 45
+    #expect(status.streamLine == "No sound for a while · stopping in 0:45")
+    #expect(status.spoken == "Quilla, recording, 12 minutes, about to stop because of silence")
     status.stream = nil
     status.quiet = false
+    status.stopsIn = nil
     #expect(status.streamLine == nil)
 
     status.pipeline = .transcribing("Studio sync", queued: 1)

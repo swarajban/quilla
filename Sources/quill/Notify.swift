@@ -18,6 +18,16 @@ enum Notify {
     /// They receive the notification's string values.
     @MainActor static var handlers = [String: ([String: String]) -> Void]()
 
+    /// Add one button to notifications of a category, with what it does.
+    @MainActor static func register(category: String, action: String, title: String,
+                                    handler: @escaping ([String: String]) -> Void) {
+        categories.insert(UNNotificationCategory(
+            identifier: category,
+            actions: [UNNotificationAction(identifier: action, title: title, options: [])],
+            intentIdentifiers: [], options: []))
+        handlers[action] = handler
+    }
+
     private static let delegate = NotificationDelegate()
     fileprivate static let meetingKey = "meeting"
 

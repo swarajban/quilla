@@ -148,8 +148,13 @@ final class AppController {
     /// after this much silence on both tracks, hard-stop after the longer
     /// threshold — an idle meeting leaves a WebSocket connection open and a
     /// red recording indicator burning for nothing.
-    private static let idleBlinkSeconds: TimeInterval = 15
-    private static let idleStopSeconds: TimeInterval = 300
+    private var silence = SilenceWatch()
+    private var silenceWarned = false
+    /// Whether another app had the microphone open when last checked.
+    private var meetingAppOnMicrophone = false
+    private var microphoneChecked = Date.distantPast
+    private var microphoneCheck: Task<Void, Never>?
+    private let detectsMeetings = Config.meetingDetectEnabled()
     /// How long a stopped meeting stays resumable from the menu.
     private static let resumeWindow: TimeInterval = 30 * 60
     private var idleTimer: Timer?
@@ -162,6 +167,9 @@ final class AppController {
     private var livePanel: LiveTranscriptPanel?
     private var liveRead: Task<Void, Never>?
     private var liveWanted = false
+    /// Words the live views were last built from; they are rebuilt only when
+    /// more have been locked.
+    private var liveWords = -1
 
     // Meeting detection: another app holding the mic for a sustained stretch
     // while we're idle ≈ a meeting we didn't record. Notify once per
@@ -202,6 +210,9 @@ final class AppController {
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
+        Notify.register(category: Self.silenceCategory, action: "keepRecording", title: "Keep Recording") { [weak self] _ in
+            self?.keepRecording()
+        }
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onStartNow = { [weak self] in self?.startNow() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
@@ -210,11 +221,12 @@ final class AppController {
         menuBar.onEditMeet = { [weak self] dir in self?.editMeet(dir) }
         menuBar.meetRoot = root
         menuBar.onDismissMeeting = { [weak self] in self?.dismissMeetingAsk() }
-        if Config.meetingDetectEnabled() {
+        if detectsMeetings {
             Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.checkMeetingSignal() }
+                MainActor.assumeIsolated { self?.checkMicrophone() }
             }
         }
+        menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
@@ -246,12 +258,47 @@ final class AppController {
         }
     }
 
-    /// Stop any live session cleanly (finalizing files) and exit.
+    /// Stop any live session cleanly (finalizing files) and say whether the
+    /// app may exit at once. When it may not, the reply to the pending
+    /// termination follows from `finishBeforeQuitting`.
     func prepareToQuit() -> Bool {
         if starting { quitAfterStart = true; return false }
         dictation.stop()
         stopSession()
-        return true
+        guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit
+        else { return true }
+        Task { await finishBeforeQuitting() }
+        return false
+    }
+
+    /// Audio is already on disk. Wait for the short hand-over (the live
+    /// transcript's last words and queueing the meeting), then let the user
+    /// decide about a meeting whose notes are still being written.
+    private func finishBeforeQuitting() async {
+        let patience = Date().addingTimeInterval(15)
+        while true {
+            switch QuitStep.next(handOverInFlight: pendingTasks > 0 && Date() < patience,
+                                 processing: transcription.isProcessing) {
+            case .finishHandOver:
+                try? await Task.sleep(for: .milliseconds(50))
+            case .quit:
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            case .askAboutNotesInProgress:
+                let alert = NSAlert()
+                alert.messageText = "Quilla is still writing notes"
+                alert.informativeText = "\(status.pipelineLine ?? "A meeting is being processed"). "
+                    + "Quit when it is done, or quit now and Quilla picks the meeting up the next time it opens "
+                    + "(a summary that was being written may have to be made again)."
+                alert.addButton(withTitle: "Quit When Done")
+                alert.addButton(withTitle: "Quit Now")
+                alert.addButton(withTitle: "Cancel")
+                let choice = alert.runModal()
+                status.quitsWhenDone = choice == .alertFirstButtonReturn
+                NSApp.reply(toApplicationShouldTerminate: choice == .alertSecondButtonReturn)
+                return
+            }
+        }
     }
 
     private func toggle() {
@@ -361,7 +408,12 @@ final class AppController {
 
     private func didStart(_ newSession: RecordingSession, resumed: Bool, confirmed: Bool, result: Result<Void, Error>) {
         starting = false
-        defer { if quitAfterStart { NSApp.reply(toApplicationShouldTerminate: prepareToQuit()) } }
+        defer {
+            if quitAfterStart {
+                quitAfterStart = false
+                if prepareToQuit() { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+        }
         if case .failure(let error) = result {
             status.phase = .idle
             menuBar.setMeetingHint(meetingBlinkAt != nil)
@@ -383,6 +435,8 @@ final class AppController {
 
         menuBar.setBlinking(false)
         menuBar.setMeetingHint(false)
+        (silence, silenceWarned, liveWords) = (SilenceWatch(), false, -1)
+        status.quitsWhenDone = false
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
         Notify.askPermission()
@@ -396,7 +450,7 @@ final class AppController {
         RunLoop.main.add(levels, forMode: .common)
         levelTimer = levels
         if session?.streaming != nil {
-            idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            idleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkIdle() }
             }
             if liveWanted { showLivePanel() }
@@ -443,6 +497,7 @@ final class AppController {
             livePanel = panel
         }
         livePanel?.orderFront(nil)
+        liveWords = -1
         refreshLiveTranscript()
     }
 
@@ -450,15 +505,19 @@ final class AppController {
         guard liveRead == nil, (library.isLive && libraryVisible()) || livePanel?.isVisible == true,
               let streaming = session?.streaming
         else { return }
+        let words = streaming.lockedWordCount
+        guard words != liveWords else { return }
         liveRead = Task {
             let snapshot = await Task.detached { streaming.liveSegments() }.value
             guard !Task.isCancelled else { return }
             liveRead = nil
+            liveWords = words
             livePanel?.render(snapshot)
-            library.live?.segments = snapshot.map {
+            let segments = snapshot.map {
                 let ms = Int($0.start * 1000)
                 return Transcript.Segment(speaker: $0.speaker, start_ms: ms, end_ms: ms, text: $0.text)
             }
+            if library.live?.segments != segments { library.live?.segments = segments }
         }
     }
 
@@ -476,10 +535,22 @@ final class AppController {
         return "Resume last meeting (\(Int(ago / 60))m ago)"
     }
 
-    /// Poll CoreAudio for other processes with live input. Sustained use by
-    /// another app while we're not recording → offer to start one.
-    private func checkMeetingSignal() {
-        let apps = MicActivityMonitor.meetingAppsUsingInput()
+    /// Ask CoreAudio which other apps have live input, off the main thread
+    /// (naming a helper process can take a moment), then act on the answer.
+    private func checkMicrophone() {
+        guard microphoneCheck == nil else { return }
+        microphoneCheck = Task {
+            let apps = await Task.detached { MicActivityMonitor.meetingAppsUsingInput().map(\.name) }.value
+            microphoneCheck = nil
+            microphoneChecked = Date()
+            meetingAppOnMicrophone = !apps.isEmpty
+            if detectsMeetings { checkMeetingSignal(apps) }
+        }
+    }
+
+    /// Sustained use of the microphone by another app while we're not
+    /// recording → offer to start one.
+    private func checkMeetingSignal(_ apps: [String]) {
         if apps.isEmpty {
             if micFreeSince == nil { micFreeSince = Date() }
             if Date().timeIntervalSince(micFreeSince!) >= Self.episodeEndFreeSeconds {
@@ -508,7 +579,7 @@ final class AppController {
         let sustained = Date().timeIntervalSince(micBusySince!) >= Self.meetingSustainSeconds
         guard sustained, !meetingNotified else { return }
         meetingNotified = true
-        let name = apps.first!.name
+        let name = apps[0]
         FileHandle.standardError.write(Data(
             "meeting signal: \(name) has held the mic for 30s — blinking icon\n".utf8
         ))
@@ -533,14 +604,30 @@ final class AppController {
         FileHandle.standardError.write(Data("meeting ask dismissed for this episode\n".utf8))
     }
 
-    /// Silence watchdog for streaming sessions: warn (blink) at 15s, stop the
-    /// meeting at 5min so we never hold an idle connection/recording open.
+    private static let silenceCategory = "silence"
+
+    /// Silence watchdog for streaming sessions, so an idle connection and a
+    /// forgotten recording do not run for hours: a quiet hint, then a visible
+    /// one-minute countdown that can be overruled, then the stop.
     private func checkIdle() {
         guard let session, let idle = session.streaming?.idleSeconds else { return }
-        if idle >= Self.idleStopSeconds {
-            FileHandle.standardError.write(Data(
-                "auto-stop: \(Int(idle))s of silence on both tracks\n".utf8
-            ))
+        // Know whether a call is still connected before the countdown could begin.
+        if idle >= SilenceWatch.warnAfter - 20, Date().timeIntervalSince(microphoneChecked) > 10 { checkMicrophone() }
+        let state = silence.state(silentFor: idle, meetingAppOnMicrophone: meetingAppOnMicrophone)
+        var countdown: Int?
+        switch state {
+        case .speaking, .quiet:
+            silenceWarned = false
+        case .stopping(let seconds):
+            countdown = seconds
+            if !silenceWarned {
+                silenceWarned = true
+                Notify.send(title: "Recording stops in one minute",
+                            body: "There has been no sound for four minutes. Choose Keep Recording to carry on.",
+                            category: Self.silenceCategory)
+            }
+        case .stop:
+            FileHandle.standardError.write(Data("auto-stop: \(Int(idle))s of silence on both tracks\n".utf8))
             stopSession()
             if resumable != nil {
                 notifyUser(
@@ -548,11 +635,19 @@ final class AppController {
                     body: "You can resume it from Quilla for the next 30 minutes."
                 )
             }
-        } else {
-            menuBar.setBlinking(idle >= Self.idleBlinkSeconds)
-            status.quiet = idle >= Self.idleBlinkSeconds
-            library.live?.quiet = idle >= Self.idleBlinkSeconds
+            return
         }
+        menuBar.setBlinking(state != .speaking)
+        status.quiet = state != .speaking
+        status.stopsIn = countdown
+        library.live?.quiet = state != .speaking
+    }
+
+    /// The user overruled the silence countdown for this recording.
+    private func keepRecording() {
+        guard session != nil else { return }
+        silence.kept = true
+        checkIdle()
     }
 
     private func stopSession() {
@@ -572,7 +667,7 @@ final class AppController {
         (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
         menuBar.showLevels(microphone: 0, system: 0)
         menuBar.setBlinking(false)
-        (status.stream, status.quiet) = (nil, false)
+        (status.stream, status.quiet, status.stopsIn) = (nil, false, nil)
         status.phase = saved ? .finishing : .idle
         menuBar.updateLiveItem(visible: false, checked: liveWanted)
         livePanel?.close()
@@ -612,6 +707,7 @@ final class AppController {
         case .idle:
             transcriptionActive = false
             status.pipeline = nil
+            quitIfWaitingForNotes()
         case .transcribing(let name, let queued):
             transcriptionActive = true
             library.failed.remove(name)
@@ -627,7 +723,15 @@ final class AppController {
         case .failed(let name):
             transcriptionActive = false
             status.pipeline = .failed(title(name))
+            quitIfWaitingForNotes()
         }
+    }
+
+    /// The user chose Quit When Done and the pipeline has just run dry.
+    private func quitIfWaitingForNotes() {
+        guard status.quitsWhenDone else { return }
+        status.quitsWhenDone = false
+        if isIdle { NSApp.terminate(nil) }
     }
 
     /// The meeting's title for a status line, given its folder name.

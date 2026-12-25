@@ -27,6 +27,10 @@ struct RecorderStatus: Equatable, Sendable {
     var stream: String?
     /// Both tracks have been silent for a while.
     var quiet = false
+    /// Seconds until silence stops the recording, while that countdown runs.
+    var stopsIn: Int?
+    /// The user asked to quit once the notes in progress are written.
+    var quitsWhenDone = false
     var showsElapsed = true
 
     var isRecording: Bool {
@@ -65,7 +69,8 @@ struct RecorderStatus: Equatable, Sendable {
     /// The line about the live transcript, only while recording.
     var streamLine: String? {
         guard isRecording else { return nil }
-        if quiet { return "Quiet for a while · stops after five minutes of silence" }
+        if let stopsIn { return "No sound for a while · stopping in \(Self.clock(stopsIn))" }
+        if quiet { return "Quiet for a while" }
         switch stream {
         case nil: return nil
         case "live": return "Transcribing live"
@@ -80,8 +85,9 @@ struct RecorderStatus: Equatable, Sendable {
         switch pipeline {
         case nil: nil
         case .transcribing(let title, let queued):
-            queued > 0 ? "Transcribing \(title) · \(queued) waiting" : "Transcribing \(title)"
-        case .writingNotes(let title): "Writing notes for \(title)"
+            (queued > 0 ? "Transcribing \(title) · \(queued) waiting" : "Transcribing \(title)")
+                + (quitsWhenDone ? " · quits when done" : "")
+        case .writingNotes(let title): "Writing notes for \(title)" + (quitsWhenDone ? " · quits when done" : "")
         case .failed(let title): "Transcription failed · \(title)"
         }
     }
@@ -110,6 +116,7 @@ struct RecorderStatus: Equatable, Sendable {
         case .starting: parts.append("starting a recording")
         case .recording(let seconds):
             parts.append("recording, \(seconds / 60) minute\(seconds / 60 == 1 ? "" : "s")")
+            if stopsIn != nil { parts.append("about to stop because of silence") }
         case .finishing: parts.append("saving the recording")
         }
         if isProcessing { parts.append("writing notes") }
