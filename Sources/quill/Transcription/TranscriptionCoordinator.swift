@@ -524,8 +524,14 @@ struct StreamingIndex {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         var index: [String: Entry] = [:]
         let decoder = JSONDecoder()
-        for line in data.split(separator: 0x0a) {
-            guard let record = try? decoder.decode(StreamRecord.self, from: line) else { return nil }
+        let lines = data.split(separator: 0x0a)
+        for (number, line) in lines.enumerated() {
+            guard let record = try? decoder.decode(StreamRecord.self, from: line) else {
+                // A last line with no newline after it is a record the app
+                // never finished writing: ignore it, keep the rest.
+                if number == lines.count - 1, data.last != 0x0a { break }
+                return nil
+            }
             var entry = index[record.track] ?? Entry()
             if record.finished == true {
                 entry.finished = true
