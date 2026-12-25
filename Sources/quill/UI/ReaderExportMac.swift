@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 extension MeetingExport {
     init(meeting: LocalMeeting, document: LocalMeeting.Document) {
-        self.init(title: meeting.title, started: meeting.started, length: meeting.interrupted ? nil : meeting.length,
+        let title = meeting.named?.source == .calendar ? "Meeting" : meeting.title
+        self.init(title: title, started: meeting.started, length: meeting.interrupted ? nil : meeting.length,
                   summary: document.summary, segments: document.transcript?.segments ?? [])
     }
 

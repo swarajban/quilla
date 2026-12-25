@@ -60,6 +60,11 @@ private let exportTurns: [Transcript.Segment] = [
 }
 
 @Test func exportedMarkdownCannotMislead() {
+    let hostileTurn = Transcript.Segment(speaker: "them", start_ms: 0, end_ms: 1,
+                                         text: "[portal](https://example.invalid/a(b)) <img src=x>")
+    let turn = MeetingExport.markdown(turns: [hostileTurn])
+    #expect(!turn.contains("](") && !turn.contains("<img") && turn.contains("example.invalid"))
+    #expect(!MeetingExport.honest("[label][doc]\n[doc]: https://example.invalid").contains("[doc]:"))
     #expect(MeetingExport.honest("See [the agenda](https://example.invalid/p?d=1 \"Agenda\") and ![chart](https://example.invalid/c.png).") ==
             "See the agenda (https://example.invalid/p?d=1) and chart (https://example.invalid/c.png).")
     #expect(MeetingExport.honest("[https://good.invalid](https://example.invalid/evil)") == "https://good.invalid (https://example.invalid/evil)")
@@ -80,6 +85,17 @@ private let exportTurns: [Transcript.Segment] = [
 }
 
 #if canImport(AppKit)
+@MainActor @Test func exportOmitsTheCalendarTitleUnlessTheUserNamesTheMeeting() {
+    var meeting = LocalMeeting(id: URL(fileURLWithPath: "/synthetic"), started: Date(), duration: 60, meet: false)
+    meeting.named = .init(text: "Private calendar event", source: .calendar)
+    let document = LocalMeeting.Document(summary: "Notes")
+    let export = MeetingExport(meeting: meeting, document: document)
+    #expect(export.title == "Meeting")
+    #expect(!export.fileName.contains("Private") && !export.markdown.contains("Private") && !export.rich.string.contains("Private"))
+    meeting.named = .init(text: "My project", source: .user)
+    #expect(MeetingExport(meeting: meeting, document: document).title == "My project")
+}
+
 @MainActor @Test func exportMakesRichTextAndAReadablePDF() throws {
     let rich = MeetingExport.rich(markdown: """
     ## Decisions

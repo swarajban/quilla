@@ -34,7 +34,7 @@ struct MeetingExport: Equatable, Sendable {
 
     /// The whole meeting as one Markdown document.
     var markdown: String {
-        var parts = ["# \(title)", dateline]
+        var parts = ["# \(Self.visible(title))", dateline]
         if !summary.isEmpty {
             let headed = summary.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#")
             let honest = Self.honest(summary)
@@ -49,16 +49,27 @@ struct MeetingExport: Equatable, Sendable {
         turns.map { turn in
             // One line per turn, so nothing said in a meeting can start a line and pass for a heading or a list.
             let said = turn.text.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return "**[\(Transcript.clock(turn.start_ms))] \(turn.displayName):** \(said)"
+            let speaker = turn.displayName.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "**[\(Transcript.clock(turn.start_ms))] \(visible(speaker)):** \(visible(said))"
         }.joined(separator: "\n\n")
     }
 
     private static let link = try? NSRegularExpression(pattern: #"!?\[([^\[\]]*+)\]\(\s*+([^()\s]*+)(?:\s[^()]*+)?\)"#)
 
-    /// Markdown whose links cannot mislead once the file leaves Quilla:
-    /// `[words](address)` becomes "words (address)", outside code fences.
+    private static func visible(_ line: String) -> String {
+        guard line.contains("[") || line.contains("<") || line.contains("]") else { return line }
+        var shown = line
+        if let link, line.contains("](") {
+            let whole = NSRange(line.startIndex..., in: line)
+            shown = link.stringByReplacingMatches(in: line, range: whole, withTemplate: "$1 ($2)")
+                .replacingOccurrences(of: " ()", with: "")
+        }
+        return shown.replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: "](", with: "&#93;(")
+            .replacingOccurrences(of: "]:", with: "&#93;:")
+    }
+
     static func honest(_ markdown: String) -> String {
-        guard let link else { return markdown }
         var fenced = false
         return markdown.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let line = String(line)
@@ -67,10 +78,7 @@ struct MeetingExport: Equatable, Sendable {
                 fenced.toggle()
                 return line
             }
-            guard !fenced, line.contains("](") else { return line }
-            let whole = NSRange(line.startIndex..., in: line)
-            let shown = link.stringByReplacingMatches(in: line, range: whole, withTemplate: "$1 ($2)")
-            return shown.replacingOccurrences(of: " ()", with: "")
+            return fenced ? line : visible(line)
         }.joined(separator: "\n")
     }
 }
