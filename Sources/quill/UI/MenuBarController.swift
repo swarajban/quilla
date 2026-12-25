@@ -292,7 +292,10 @@ final class MenuBarController: NSObject {
         blinkStyle = style
         blinkTimer?.invalidate()
         blinkTimer = nil
-        if on {
+        if on, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Reduce Motion: show the attention frame steadily instead of blinking.
+            blinkOn = false
+        } else if on {
             blinkOn = true
             blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) {
                 [weak self] _ in
