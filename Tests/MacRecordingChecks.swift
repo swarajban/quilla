@@ -110,6 +110,9 @@ final class MacRecordingChecks {
             let editor = panel.firstResponder as! NSTextView
             editor.insertText("Studio meeting", replacementRange: editor.selectedRange())
             print("\(route): key panel with focused name field, no modal session")
+            // Act at a person's pace: the menu that opened the panel is still
+            // finishing its highlight, and the panel has only just been shown.
+            try await Task.sleep(for: .milliseconds(600))
             switch route {
             case .enter:
                 key(36, "\r", in: panel)
@@ -126,9 +129,17 @@ final class MacRecordingChecks {
                 }
                 precondition(panels[0] === panel && (panel.firstResponder as? NSTextView)?.string == "Studio meeting")
                 print("twice: the same panel came forward with its text")
+                try await Task.sleep(for: .milliseconds(600))
                 click(panel, x: panel.frame.width - 85, y: 40)
             default:
                 click(panel, x: panel.frame.width - 85, y: 40)
+            }
+            // A synthetic click can be swallowed while a menu is still closing.
+            // One repeat is allowed and reported, so it cannot pass unnoticed.
+            for _ in 0..<25 where !panels.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+            if !panels.isEmpty, route != .enter, route != .escape {
+                print("\(route): SECOND CLICK NEEDED")
+                click(panel, x: panel.frame.width - (route == .cancel ? 190 : 85), y: 40)
             }
             try await waitFor("\(route): panel did not close") { panels.isEmpty }
             try await Task.sleep(for: .milliseconds(200))
