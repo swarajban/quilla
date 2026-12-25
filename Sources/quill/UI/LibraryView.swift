@@ -63,7 +63,7 @@ struct RecordButton: View {
         } label: {
             HStack(spacing: 8) {
                 if library.starting {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
                     Text("Starting…")
                 } else {
                     Image(systemName: library.live == nil ? "record.circle" : "stop.circle.fill")
@@ -79,7 +79,8 @@ struct RecordButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).pointingHand()
-        .disabled(library.starting || library.readOnly).help("Start or stop recording (⌘R)")
+        .disabled(library.starting || library.readOnly)
+        .help(library.readOnly ? "Recording is unavailable. Open Settings (⌘,) to see why." : "Start or stop recording (⌘R)")
     }
 }
 
@@ -95,8 +96,9 @@ struct SearchBox: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Color.muted)
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.muted).accessibilityHidden(true)
             TextField(prompt, text: $text).textFieldStyle(.plain)
+                .accessibilityLabel(prompt)
                 .focused($focused).onSubmit(submit)
                 .onExitCommand { text = ""; focused = false }
                 .onKeyPress(.downArrow) { step(1) }
@@ -106,7 +108,7 @@ struct SearchBox: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color.muted)
                 }.buttonStyle(.plain).pointingHand().accessibilityLabel("Clear search")
             } else if !focused {
-                Text(shortcut).font(.system(size: 11)).foregroundStyle(Color.muted)
+                Text(shortcut).font(.system(size: 11)).foregroundStyle(Color.muted).accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 10).frame(height: 33)
@@ -148,7 +150,7 @@ struct LibraryView: View {
                         MeetingReader(library: library, meeting: meeting)
                             .id(meeting.id)
                     } else if !library.unreadable && (library.loading || library.selection != nil) {
-                        ProgressView()
+                        ProgressView().accessibilityLabel("Loading")
                     } else {
                         empty
                     }
@@ -158,6 +160,9 @@ struct LibraryView: View {
             }
         }
         .foregroundStyle(Color.type).tint(Color.rust)
+        .onChange(of: library.failure) {
+            if let message = library.failure { AccessibilityNotification.Announcement(message).post() }
+        }
         .overlay {
             if let palette, palette.isOpen { PaletteView(palette: palette) }
         }
@@ -166,16 +171,19 @@ struct LibraryView: View {
     private var empty: some View {
         VStack(spacing: 16) {
             Plume().frame(width: 58, height: 58)
-            Text(library.unreadable ? "Can’t open your recordings" : "Your first meeting")
+            Text(library.unreadable ? "Can’t open your recordings" : library.readOnly ? "Recording is unavailable" : "Your first meeting")
                 .font(.system(size: 32, weight: .semibold, design: .serif))
+                .accessibilityAddTraits(.isHeader)
             Text(library.unreadable
                  ? "Check access to your recordings folder, then try again."
+                 : library.readOnly
+                 ? "Quilla can’t record right now. Open Settings (⌘,) to check permissions and folders. Meetings you already have will still appear here."
                  : "Record your microphone and Mac audio. Your meetings, transcripts and summaries will appear here.")
                 .font(.system(size: 15)).lineSpacing(5).foregroundStyle(Color.muted)
                 .frame(maxWidth: 330)
             if library.unreadable {
                 Button("Try again") { library.refresh() }.pointingHand()
-            } else {
+            } else if !library.readOnly {
                 HStack(spacing: 5) {
                     Text("Press")
                     Text("⌘R").fontWeight(.medium).padding(.horizontal, 6).padding(.vertical, 3)
@@ -204,17 +212,7 @@ private struct Sidebar: View {
                     Text("Quilla").font(.system(size: 26, weight: .bold, design: .serif))
                 }.padding(.bottom, 3)
                 RecordButton(library: library)
-                if let live = library.live {
-                    Button { library.select(live.meeting.id) } label: {
-                        HStack {
-                            Circle().fill(.red).frame(width: 8, height: 8)
-                            Text(live.meeting.title).fontWeight(.semibold).lineLimit(1)
-                            Spacer()
-                            Text(live.elapsed).monospacedDigit()
-                            Image(systemName: "chevron.right").font(.caption)
-                        }.foregroundStyle(Color.rust).contentShape(Rectangle())
-                    }.buttonStyle(.plain).pointingHand().help("Show recording")
-                }
+                if let live = library.live { LiveRow(library: library, live: live) }
                 SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⇧⌘F", focus: $library.focusSearch,
                           submit: { library.openFirstResult() }, move: { library.move($0) })
             }
@@ -318,7 +316,9 @@ private struct Sidebar: View {
             if library.term.isEmpty {
                 Text("No past meetings").foregroundStyle(Color.muted).padding()
             } else if library.searching {
-                if slow { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding() }
+                if slow {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding().accessibilityLabel("Searching")
+                }
             } else {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("No meetings match “\(library.term)”").fontWeight(.medium)
@@ -327,6 +327,26 @@ private struct Sidebar: View {
                 }.padding(.horizontal, 11).padding(.top, 16).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// The recording in progress. Its own view, so the clock ticking each second redraws this row and not the list.
+private struct LiveRow: View {
+    let library: MeetingLibrary
+    let live: MeetingLibrary.Live
+
+    var body: some View {
+        Button { library.select(live.meeting.id) } label: {
+            HStack {
+                Circle().fill(.red).frame(width: 8, height: 8)
+                Text(live.meeting.title).fontWeight(.semibold).lineLimit(1)
+                Spacer()
+                Text(live.elapsed).monospacedDigit()
+                Image(systemName: "chevron.right").font(.caption)
+            }.foregroundStyle(Color.rust).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).pointingHand().help("Show recording")
+        .accessibilityLabel("Recording, \(live.meeting.title)").accessibilityValue(live.elapsed)
     }
 }
 
@@ -386,7 +406,7 @@ private struct MeetingRow: View {
         let hit = library.hits[meeting.id]
         HStack(spacing: 5) {
             Text(meeting.when(dated: dated))
-            Text("·")
+            Text("·").accessibilityHidden(true)
             Text(meeting.length).foregroundStyle(meeting.interrupted ? Color.rust : Color.muted)
             if meeting.meet {
                 Image(systemName: "video").font(.system(size: 10)).accessibilityLabel("Google Meet")
@@ -394,7 +414,7 @@ private struct MeetingRow: View {
             if hit == nil, let match = library.matches[meeting.id], match != .title {
                 Text("·  \(match.rawValue)")
             } else if !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) {
-                ProgressView().controlSize(.mini)
+                ProgressView().controlSize(.mini).accessibilityLabel("Processing")
             }
         }.font(.system(size: 12)).foregroundStyle(Color.muted).lineLimit(1)
         if let hit, hit.kind != .title, !hit.snippet.isEmpty {
@@ -448,6 +468,10 @@ private struct RenameField: View {
                 focused = true
             }
             .task { focused = true }
+            .onChange(of: title) {
+                // The stored title is one line of at most this many characters; show that while typing.
+                if title.count > MeetingTitle.limit { title = String(title.prefix(MeetingTitle.limit)) }
+            }
             .onDisappear {
                 if !cancelled, title != original { library.rename(meeting.id, to: title) }
             }

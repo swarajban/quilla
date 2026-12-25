@@ -66,6 +66,11 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         Task { @MainActor in library.regroup() }
     }
 
+    /// Coming back to Quilla, perhaps from Finder: notice folders that were added, removed or renamed there.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if window?.isVisible == true { library.refresh(quietly: true) }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showLibrary()
         return false
@@ -126,6 +131,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private var past: LocalMeeting? { library.isLive ? nil : library.selected }
     /// The same, when its folder may be written to.
     private var editable: LocalMeeting? { library.readOnly ? nil : past }
+    @objc private func showSummary() { library.showTranscript = false }
+    @objc private func showTranscript() { library.showTranscript = true }
     @objc private func previous() { library.move(-1) }
     @objc private func nextMeeting() { library.move(1) }
     @objc private func search() {
@@ -193,6 +200,11 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         switch item.action {
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
         case #selector(find), #selector(reveal): return library.selected != nil
+        case #selector(showSummary), #selector(showTranscript):
+            let transcript = item.action == #selector(showTranscript)
+            item.state = library.selected != nil && library.transcriptVisible == transcript ? .on : .off
+            return library.selected != nil && !library.isLive && window?.isKeyWindow == true
+        case #selector(previous), #selector(nextMeeting): return window?.isKeyWindow == true
         case #selector(rename): return editable != nil
         case #selector(pin):
             item.title = past?.pinned == true ? "Unpin Meeting" : "Pin Meeting"
@@ -257,13 +269,23 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         searching.keyEquivalentModifierMask = [.command, .shift]
         searching.target = self
         edit.addItem(withTitle: "Find in Transcript", action: #selector(find), keyEquivalent: "f").target = self
+        let view = section("View")
+        let summary = view.addItem(withTitle: "Summary", action: #selector(showSummary), keyEquivalent: "1")
+        summary.keyEquivalentModifierMask = [.command, .option]
+        summary.target = self
+        let transcript = view.addItem(withTitle: "Transcript", action: #selector(showTranscript), keyEquivalent: "2")
+        transcript.keyEquivalentModifierMask = [.command, .option]
+        transcript.target = self
         let windows = section("Window")
         windows.addItem(withTitle: "Previous Meeting", action: #selector(previous), keyEquivalent: "[").target = self
         windows.addItem(withTitle: "Next Meeting", action: #selector(nextMeeting), keyEquivalent: "]").target = self
         windows.addItem(.separator())
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        // An empty Help menu still carries the system's search field, which finds every command above.
+        let help = section("Help")
         NSApp.mainMenu = bar
         NSApp.windowsMenu = windows
+        NSApp.helpMenu = help
     }
 }

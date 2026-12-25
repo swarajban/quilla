@@ -38,6 +38,41 @@ private func listing(_ dir: URL) throws -> [String] {
 
     #expect(MeetingTitle.clean(String(repeating: "a", count: 500))?.count == MeetingTitle.limit)
     #expect(MeetingTitle.clean(" \n\t ") == nil)
+    #expect(MeetingTitle.clean("\u{FEFF}") == nil && MeetingTitle.clean("\u{202E}\u{0}\u{7}") == nil)
+    #expect(MeetingTitle.clean("Budget\u{202E}\treview\u{0}  Q3\u{2028}notes") == "Budget review Q3 notes")
+    #expect(MeetingTitle.clean("Family 👨‍👩‍👧 call ❤️") == "Family 👨‍👩‍👧 call ❤️")
+    try write("{\"title\":\"\u{FEFF}\"}", MeetingSidecar.insights, in: named)
+    #expect(MeetingTitle.resolve(in: named, started: fixture.now).source == .folder)
+    #expect(MeetingTitle.resolve(in: named, started: fixture.now, user: MeetingUserData(title: "Typed")).text == "Typed")
+    #expect(MeetingTitle.resolve(in: named, started: fixture.now, user: MeetingUserData()).source == .folder)
+}
+
+@Test func damagedUserDataIsNeverReplaced() throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("board prep")
+    let file = dir.appendingPathComponent(MeetingSidecar.user)
+    let elsewhere = fixture.root.appendingPathComponent("elsewhere.json")
+    try write(#"{"title":"Not this one"}"#, "elsewhere.json", in: fixture.root)
+    let damaged: [(String, () throws -> Void)] = [
+        ("truncated", { try Data(#"{"title":"Board prep","pinned":true,"color":"rust","later":{"n":1}"#.utf8).write(to: file) }),
+        ("an array", { try Data(#"["title"]"#.utf8).write(to: file) }),
+        ("empty", { try Data().write(to: file) }),
+        ("oversized", { try Data(("{\"title\":\"x\",\"pad\":\"" + String(repeating: "p", count: 1 << 20) + "\"}").utf8).write(to: file) }),
+        ("a link", { try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere) }),
+        ("a folder", { try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false) }),
+    ]
+    for (name, make) in damaged {
+        try make()
+        let before = try? Data(contentsOf: file)
+        #expect(throws: MeetingUserData.Damaged.self, "\(name)") { try MeetingUserData.update(in: dir) { $0.pinned = true } }
+        #expect(throws: MeetingUserData.Damaged.self, "\(name)") { try MeetingUserData.update(in: dir) { $0.title = "" } }
+        #expect((try? Data(contentsOf: file)) == before, "\(name)")
+        #expect(!MeetingSidecar.missing(MeetingSidecar.user, in: dir) && MeetingUserData.read(in: dir) == MeetingUserData(), "\(name)")
+        try FileManager.default.removeItem(at: file)
+    }
+    #expect(try Data(contentsOf: elsewhere) == Data(#"{"title":"Not this one"}"#.utf8))
+    #expect(try MeetingUserData.update(in: dir) { $0.pinned = true } == MeetingUserData(pinned: true))
 }
 
 @Test func userDataIsAdditiveAndReversible() throws {
@@ -111,7 +146,74 @@ private func listing(_ dir: URL) throws -> [String] {
 
     library.rename(fixture.root.appendingPathComponent("missing"), to: "Nothing")
     #expect(library.failure == nil)
+
+    try write(#"{"title":"Kept","pinned":true"#, MeetingSidecar.user, in: older)
+    library.setPinned(older, true)
+    #expect(library.failure?.contains("user.json") == true && library.results.last?.pinned == false)
+    #expect(try Data(contentsOf: older.appendingPathComponent(MeetingSidecar.user)) == Data(#"{"title":"Kept","pinned":true"#.utf8))
+    try FileManager.default.removeItem(at: older.appendingPathComponent(MeetingSidecar.user))
+    library.failure = nil
+
     try FileManager.default.removeItem(at: older)
     library.rename(older, to: "Gone")
     #expect(library.failure != nil)
+}
+
+@MainActor @Test func renameAndPinAroundRecordingAndSearch() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let roadmap = try fixture.add("roadmap", 2)
+    try fixture.save(turns, in: roadmap)
+    let other = try fixture.add("signage", 5)
+    try fixture.save(turns, in: other)
+    let library = MeetingLibrary(root: fixture.root, index: LibraryIndex(at: fixture.root.appendingPathComponent(".cache/index.sqlite")))
+    func settled() async throws {
+        for _ in 0..<400 where library.loading || library.searching { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!library.loading && !library.searching)
+    }
+    library.refresh()
+    try await settled()
+    var renames = [String]()
+    library.titleChanged = { renames.append($1) }
+    library.rename(roadmap, to: "Roadmap with Priya")
+    library.setPinned(roadmap, true)
+
+    // Resuming a renamed meeting keeps its title and pin while it records.
+    library.started(LocalMeeting(id: roadmap, started: fixture.now, duration: 0, meet: false), stream: nil)
+    #expect(library.selected?.title == "Roadmap with Priya" && library.live?.meeting.pinned == true)
+    // The meeting being recorded can be renamed: saved, shown, announced.
+    library.rename(roadmap, to: "Roadmap and hiring")
+    #expect(library.selected?.title == "Roadmap and hiring" && library.failure == nil)
+    #expect(MeetingUserData.read(in: roadmap) == MeetingUserData(title: "Roadmap and hiring", pinned: true))
+    #expect(renames == ["Roadmap with Priya", "Roadmap and hiring"])
+    // Stopping lists it at once, so the reader never loses its meeting to a spinner.
+    library.stopped(processing: false)
+    #expect(library.selected?.id == roadmap && library.selected?.title == "Roadmap and hiring")
+    #expect(library.results.map(\.id) == [roadmap, other])
+    try await settled()
+    #expect(library.selected?.duration == 34 * 60 && library.results.map(\.id) == [roadmap, other])
+
+    // A pin changes nothing searchable: results stay as they are, with no new search.
+    library.query = "canopy"
+    try await settled()
+    #expect(library.results.count == 2)
+    library.setPinned(other, true)
+    #expect(!library.searching && library.results.count == 2 && library.results.allSatisfy(\.pinned))
+    library.setPinned(other, false)
+    library.query = ""
+
+    // A folder removed in Finder leaves the list when it is opened, or when Quilla comes back to the front.
+    library.select(roadmap)
+    try FileManager.default.removeItem(at: other)
+    library.select(other)
+    #expect(library.results.map(\.id) == [roadmap] && library.selection == roadmap && library.failure == nil)
+    let added = try fixture.add("lighting", 1)
+    library.refresh(quietly: true)
+    try await settled()
+    for _ in 0..<200 where library.results.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(library.results.map(\.id) == [roadmap, added] && library.selection == roadmap)
+    let document = library.document
+    library.refresh(quietly: true)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(library.results.map(\.id) == [roadmap, added] && (document == nil) == (library.document == nil))
 }
