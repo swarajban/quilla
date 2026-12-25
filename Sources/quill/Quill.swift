@@ -189,6 +189,7 @@ final class AppController {
         library.failure = Config.folders?.guidance
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
+        library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.configure()
