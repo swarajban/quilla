@@ -183,10 +183,12 @@ final class RecordingSession: @unchecked Sendable {
                 pendingDash = !out.isEmpty && !out.hasSuffix("-")
             }
         }
-        if out.count > 80 {
-            out = String(out.prefix(80))
-            while out.hasSuffix("-") { out.removeLast() }
-        }
+        if out.count > 80 { out = String(out.prefix(80)) }
+        // File names are limited in bytes, not characters: 80 letters of a
+        // script that takes three bytes each would not fit beside the
+        // timestamp, and the recording could not start.
+        while out.utf8.count > 180 { out.removeLast() }
+        while out.hasSuffix("-") { out.removeLast() }
         return out
     }
 

@@ -153,3 +153,17 @@ private struct Synced {
     try #require(silent.sent.count == 1 && silent.sent[0].httpMethod == "PUT")
     #expect(try fixture.body(silent.sent[0])["title"] as? String == "Renamed before upload")
 }
+
+@Test func longNamesInAnyScriptStillMakeAFolderTheRecordingCanStartIn() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for name in [String(repeating: "会議", count: 60), String(repeating: "Ünïcödé-", count: 40), String(repeating: "a", count: 300),
+                 String(repeating: "👩‍👩‍👧‍👦 team ", count: 30)] {
+        let slug = RecordingSession.slugify(name)
+        #expect(slug.count <= 80 && slug.utf8.count <= 180 && !slug.hasSuffix("-"))
+        let session = try RecordingSession(root: root, name: name, policy: .recordOnly, summary: .disabled, sync: .disabled)
+        #expect(session.dir.lastPathComponent.utf8.count <= 255)
+        #expect(FileManager.default.fileExists(atPath: session.dir.path))
+    }
+    #expect(RecordingSession.slugify("Team sync: Q3 / budget") == "team-sync-q3-budget")
+}
