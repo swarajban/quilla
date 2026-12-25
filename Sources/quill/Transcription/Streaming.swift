@@ -22,24 +22,24 @@ final class StreamingSession: @unchecked Sendable {
     private let meet: Bool
     private let previousVoices: Int
     private let canStream: @Sendable () -> Bool
-    private let now: @Sendable () -> Date
     private let queue = DispatchQueue(label: "com.swarajban.quill.streaming")
     private let lock = NSLock()
     private var clients: [String: StreamingSttClient] = [:]
     private var rateSources: [String: () -> Int] = [:]
     private var jsonl: FileHandle?
-    private var lastSpeechAt: [String: Date] = [:]
+    /// Seconds of audio each track has delivered since speech was last heard
+    /// on it. Counted in audio, not on the wall clock: while the Mac sleeps
+    /// no audio arrives, so a closed lid is not five minutes of silence.
+    private var quietSeconds: [String: Double] = [:]
     private var closed = false
     /// In-memory copy of locked words per track — the live transcript view
     /// reads this; the JSONL stays the durable record.
     private var words: [String: [TimedWord]] = [:]
 
-    init(dir: URL, meet: Bool, previousVoices: Int, now: @escaping @Sendable () -> Date = { Date() },
-         canStream: @escaping @Sendable () -> Bool) {
+    init(dir: URL, meet: Bool, previousVoices: Int, canStream: @escaping @Sendable () -> Bool) {
         self.dir = dir
         self.meet = meet
         self.previousVoices = previousVoices
-        self.now = now
         self.canStream = canStream
     }
 
@@ -85,13 +85,13 @@ final class StreamingSession: @unchecked Sendable {
     func attach(track: String, sampleRate: @escaping @Sendable () -> Int) -> (Data) -> Void {
         lock.lock()
         rateSources[track] = sampleRate
-        lastSpeechAt[track] = now()
+        quietSeconds[track] = 0
         lock.unlock()
         return { [weak self] data in
             guard let self else { return }
             queue.async {
                 guard self.canStream() else { return }
-                self.noteEnergy(data, track: track)
+                self.heard(data, track: track, sampleRate: sampleRate())
                 self.client(for: track)?.send(data)
             }
         }
@@ -132,13 +132,26 @@ final class StreamingSession: @unchecked Sendable {
     func locked(_ words: [TimedWord], base: Double, track: String) {
         lock.lock()
         self.words[track, default: []].append(contentsOf: words.map { $0.shifted(by: base) })
-        if !words.isEmpty { lastSpeechAt[track] = now() }
+        if !words.isEmpty { quietSeconds[track] = 0 }
         lock.unlock()
         append(try? JSONEncoder().encode(StreamRecord(track: track, base: base, words: words)))
     }
 
-    /// RMS over pcm16le samples; updates the track's last-speech clock.
-    private func noteEnergy(_ data: Data, track: String) {
+    /// One buffer of pcm16le audio arrived for `track`: loud enough to be
+    /// speech resets its quiet time, anything else adds the buffer's length.
+    func heard(_ data: Data, track: String, sampleRate: Int) {
+        let loud = Self.rms(data) > Self.speechRMS
+        lock.lock()
+        defer { lock.unlock() }
+        if loud {
+            quietSeconds[track] = 0
+        } else if sampleRate > 0 {
+            quietSeconds[track, default: 0] += Double(data.count / 2) / Double(sampleRate)
+        }
+    }
+
+    /// RMS over pcm16le samples.
+    static func rms(_ data: Data) -> Double {
         var sumSquares = 0.0
         var count = 0
         data.withUnsafeBytes { raw in
@@ -155,23 +168,16 @@ final class StreamingSession: @unchecked Sendable {
             }
             count = (count + step - 1) / step
         }
-        guard count > 0 else { return }
-        let rms = (sumSquares / Double(count)).squareRoot()
-        if rms > Self.speechRMS {
-            lock.lock()
-            lastSpeechAt[track] = now()
-            lock.unlock()
-        }
+        return count > 0 ? (sumSquares / Double(count)).squareRoot() : 0
     }
 
-    /// Seconds since the most recent speech on ANY track (both-silent
-    /// duration) — the idle signal for the menu blink / auto-stop. Nil when
-    /// no tracks are attached.
+    /// Seconds of audio since the most recent speech on ANY track (how long
+    /// both have been silent) — the idle signal for the menu blink and
+    /// auto-stop. Nil when no tracks are attached.
     var idleSeconds: TimeInterval? {
         lock.lock()
         defer { lock.unlock() }
-        guard let mostRecent = lastSpeechAt.values.max() else { return nil }
-        return now().timeIntervalSince(mostRecent)
+        return quietSeconds.values.min()
     }
 
     /// Live transcript snapshot for the floating panel: locked words run

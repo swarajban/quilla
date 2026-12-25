@@ -3,28 +3,45 @@ import Synchronization
 import Testing
 @testable import quill
 
-@Test func confirmedWordsCountAsSpeechHoweverQuietTheRoom() throws {
+@Test func idleIsMeasuredInAudioAndConfirmedWordsCountAsSpeech() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
-    func advance(_ seconds: TimeInterval) { clock.withLock { $0 += seconds } }
-    let session = StreamingSession(dir: dir, meet: false, previousVoices: 0, now: { clock.withLock { $0 } }) { true }
+    let session = StreamingSession(dir: dir, meet: false, previousVoices: 0) { true }
     #expect(session.idleSeconds == nil)
     _ = session.attach(track: "mic.caf") { 0 }
     _ = session.attach(track: "system.caf") { 0 }
     #expect(session.idleSeconds == 0)
 
+    let quiet = Data(count: 48_000 * 2)                                  // one second of digital silence
+    let loud = Data(repeating: 0x40, count: 48_000 * 2)                   // every sample 0x4040
+    #expect(StreamingSession.rms(quiet) == 0 && StreamingSession.rms(loud) > StreamingSession.speechRMS)
+    func hear(_ seconds: Int, _ buffer: Data, on tracks: [String] = ["mic.caf", "system.caf"]) {
+        for _ in 0..<seconds { for track in tracks { session.heard(buffer, track: track, sampleRate: 48_000) } }
+    }
+    // Ten quiet seconds, the lid closed for ten minutes (no audio at all),
+    // ten more quiet seconds: twenty seconds idle, not ten minutes.
+    hear(10, quiet)
+    hear(10, quiet)
+    #expect(session.idleSeconds == 20)
+    // Speech on either track ends the silence; the quieter track sets the pace.
+    hear(1, loud, on: ["system.caf"])
+    hear(30, quiet)
+    #expect(session.idleSeconds == 30)
+    hear(200, quiet, on: ["mic.caf"])
+    #expect(session.idleSeconds == 30)
+
     // Four minutes below the level threshold, but the provider keeps
     // confirming words from a far microphone: not idle.
-    advance(240)
-    #expect(session.idleSeconds == 240)
+    hear(240, quiet)
+    #expect(session.idleSeconds == 270)
     session.locked([TimedWord(text: "Quiet", start: 0.2, end: 0.5), TimedWord(text: "voice.", start: 0.6, end: 1.0)],
                    base: 238, track: "mic.caf")
     #expect(session.idleSeconds == 0)
-    advance(30)
-    // An event with no words is not speech.
+    hear(30, quiet)
+    // An event with no words is not speech, and a buffer before the format is known adds nothing.
     session.locked([], base: 268, track: "system.caf")
+    session.heard(quiet, track: "mic.caf", sampleRate: 0)
     #expect(session.idleSeconds == 30)
 
     let live = session.liveSegments()
