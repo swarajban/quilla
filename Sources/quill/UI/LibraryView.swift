@@ -126,6 +126,7 @@ struct SearchBox: View {
 
 struct LibraryView: View {
     @Bindable var library: MeetingLibrary
+    var palette: CommandPalette?
 
     var body: some View {
         GeometryReader { geometry in
@@ -157,6 +158,9 @@ struct LibraryView: View {
             }
         }
         .foregroundStyle(Color.type).tint(Color.rust)
+        .overlay {
+            if let palette, palette.isOpen { PaletteView(palette: palette) }
+        }
     }
 
     private var empty: some View {
@@ -190,6 +194,7 @@ private struct Sidebar: View {
     @State private var typed = ""
     @State private var typedAt = Date.distantPast
     @State private var slow = false
+    @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -210,7 +215,7 @@ private struct Sidebar: View {
                         }.foregroundStyle(Color.rust).contentShape(Rectangle())
                     }.buttonStyle(.plain).pointingHand().help("Show recording")
                 }
-                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch,
+                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⇧⌘F", focus: $library.focusSearch,
                           submit: { library.openFirstResult() }, move: { library.move($0) })
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
@@ -220,10 +225,19 @@ private struct Sidebar: View {
                 Button(action: library.openFolder) { Label("Recordings", systemImage: "folder") }
                     .pointingHand().help("Open recordings folder")
                 Spacer()
+                if busy {
+                    Text("Indexing…").font(.system(size: 11)).help("Reading your meetings so search is instant")
+                }
                 Button { library.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .pointingHand().help("Refresh meetings").accessibilityLabel("Refresh meetings")
             }.buttonStyle(.plain).foregroundStyle(Color.muted)
                 .padding(.horizontal, 20).frame(height: 46)
+        }
+        .task(id: library.indexing > 0) {
+            // Say so only when the index takes a while, as on the first launch with a large library.
+            busy = false
+            guard library.indexing > 0, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            busy = library.indexing > 0
         }
         .confirmationDialog(
             library.trashing.map { "Move “\($0.title)” to the Trash?" } ?? "",
@@ -360,6 +374,12 @@ private struct MeetingRow: View {
         .onHover { hovered = $0 }
         .contextMenu { MeetingMenu(library: library, meeting: meeting) }
         .help(meeting.title).accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: meeting.pinned ? "Unpin" : "Pin") { library.setPinned(meeting.id, !meeting.pinned) }
+        .accessibilityAction(named: "Rename") {
+            library.select(meeting.id)
+            library.renaming = meeting.id
+        }
+        .accessibilityAction(named: "Move to Trash") { library.trashing = meeting }
     }
 
     @ViewBuilder private var details: some View {
@@ -403,32 +423,36 @@ extension LibraryHit {
     }
 }
 
-/// The row's title as an editable field: Return or clicking away saves, Escape leaves it as it was.
+/// The row's title as an editable field. Return, clicking another row or scrolling it away saves; Escape
+/// leaves the title as it was. Saving happens when the field goes away, whatever made it go.
 private struct RenameField: View {
     let library: MeetingLibrary
     let meeting: LocalMeeting
     @State private var title = ""
+    @State private var original = ""
+    @State private var cancelled = false
     @FocusState private var focused: Bool
 
     var body: some View {
         TextField("Meeting title", text: $title)
             .textFieldStyle(.plain).font(.system(size: 14, weight: .medium))
             .focused($focused)
-            .onSubmit(commit)
-            .onExitCommand { library.renaming = nil }
+            .onSubmit { library.renaming = nil }
+            .onExitCommand {
+                cancelled = true
+                library.renaming = nil
+            }
             .onAppear {
-                title = meeting.title
+                original = meeting.title
+                title = original
                 focused = true
             }
-            .onChange(of: focused) { if !focused { commit() } }
+            .task { focused = true }
+            .onDisappear {
+                if !cancelled, title != original { library.rename(meeting.id, to: title) }
+            }
             .accessibilityLabel("Meeting title")
             .help("Clear the title to go back to the automatic one")
-    }
-
-    private func commit() {
-        guard library.renaming == meeting.id else { return }
-        library.renaming = nil
-        if title != meeting.title { library.rename(meeting.id, to: title) }
     }
 }
 
@@ -441,10 +465,10 @@ struct MeetingMenu: View {
         Button("Rename…", systemImage: "pencil") {
             library.select(meeting.id)
             library.renaming = meeting.id
-        }
+        }.disabled(library.readOnly)
         Button(meeting.pinned ? "Unpin" : "Pin", systemImage: meeting.pinned ? "pin.slash" : "pin") {
             library.setPinned(meeting.id, !meeting.pinned)
-        }
+        }.disabled(library.readOnly)
         Divider()
         Button("Show in Finder", systemImage: "folder") {
             NSWorkspace.shared.activateFileViewerSelecting([meeting.id])

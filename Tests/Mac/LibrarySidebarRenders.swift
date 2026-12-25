@@ -38,7 +38,14 @@ import Testing
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.isReleasedWhenClosed = false
-    let view = NSHostingView(rootView: LibraryView(library: library))
+    let palette = CommandPalette(library: library)
+    palette.actions = {
+        [PaletteAction(id: "record", title: "Start Recording", symbol: "record.circle", shortcut: "⌘R", run: {}),
+         PaletteAction(id: "search", title: "Search Meetings", symbol: "magnifyingglass", shortcut: "⇧⌘F", run: {}),
+         PaletteAction(id: "pin", title: "Pin Meeting", symbol: "pin", shortcut: "⇧⌘P", run: {}),
+         PaletteAction(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,", run: {})]
+    }
+    let view = NSHostingView(rootView: LibraryView(library: library, palette: palette))
     view.sizingOptions = []
     window.contentView = view
     window.orderFront(nil)
@@ -90,6 +97,17 @@ import Testing
     library.rename(signage, to: "Signage sign-off")
     library.renaming = nil
     #expect(library.selected?.title == "Signage sign-off")
+
+    palette.open()
+    #expect(palette.items.count == 9)
+    try await render("palette")
+    palette.query = "proj"
+    try await settle { palette.items.contains { $0.kind == .mention } }
+    palette.move(1)
+    try await render("palette-search")
+    palette.query = "pin"
+    #expect(palette.items.map(\.title) == ["Pin Meeting"])
+    palette.close()
 
     let hit = LibraryHit(folder: "x", kind: .summary, snippet: "the projector room", ranges: [4..<8, 14..<18], text: "",
                          segment: nil, startMs: nil, score: 1)

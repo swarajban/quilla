@@ -159,12 +159,16 @@ private func residentMB() -> Double {
             row("Search: \(query.name)", line)
         }
 
+        let grouping = await seconds { for _ in 0..<5 { _ = LibrarySection.group(list) } }
+        row("Group the list into sidebar sections", "\(ms(grouping / 5)) ms")
+
         let library = MeetingLibrary(root: root, index: index)
         let listed = await seconds {
             library.refresh()
             while library.loading { try? await Task.sleep(for: .milliseconds(1)) }
         }
         row("Window model: refresh to list", "\(ms(listed)) ms")
+        while library.indexing > 0 { try? await Task.sleep(for: .milliseconds(5)) }
         let clock = ContinuousClock()
         var worst = Duration.zero, beat = clock.now
         let heart = Task { @MainActor in
@@ -185,11 +189,16 @@ private func residentMB() -> Double {
         }
         heart.cancel()
         #expect(!library.results.isEmpty)
-        row("Typing \"\(word)\" letter by letter: slowest keystroke to results", "\(ms(keystrokes.max() ?? 0)) ms")
+        row("Typing \"\(word)\" letter by letter: keystroke to results", keystrokes.map { ms($0) }.joined(separator: ", ") + " ms")
         row("Typing: longest main-actor gap",
             "\(ms(Double(worst.components.seconds) + Double(worst.components.attoseconds) / 1e18)) ms")
         let read = await seconds { for _ in 0..<10 { _ = library.results.count } }
         row("Read the result list on the main actor", "\(ms(read / 10)) ms")
+        let palette = CommandPalette(library: library)
+        palette.open()
+        var strokes = [Double]()
+        for length in 1...4 { strokes.append(await seconds { palette.query = String(list[size / 3].title.prefix(length)) }) }
+        row("Palette: rank every title per keystroke", strokes.map { ms($0) }.joined(separator: ", ") + " ms")
         row("Peak memory of the test process", String(format: "%.0f MB", residentMB()))
     }
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)

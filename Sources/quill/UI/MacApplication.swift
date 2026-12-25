@@ -31,6 +31,7 @@ final class RecorderLock {
 final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static let reopen = Notification.Name("com.swarajban.quill.showLibrary")
     let library: MeetingLibrary
+    let palette: CommandPalette
     let background: Bool
     private(set) var window: NSWindow?
     var prepareToQuit: () -> Bool = { true }
@@ -38,7 +39,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     init(library: MeetingLibrary, background: Bool) {
         self.library = library
+        self.palette = CommandPalette(library: library)
         self.background = background
+        super.init()
+        palette.actions = { [weak self] in self?.commands ?? [] }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -84,7 +88,7 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             window.titlebarSeparatorStyle = .none
             window.isReleasedWhenClosed = false
             window.isRestorable = false
-            let view = NSHostingView(rootView: LibraryView(library: library))
+            let view = NSHostingView(rootView: LibraryView(library: library, palette: palette))
             view.sizingOptions = []
             window.contentView = view
             window.contentMinSize = NSSize(width: 800, height: 540)
@@ -120,11 +124,64 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
     /// The selected meeting when it is a finished one in the list, which is what Rename, Pin and Trash act on.
     private var past: LocalMeeting? { library.isLive ? nil : library.selected }
+    /// The same, when its folder may be written to.
+    private var editable: LocalMeeting? { library.readOnly ? nil : past }
     @objc private func previous() { library.move(-1) }
     @objc private func nextMeeting() { library.move(1) }
     @objc private func search() {
         if window?.isKeyWindow != true { showLibrary() }
+        palette.close()
         library.focusSearch = true
+    }
+    @objc private func commandPalette() {
+        if window?.isKeyWindow != true { showLibrary() }
+        palette.toggle()
+    }
+    /// What ⌘K offers besides meetings: the menu's actions, each offered exactly when its menu item is enabled.
+    private var commands: [PaletteAction] {
+        func allows(_ action: Selector) -> Bool {
+            validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))
+        }
+        let library = library
+        let recording = library.live != nil
+        let pinned = past?.pinned == true
+        return [
+            PaletteAction(id: "record", title: recording ? "Stop Recording" : "Start Recording",
+                          symbol: recording ? "stop.circle" : "record.circle", shortcut: "⌘R", keywords: "record meeting capture",
+                          enabled: { [weak self] in self.map { _ in allows(#selector(MacApplication.toggle)) } ?? false },
+                          run: {
+                              guard library.live == nil else { return library.record() }
+                              // As the Record button does: let this action return before the start panel runs its modal loop.
+                              RunLoop.main.perform {
+                                  MainActor.assumeIsolated {
+                                      guard !library.readOnly, !library.starting, library.live == nil else { return }
+                                      library.record()
+                                  }
+                              }
+                          }),
+            PaletteAction(id: "search", title: "Search Meetings", symbol: "magnifyingglass", shortcut: "⇧⌘F", keywords: "filter",
+                          run: { [weak self] in self?.search() }),
+            PaletteAction(id: "find", title: "Find in Transcript", symbol: "text.magnifyingglass", shortcut: "⌘F",
+                          enabled: { library.selected != nil }, run: { [weak self] in self?.find() }),
+            PaletteAction(id: "copy", title: "Copy Summary or Transcript", symbol: "doc.on.doc", shortcut: "⇧⌘C",
+                          enabled: { [weak self] in self.map { _ in allows(#selector(MacApplication.copyContent)) } ?? false },
+                          run: { library.copyContent() }),
+            PaletteAction(id: "rename", title: "Rename Meeting…", symbol: "pencil", keywords: "title",
+                          enabled: { [weak self] in self?.editable != nil }, run: { [weak self] in self?.rename() }),
+            PaletteAction(id: "pin", title: pinned ? "Unpin Meeting" : "Pin Meeting", symbol: pinned ? "pin.slash" : "pin",
+                          shortcut: "⇧⌘P", enabled: { [weak self] in self?.editable != nil }, run: { [weak self] in self?.pin() }),
+            PaletteAction(id: "reveal", title: "Show in Finder", symbol: "folder", shortcut: "⇧⌘R", keywords: "reveal files",
+                          enabled: { library.selected != nil }, run: { [weak self] in self?.reveal() }),
+            PaletteAction(id: "trash", title: "Move to Trash…", symbol: "trash", shortcut: "⌘⌫", keywords: "delete remove",
+                          enabled: { [weak self] in self?.past.map { library.trashBlocker($0) == nil } ?? false },
+                          run: { [weak self] in self?.trash() }),
+            PaletteAction(id: "folder", title: "Open Recordings Folder", symbol: "folder.badge.gearshape", shortcut: "⌘O",
+                          run: { library.openFolder() }),
+            PaletteAction(id: "refresh", title: "Refresh Meetings", symbol: "arrow.clockwise", keywords: "reload rescan",
+                          run: { library.refresh() }),
+            PaletteAction(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,", keywords: "preferences",
+                          run: { [weak self] in self?.openSettings() }),
+        ]
     }
     @objc private func find() {
         if window?.isKeyWindow != true { showLibrary() }
@@ -136,10 +193,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         switch item.action {
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
         case #selector(find), #selector(reveal): return library.selected != nil
-        case #selector(rename): return past != nil
+        case #selector(rename): return editable != nil
         case #selector(pin):
             item.title = past?.pinned == true ? "Unpin Meeting" : "Pin Meeting"
-            return past != nil
+            return editable != nil
         case #selector(trash):
             // While a field is being typed in, ⌘⌫ belongs to the text.
             return !(window?.firstResponder is NSText) && past.map { library.trashBlocker($0) == nil } ?? false
@@ -195,7 +252,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Search Meetings", action: #selector(search), keyEquivalent: "k").target = self
+        edit.addItem(withTitle: "Go to Meeting or Command…", action: #selector(commandPalette), keyEquivalent: "k").target = self
+        let searching = edit.addItem(withTitle: "Search Meetings", action: #selector(search), keyEquivalent: "f")
+        searching.keyEquivalentModifierMask = [.command, .shift]
+        searching.target = self
         edit.addItem(withTitle: "Find in Transcript", action: #selector(find), keyEquivalent: "f").target = self
         let windows = section("Window")
         windows.addItem(withTitle: "Previous Meeting", action: #selector(previous), keyEquivalent: "[").target = self

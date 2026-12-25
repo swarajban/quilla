@@ -228,6 +228,17 @@ import Testing
     library.select(first.dir)
     try await eventually { library.document != nil }
     try await render("interrupted", dark: true)
+    let go = try #require(app.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Go to Meeting or Command…"))
+    let goAction = try #require(go.action)
+    #expect(go.keyEquivalent == "k" && !delegate.palette.isOpen)
+    #expect(app.sendAction(goAction, to: go.target, from: go) && delegate.palette.isOpen)
+    #expect(delegate.palette.items.contains { $0.id == "action.settings" })
+    #expect(delegate.palette.items.contains { $0.kind == .meeting })
+    delegate.palette.query = "trash"
+    #expect(delegate.palette.items.first?.id == "action.trash")
+    delegate.palette.query = "stop rec"
+    #expect(delegate.palette.items.isEmpty)
+    #expect(app.sendAction(goAction, to: go.target, from: go) && !delegate.palette.isOpen)
     delegate.prepareToQuit = { false }
     #expect(delegate.applicationShouldTerminate(app) == .terminateLater)
     delegate.prepareToQuit = { true }
