@@ -174,10 +174,10 @@ private struct AskConversation: View {
         switch thread.access {
         case .allowed:
             return .open(provider, model: model)
-        case .unpinned:
+        case .needsConsent:
             return .consent("This meeting was recorded before Quilla saved a text policy with each recording. Asking sends its transcript, summary and your notes to \(provider.askName).")
-        case .excluded(let reason):
-            return .excluded(reason.explanation(provider: provider))
+        case .refused(let refusal):
+            return .excluded(refusal.errorDescription ?? "This meeting’s text stays on this Mac.")
         }
     }
 

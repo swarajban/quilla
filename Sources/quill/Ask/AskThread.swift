@@ -48,7 +48,9 @@ final class AskThread {
     /// its meeting's text there. Both are snapshots for drawing, refreshed
     /// by `refresh`; every send checks the real files and Settings again.
     private(set) var provider = AskProviderState.off
-    private(set) var access = AskAccess.excluded(.unreadable)
+    private(set) var access = MeetingPolicy.Decision.refused(.unreadable)
+    /// Library: the provider allowed to read older meetings, as last read.
+    private(set) var older: String?
     var draft = ""
 
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -74,10 +76,11 @@ final class AskThread {
     /// Re-read Settings and the meeting's pinned policy.
     func refresh() {
         provider = environment.state()
+        older = scope.olderMeetings
         if case .ready(let destination, _) = provider {
-            access = scope.access(chat, provider: destination)
+            access = scope.access(provider: destination)
         } else {
-            access = .excluded(.unreadable)
+            access = .refused(.unreadable)
         }
     }
 
@@ -121,7 +124,7 @@ final class AskThread {
         }
     }
 
-    /// Forget the conversation. The choice to allow an older meeting stays.
+    /// Forget the conversation. Consent the person gave is MeetingPolicy's and stays.
     func clear() {
         cancel()
         pending = nil
@@ -133,12 +136,18 @@ final class AskThread {
         save()
     }
 
-    /// Allow Ask for a meeting recorded before Quilla pinned a text policy.
+    /// The person confirmed that this meeting's text may go to the provider
+    /// named in the confirmation. MeetingPolicy records it; Ask keeps no
+    /// consent of its own.
     func allow() {
         refresh()
-        guard case .ready(let provider, _) = provider, access == .unpinned else { return }
-        chat.consent = provider.rawValue
-        save()
+        guard case .needsConsent(let ask) = access else { return }
+        do {
+            try MeetingPolicy.grant(ask)
+            notice = nil
+        } catch {
+            notice = "Quilla couldn’t record that choice, so nothing will be sent."
+        }
         refresh()
     }
 
@@ -147,15 +156,15 @@ final class AskThread {
     /// choice is saved for that provider only.
     var includesOlder: Bool {
         get {
-            if case .ready(let destination, _) = provider { return chat.older == destination.rawValue }
+            if case .ready(let destination, _) = provider { return older == destination.rawValue }
             return false
         }
         set {
             refresh()
             guard case .ready(let destination, _) = provider else { return }
-            chat.older = newValue ? destination.rawValue : nil
+            scope.olderMeetings = newValue ? destination.rawValue : nil
+            older = scope.olderMeetings
             confirmed = nil
-            save()
             if case .confirming = phase, let question = pending?.question { begin(question) }
         }
     }
@@ -185,14 +194,13 @@ final class AskThread {
             let result = await scope.prepare(question, chat: chat, provider: provider)
             guard turn == run else { return }
             switch result.outcome {
-            case .blocked(let access):
-                let why: String
-                if case .excluded(let reason) = access {
-                    why = reason.explanation(provider: provider)
+            case .blocked(let decision):
+                access = decision
+                if case .refused(let refusal) = decision {
+                    decline(refusal.errorDescription ?? "This meeting’s text stays on this Mac.", question: question)
                 } else {
-                    why = "Allow Ask for this meeting first."
+                    decline("Allow Ask for this meeting first.", question: question)
                 }
-                decline(why, question: question)
             case .nothing(let why):
                 pending?.disclosure = result.disclosure
                 decline(why, question: question)

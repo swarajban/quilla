@@ -49,6 +49,10 @@ final class AskCenter {
     /// The library-wide conversation lives beside the app's settings, never in a meeting folder.
     @ObservationIgnored var libraryStore = AskStore(
         url: Config.path.deletingLastPathComponent().appendingPathComponent("ask/library.json"), privately: true)
+    /// Where the library-wide consent for older meetings is read and set:
+    /// MeetingPolicy's store, replaceable so a test keeps its own.
+    @ObservationIgnored var olderMeetings: (get: @Sendable () -> String?, set: @Sendable (String?) -> Void) = (
+        { MeetingPolicy.olderMeetingsProvider }, { MeetingPolicy.olderMeetingsProvider = $0 })
     /// The panel is drawn over the reader (a narrow window), so following a citation closes it.
     @ObservationIgnored var covering = false
     @ObservationIgnored private var threads = [URL: AskThread]()
@@ -94,12 +98,14 @@ final class AskCenter {
 
     func libraryThread() -> AskThread {
         if let everything { return everything }
-        let scope = AskLibraryScope(store: libraryStore, entries: { [weak library] in
+        var scope = AskLibraryScope(store: libraryStore, entries: { [weak library] in
             let meetings = await MainActor.run { library?.meetings ?? [] }
             return meetings.filter { !$0.interrupted }.map {
                 AskLibraryScope.Entry(dir: $0.id, title: $0.title, promptTitle: AskCenter.promptTitle($0), started: $0.started)
             }
         })
+        scope.older = olderMeetings.get
+        scope.setOlder = olderMeetings.set
         let thread = AskThread(scope: scope, environment: environment)
         everything = thread
         return thread

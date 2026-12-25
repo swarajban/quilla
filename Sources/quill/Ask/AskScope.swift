@@ -6,8 +6,8 @@ struct AskDisclosure: Equatable, Sendable {
     var sources = [AskChat.Source]()
     /// Meetings that were allowed and searched.
     var searched = 0
-    /// Meetings left out by their pinned policy.
-    var excluded = [AskAccess.Reason: Int]()
+    /// Meetings the meeting policy refused, counted by a short reason.
+    var excluded = [String: Int]()
     /// Meetings recorded before policies were pinned and not included.
     var older = 0
     var turnsSent = 0
@@ -30,15 +30,15 @@ struct AskDisclosure: Equatable, Sendable {
 
     /// "2 recorded with transcription off, 1 recorded with summaries off".
     var exclusions: String {
-        excluded.sorted { $0.value == $1.value ? $0.key.short < $1.key.short : $0.value > $1.value }
-            .map { "\($0.value) \($0.key.short)" }.joined(separator: ", ")
+        excluded.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .map { "\($0.value) \($0.key)" }.joined(separator: ", ")
     }
 }
 
 struct AskPrepared: Sendable {
     enum Outcome: Equatable, Sendable {
         case send(AskPacket)
-        case blocked(AskAccess)
+        case blocked(MeetingPolicy.Decision)
         /// Nothing to send; the text says why. Nothing leaves this Mac.
         case nothing(String)
     }
@@ -54,9 +54,20 @@ protocol AskScope: Sendable {
     var store: AskStore { get }
     /// The user confirms what will be sent before a conversation's first question goes out.
     var confirms: Bool { get }
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess
+    /// Whether this scope's meeting text may go to `provider`: MeetingPolicy's decision.
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision
     /// Local only: reads files, never the network.
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared
+    /// The provider allowed to read meetings recorded before policies were
+    /// pinned, across the library (`MeetingPolicy.olderMeetingsProvider`).
+    var olderMeetings: String? { get nonmutating set }
+}
+
+extension AskScope {
+    var olderMeetings: String? {
+        get { nil }
+        nonmutating set {}
+    }
 }
 
 struct AskMeetingScope: AskScope {
@@ -68,15 +79,14 @@ struct AskMeetingScope: AskScope {
     var store: AskStore { .meeting(dir) }
     var confirms: Bool { false }
 
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess {
-        AskAccess.decide(AskMeta.read(in: dir), provider: provider, consent: chat.consent)
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision {
+        MeetingPolicy.decide(.text, for: dir, provider: provider.rawValue)
     }
 
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared {
-        let meta = AskMeta.read(in: dir)
-        let access = AskAccess.decide(meta, provider: provider, consent: chat.consent)
-        guard access == .allowed else { return AskPrepared(outcome: .blocked(access)) }
-        let material = AskMaterial.load(dir, title: title, started: started, meta: meta)
+        let decision = access(provider: provider)
+        guard decision.isAllowed else { return AskPrepared(outcome: .blocked(decision)) }
+        let material = AskMaterial.load(dir, title: title, started: started)
         guard !material.isEmpty else {
             return AskPrepared(outcome: .nothing("This meeting has no transcript, summary or notes to ask about yet."))
         }
@@ -100,29 +110,33 @@ struct AskLibraryScope: AskScope {
     let entries: @Sendable () async -> [Entry]
     var now: @Sendable () -> Date = { Date() }
     var corpus = AskCorpus()
+    /// Where the library-wide consent for older meetings is kept. It is
+    /// MeetingPolicy's, reached through these two so tests need not share
+    /// one process-wide default.
+    var older: @Sendable () -> String? = { MeetingPolicy.olderMeetingsProvider }
+    var setOlder: @Sendable (String?) -> Void = { MeetingPolicy.olderMeetingsProvider = $0 }
+
+    var olderMeetings: String? {
+        get { older() }
+        nonmutating set { setOlder(newValue) }
+    }
 
     var confirms: Bool { true }
 
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess { .allowed }
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision { .allowed(pinned: true) }
 
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared {
         var disclosure = AskDisclosure()
         var allowed = [Entry]()
-        var metas = [AskMeta?]()
+        let everyOlder = older() == provider.rawValue
         for entry in await entries() {
-            let meta = AskMeta.read(in: entry.dir)
-            // An older meeting joins when the user allowed older meetings for
-            // this provider, or allowed this one meeting for it.
-            var consent = chat.older
-            if consent != provider.rawValue, meta != nil, meta?.summary == nil {
-                consent = AskStore.meeting(entry.dir).read().consent
-            }
-            switch AskAccess.decide(meta, provider: provider, consent: consent) {
-            case .allowed:
-                allowed.append(entry)
-                metas.append(meta)
-            case .unpinned: disclosure.older += 1
-            case .excluded(let reason): disclosure.excluded[reason, default: 0] += 1
+            // Each meeting is MeetingPolicy's call. One that still needs the
+            // person's consent joins only under the library-wide consent for
+            // older meetings, given for this same provider.
+            switch MeetingPolicy.decide(.text, for: entry.dir, provider: provider.rawValue) {
+            case .allowed: allowed.append(entry)
+            case .needsConsent: if everyOlder { allowed.append(entry) } else { disclosure.older += 1 }
+            case .refused(let refusal): disclosure.excluded[refusal.counted, default: 0] += 1
             }
         }
         disclosure.searched = allowed.count
@@ -132,7 +146,7 @@ struct AskLibraryScope: AskScope {
                 : "There are no meetings Ask may search."
             return AskPrepared(outcome: .nothing(why), disclosure: disclosure)
         }
-        let (pool, index) = await corpus.load(allowed, metas: metas)
+        let (pool, index) = await corpus.load(allowed)
         guard !Task.isCancelled else { return AskPrepared(outcome: .nothing(""), disclosure: disclosure) }
         var registry = chat.meetings ?? []
         guard let packet = AskPrompt.packet(
@@ -165,7 +179,7 @@ actor AskCorpus {
     private var cache = [URL: (stamp: Stamp, material: AskMaterial)]()
     private var built: (folders: [String], stamps: [Stamp], index: AskIndex)?
 
-    func load(_ entries: [AskLibraryScope.Entry], metas: [AskMeta?]) async -> (pool: [AskMaterial], index: AskIndex) {
+    func load(_ entries: [AskLibraryScope.Entry]) async -> (pool: [AskMaterial], index: AskIndex) {
         let stamps = entries.map { entry in
             Stamp(title: entry.promptTitle, files: ["transcript.json", "summary.md", "summary.json", "notes.md"].map {
                 (try? entry.dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
@@ -180,11 +194,11 @@ actor AskCorpus {
             var next = stale.makeIterator()
             func add() {
                 guard let index = next.next() else { return }
-                let entry = entries[index], meta = metas[index]
+                let entry = entries[index]
                 group.addTask {
                     // Stopping the question stops the reading; what was read so far is kept.
                     guard !Task.isCancelled else { return (index, AskMaterial(folder: "", title: "", started: entry.started)) }
-                    return (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta))
+                    return (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started))
                 }
             }
             for _ in 0..<min(6, stale.count) { add() }

@@ -55,13 +55,6 @@ struct AskChat: Codable, Equatable, Sendable {
     }
 
     var version = 1
-    /// The provider the user allowed for a meeting recorded before Quilla
-    /// pinned a text policy. Meaningless for any other meeting.
-    var consent: String?
-    /// Library only: the provider the user allowed to receive excerpts of
-    /// meetings recorded before policies were pinned. A different provider
-    /// in Settings means it has to be allowed again.
-    var older: String?
     /// Library only: folder names in the order they were first sent; a
     /// meeting's number (M1, M2, ...) is its position here plus one.
     var meetings: [String]?
@@ -72,14 +65,12 @@ struct AskChat: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        consent = try values.decodeIfPresent(String.self, forKey: .consent)
-        older = try values.decodeIfPresent(String.self, forKey: .older)
         meetings = try values.decodeIfPresent([String].self, forKey: .meetings)
         exchanges = try values.decodeIfPresent([Exchange].self, forKey: .exchanges) ?? []
     }
 
-    /// Nothing worth a file: no conversation and no choice the user made.
-    var isBlank: Bool { exchanges.isEmpty && consent == nil && older == nil }
+    /// Nothing worth a file.
+    var isBlank: Bool { exchanges.isEmpty }
 
     /// Earlier exchanges that may ride along with a new question. An answer
     /// quotes the meetings it was drawn from, so it only ever goes back to

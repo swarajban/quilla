@@ -60,6 +60,16 @@ final class AskSettings: @unchecked Sendable {
     }
 }
 
+extension AskSettings {
+    /// A lock-protected list a test's stand-ins can append to.
+    final class Words: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values = [String]()
+        var all: [String] { lock.withLock { values } }
+        func add(_ value: String) { lock.withLock { values.append(value) } }
+    }
+}
+
 @MainActor private func eventually(_ ready: () -> Bool) async throws {
     for _ in 0..<400 {
         if ready() { return }
@@ -85,7 +95,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         let script = AskScript(.reply("The first two rows are held [T4]. Invented [T77]. ![x](https://example.invalid/p.png)"),
                                .reply("At dusk [T5]."))
         let ask = thread(scope(dir), script)
-        #expect(ask.access == .allowed && ask.chat.exchanges.isEmpty)
+        #expect(ask.access == .allowed(pinned: true) && ask.chat.exchanges.isEmpty)
         ask.draft = "  What about seating?  "
         ask.ask()
         #expect(ask.draft.isEmpty && ask.pending?.question == "What about seating?" && ask.busy)
@@ -113,9 +123,9 @@ private func scope(_ dir: URL) -> AskMeetingScope {
 
     @Test(arguments: [
         ("recordOnly", "disabled", "transcription off"),
-        ("xai", "disabled", "Summaries were off"),
-        ("xai", "xai", "xAI as its summary provider"),
-        ("xai", "mystery", "can’t read this recording’s settings"),
+        ("xai", "disabled", "summaries off"),
+        ("xai", "xai", "recorded for xAI"),
+        ("xai", "mystery", "can’t read this meeting’s recording settings"),
     ])
     func neverSendsAMeetingItsPolicyForbids(transcription: String, summary: String, explanation: String) async throws {
         let folder = try AskFolder()
@@ -123,13 +133,14 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         let dir = try folder.meeting("private", transcription: transcription, summary: summary, summaryText: "Secret plan.")
         let script = AskScript(.reply("should never be asked"))
         let ask = thread(scope(dir), script)
-        guard case .excluded = ask.access else { Issue.record("expected an exclusion"); return }
+        guard case .refused = ask.access else { Issue.record("expected a refusal"); return }
         ask.allow()
         ask.ask("What was said?")
         try await eventually { ask.phase == .idle && ask.pending == nil }
         #expect(script.sent.isEmpty)
         #expect(ask.notice?.contains(explanation) == true && ask.draft == "What was said?")
         #expect(ask.chat.isBlank && !FileManager.default.fileExists(atPath: dir.appendingPathComponent("chat.json").path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(MeetingPolicy.consentFile).path))
     }
 
     @Test func olderMeetingsNeedTheUsersSayOncePerProvider() async throws {
@@ -138,25 +149,27 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         let dir = try folder.meeting("legacy", transcription: nil, summary: nil)
         let script = AskScript(.reply("Held [T4]."))
         let ask = thread(scope(dir), script)
-        #expect(ask.access == .unpinned)
+        guard case .needsConsent = ask.access else { Issue.record("expected to need consent"); return }
         ask.ask("Seating?")
         try await eventually { ask.phase == .idle && ask.pending == nil }
         #expect(script.sent.isEmpty && ask.notice != nil)
         ask.allow()
-        #expect(ask.access == .allowed && AskStore.meeting(dir).read().consent == "anthropic")
+        #expect(ask.access == .allowed(pinned: false) && MeetingPolicy.consented(.text, for: dir, provider: "anthropic"))
+        #expect(!MeetingPolicy.consented(.text, for: dir, provider: "xai") && !MeetingPolicy.consented(.audio, for: dir, provider: "anthropic"))
         ask.ask("Seating?")
         try await eventually { ask.chat.exchanges.count == 1 }
         #expect(script.sent.count == 1)
         // The consent was for Anthropic; switching Settings to xAI asks again.
         let other = AskScript(.reply("no"))
         let moved = thread(scope(dir), other, state: .ready(.xai, model: "grok-test"))
-        #expect(moved.access == .unpinned)
+        #expect(moved.access == .needsConsent(.init(dir: dir, kind: .text, provider: "xai")))
         moved.ask("Seating?")
         try await eventually { moved.phase == .idle && moved.pending == nil }
         #expect(other.sent.isEmpty)
-        // Clearing the conversation keeps the choice.
+        // Clearing the conversation removes chat.json; the consent is MeetingPolicy's and stays.
         ask.clear()
-        #expect(AskStore.meeting(dir).read().consent == "anthropic" && ask.access == .allowed)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("chat.json").path))
+        #expect(ask.access == .allowed(pinned: false))
     }
 
     @Test(arguments: [AskProviderState.off, .missingKey(.anthropic)])
@@ -296,7 +309,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         let folder = try AskFolder()
         defer { folder.clean() }
         let dir = try folder.meeting("pilot")
-        let newer = Data(#"{"version":2,"consent":"anthropic","exchanges":[{"question":"Q","shape":"new"}]}"#.utf8)
+        let newer = Data(#"{"version":2,"exchanges":[{"question":"Q","shape":"new"}]}"#.utf8)
         try newer.write(to: dir.appendingPathComponent("chat.json"))
         let ask = thread(scope(dir), AskScript(.reply("Held [T4].")))
         #expect(ask.unsaved && ask.chat.exchanges.isEmpty)
@@ -331,8 +344,13 @@ private func scope(_ dir: URL) -> AskMeetingScope {
             AskLibraryScope.Entry(dir: dir, title: "Shown \(dir.lastPathComponent)", promptTitle: "Prompt \(dir.lastPathComponent)",
                                   started: now.addingTimeInterval(-Double(index) * 86_400))
         }
-        return AskLibraryScope(store: AskStore(url: folder.root.appendingPathComponent("state/library.json"), privately: true),
-                               entries: { entries }, now: { now })
+        var scope = AskLibraryScope(store: AskStore(url: folder.root.appendingPathComponent("state/library.json"), privately: true),
+                                    entries: { entries }, now: { now })
+        // Each test keeps its own "include older meetings" consent instead of the process-wide default.
+        let older = AskSettings.Words()
+        scope.older = { older.all.last.flatMap { $0.isEmpty ? nil : $0 } }
+        scope.setOlder = { older.add($0 ?? "") }
+        return scope
     }
 
     private static let secret: [Transcript.Segment] = [
@@ -357,7 +375,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         guard case .confirming(let disclosure) = ask.phase else { return }
         #expect(script.sent.isEmpty)
         #expect(disclosure.searched == 2 && disclosure.older == 1)
-        #expect(disclosure.excluded == [.recordOnly: 1, .summariesOff: 1, .pinned(to: .xai): 1])
+        #expect(disclosure.excluded == ["recorded with transcription off": 1, "recorded with summaries off": 1, "recorded for xAI": 1])
         #expect(disclosure.sources == [.init(number: 1, folder: "lighthouse", title: "Shown lighthouse")])
         #expect(disclosure.exclusions == "1 recorded for xAI, 1 recorded with summaries off, 1 recorded with transcription off")
         #expect(disclosure.headline(provider: .anthropic) == "Excerpts from 1 meeting will be sent to Anthropic.")
@@ -397,7 +415,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         ask.ask("What is the heron budget?")
         try await eventually { if case .confirming = ask.phase { true } else { false } }
         guard case .confirming(let disclosure) = ask.phase else { return }
-        #expect(disclosure.searched == 1 && disclosure.older == 0 && disclosure.excluded == [.recordOnly: 1])
+        #expect(disclosure.searched == 1 && disclosure.older == 0 && disclosure.excluded == ["recorded with transcription off": 1])
         // Changing his mind while confirming re-prepares, and nothing has been sent.
         ask.includesOlder = false
         try await eventually { ask.phase == .idle && ask.pending == nil }
@@ -420,9 +438,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
                     try folder.meeting("for-xai", summary: "xai", turns: said("ZEBRA-XAI")),
                     try folder.meeting("legacy", transcription: nil, summary: nil, turns: said("ZEBRA-LEGACY")),
                     try folder.meeting("allowed-once", transcription: nil, summary: nil, turns: said("ZEBRA-ALLOWED"))]
-        var allowed = AskChat()
-        allowed.consent = "anthropic"
-        try AskStore.meeting(dirs[3]).write(allowed)
+        try MeetingPolicy.grant(.init(dir: dirs[3], kind: .text, provider: "anthropic"))
         let scope = library(folder, dirs)
         let first = AskScript(.reply("The codeword is ZEBRA-ANTHROPIC [M1.T1]."))
         let ask = thread(scope, first)
@@ -432,7 +448,7 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         ask.confirm()
         try await eventually { ask.chat.exchanges.count == 1 }
         #expect(first.everything.contains("ZEBRA-ANTHROPIC") && first.everything.contains("ZEBRA-LEGACY"))
-        #expect(!first.everything.contains("ZEBRA-XAI") && ask.chat.older == "anthropic")
+        #expect(!first.everything.contains("ZEBRA-XAI") && scope.olderMeetings == "anthropic")
 
         // Settings move to xAI. The saved conversation, the older-meetings choice and the
         // one meeting allowed for Anthropic all stay behind; the user is asked again.
@@ -449,8 +465,8 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         for marker in ["ZEBRA-ANTHROPIC", "ZEBRA-LEGACY", "ZEBRA-ALLOWED"] { #expect(!second.everything.contains(marker)) }
         #expect(second.everything.contains("ZEBRA-XAI"))
         // Back on Anthropic, only the Anthropic exchange is history, and the single allowed meeting joins without the toggle.
-        var chat = moved.chat
-        chat.older = nil
+        let chat = moved.chat
+        scope.olderMeetings = nil
         #expect(chat.history(for: .anthropic).map(\.question) == ["What is the zebra budget codeword?"])
         #expect(chat.history(for: .xai).map(\.question) == ["And the zebra budget codeword now?"])
         #expect(chat.history(for: .disabled).isEmpty)

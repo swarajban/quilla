@@ -61,6 +61,8 @@ import Testing
     center.environment = AskEnvironment(state: { .ready(.anthropic, model: "claude-sonnet-5") },
                                         answerer: { _, _ in script }, pause: { _ in })
     center.libraryStore = AskStore(url: state.appendingPathComponent("library.json"), privately: true)
+    let included = AskSettings.Words()
+    center.olderMeetings = ({ included.all.last.flatMap { $0.isEmpty ? nil : $0 } }, { included.add($0 ?? "") })
 
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -95,7 +97,7 @@ import Testing
 
     // One meeting: the answer streams in, invalid citations are dropped, and it is saved beside the meeting.
     let thread = center.thread(for: try #require(library.selected))
-    #expect(center.thread(for: try #require(library.selected)) === thread && thread.access == .allowed)
+    #expect(center.thread(for: try #require(library.selected)) === thread && thread.access == .allowed(pinned: true))
     thread.ask("What did we decide about seating?")
     try await eventually { thread.chat.exchanges.count == 1 }
     #expect(thread.chat.exchanges[0].citations.map(\.turn) == [4, 2, 5])
@@ -120,7 +122,7 @@ import Testing
     try await eventually { if case .confirming = everything.phase { true } else { false } }
     guard case .confirming(let disclosure) = everything.phase else { return }
     #expect(script.sent.count == 1)
-    #expect(disclosure.searched == 2 && disclosure.older == 1 && disclosure.excluded == [.recordOnly: 1])
+    #expect(disclosure.searched == 2 && disclosure.older == 1 && disclosure.excluded == ["recorded with transcription off": 1])
     #expect(Set(disclosure.sources.map(\.folder)) == [courtyard.lastPathComponent, signage.lastPathComponent])
     try await render("ask-library-confirm")
     try await render("ask-library-confirm-dark", dark: true)
@@ -145,15 +147,15 @@ import Testing
     center.scope = .meeting
     library.select(offRecord)
     try await eventually { library.document != nil }
-    #expect(center.thread(for: try #require(library.selected)).access == .excluded(.recordOnly))
+    #expect(center.thread(for: try #require(library.selected)).access == .refused(.recordOnly))
     try await render("ask-excluded")
     library.select(older)
     try await eventually { library.document != nil }
     let legacy = center.thread(for: try #require(library.selected))
-    #expect(legacy.access == .unpinned)
+    #expect(legacy.access == .needsConsent(.init(dir: older, kind: .text, provider: "anthropic")))
     try await render("ask-older-dark", dark: true)
     legacy.allow()
-    #expect(legacy.access == .allowed && AskStore.meeting(older).read().consent == "anthropic")
+    #expect(legacy.access == .allowed(pinned: false) && MeetingPolicy.consented(.text, for: older, provider: "anthropic"))
     #expect(script.sent.count == 2)
 
     // In a small window the panel covers the reader instead of squeezing it.
