@@ -19,6 +19,22 @@ struct SilenceWatch: Equatable, Sendable {
 
     /// The user chose to keep this recording going through silence.
     var kept = false
+    private var checked: Date?
+    private var lastSilence: TimeInterval = 0
+    /// Part of the current silence during which the Mac was asleep (or the
+    /// app was not running its timers). No audio arrived then, so it is not
+    /// silence anyone sat through and must not count towards the stop.
+    private var away: TimeInterval = 0
+
+    /// Call about once a second with the wall-clock time since anyone spoke.
+    mutating func observe(silentFor seconds: TimeInterval, meetingAppOnMicrophone: Bool, now: Date) -> State {
+        if seconds < lastSilence { away = 0 }
+        if let checked, now.timeIntervalSince(checked) > 10 { away += now.timeIntervalSince(checked) }
+        checked = now
+        lastSilence = seconds
+        away = min(away, seconds)
+        return state(silentFor: seconds - away, meetingAppOnMicrophone: meetingAppOnMicrophone)
+    }
 
     func state(silentFor seconds: TimeInterval, meetingAppOnMicrophone: Bool) -> State {
         if seconds < Self.quietAfter { return .speaking }

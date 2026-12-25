@@ -227,6 +227,11 @@ final class AppController {
             }
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.expireResume() }
+        }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
@@ -302,8 +307,14 @@ final class AppController {
     }
 
     private func toggle() {
-        guard !starting, NSApp.modalWindow == nil else { return }
+        guard !starting else { return }
+        // Stopping needs no window, so it works even while a dialog is open.
         guard session == nil else { return stopSession() }
+        if let dialog = NSApp.modalWindow {
+            dialog.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            return
+        }
         offerStart()
     }
 
@@ -440,23 +451,24 @@ final class AppController {
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
         Notify.askPermission()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        // Common modes: the meters keep moving while the status menu is open.
-        let levels = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.readLevels() }
-        }
-        RunLoop.main.add(levels, forMode: .common)
-        levelTimer = levels
+        ticker = Self.every(1) { [weak self] in self?.tick() }
+        levelTimer = Self.every(0.1) { [weak self] in self?.readLevels() }
         if session?.streaming != nil {
-            idleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.checkIdle() }
-            }
+            idleTimer = Self.every(1) { [weak self] in self?.checkIdle() }
             if liveWanted { showLivePanel() }
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
         if !resumed { RecordingHooks.started(newSession.dir, confirmed) }
+    }
+
+    /// A repeating timer that keeps firing while a menu is open or a dialog
+    /// is up, so a recording is never left unwatched behind one.
+    private static func every(_ interval: TimeInterval, _ action: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 
     private func readLevels() {
@@ -524,8 +536,15 @@ final class AppController {
     /// Resume the last stopped meeting in its original folder, continuing the
     /// timeline and re-running the transcript/summary over the whole meeting.
     private func resumeSession() {
-        guard let target = resumable, resumeLabelText() != nil else { return }
+        guard let target = resumable, resumeLabelText() != nil else { return expireResume() }
         startSession(name: nil, resumeInto: target.dir)
+    }
+
+    /// Withdraw the Resume offer once its window has passed. The 30-minute
+    /// timer does not run while the Mac sleeps, so this is also checked on
+    /// wake and when a stale offer is clicked.
+    private func expireResume() {
+        if resumeLabelText() == nil { library.resumable = nil }
     }
 
     private func resumeLabelText() -> String? {
@@ -613,7 +632,7 @@ final class AppController {
         guard let session, let idle = session.streaming?.idleSeconds else { return }
         // Know whether a call is still connected before the countdown could begin.
         if idle >= SilenceWatch.warnAfter - 20, Date().timeIntervalSince(microphoneChecked) > 10 { checkMicrophone() }
-        let state = silence.state(silentFor: idle, meetingAppOnMicrophone: meetingAppOnMicrophone)
+        let state = silence.observe(silentFor: idle, meetingAppOnMicrophone: meetingAppOnMicrophone, now: Date())
         var countdown: Int?
         switch state {
         case .speaking, .quiet:
@@ -647,7 +666,7 @@ final class AppController {
     private func keepRecording() {
         guard session != nil else { return }
         silence.kept = true
-        checkIdle()
+        (status.stopsIn, silenceWarned) = (nil, false)
     }
 
     private func stopSession() {
@@ -687,7 +706,7 @@ final class AppController {
         }
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.resumeLabelText() == nil { self?.library.resumable = nil }
+                self?.expireResume()
             }
         }
 

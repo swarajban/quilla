@@ -110,7 +110,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
+        case #selector(toggle):
+            return !library.readOnly && !library.starting && (library.live != nil || NSApp.modalWindow == nil)
         case #selector(recordNow):
             return !library.readOnly && !library.starting && library.live == nil && NSApp.modalWindow == nil
         case #selector(find): return library.selected != nil
