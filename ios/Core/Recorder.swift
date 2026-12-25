@@ -148,7 +148,8 @@ final class Recorder {
                 socket = stream
                 let first = try await stream.receive()
                 try Task.checkCancellation()
-                try first.validateSession()
+                do { try first.validateSession() }
+                catch { throw phase == .connecting ? error : TranscriptionError.stream }
                 deadline = nil
                 if phase == .connecting { try startMic() }
                 if let replay, audio.sent <= replay.start {
@@ -400,6 +401,7 @@ final class Recorder {
 
     private func finish(_ error: Error?) {
         let error = interruption ?? error
+        if phase == .connecting, let error, error as? MicError != .denied { onInterruption?() }
         interruption = nil
         runID = UUID()
         capture?.cancel()

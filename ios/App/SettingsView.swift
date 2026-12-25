@@ -10,7 +10,7 @@ enum RecordingAlerts {
         guard UserDefaults.standard.bool(forKey: preference),
               UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Recording stopped"
+        content.title = "Recording isn’t running"
         content.body = "Open Quilla to check the microphone and continue."
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)

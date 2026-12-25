@@ -54,11 +54,11 @@ struct Transcript {
 
     @discardableResult
     mutating func apply(_ event: Event) throws -> Bool {
-        guard !done, let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            throw TranscriptionError.stream
-        }
+        guard !done, event.type != "error" else { throw TranscriptionError.stream }
+        let text = event.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch event.type {
         case "transcript.partial":
+            guard event.text != nil else { return false }
             guard let seconds = event.start, (0...86400).contains(seconds),
                   let final = event.is_final, let end = event.speech_final else {
                 throw TranscriptionError.stream
@@ -71,7 +71,8 @@ struct Transcript {
                 chunk.end = Int(((seconds + duration) * 1000).rounded())
             }
             let stitched = end && final && (start == locked.first?.start || start == locked.last?.start)
-            guard stitched || (start >= confirmedThrough && start > lastLockedStart) else {
+            let extendsRange = final && (chunk.end ?? 0) > confirmedThrough
+            guard stitched || ((start >= confirmedThrough || extendsRange) && start > lastLockedStart) else {
                 return false
             }
             if !final {
@@ -107,7 +108,7 @@ struct Transcript {
                 interim = nil
             }
             done = true
-        default: throw TranscriptionError.stream
+        default: return false
         }
         return true
     }

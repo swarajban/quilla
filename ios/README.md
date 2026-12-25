@@ -85,7 +85,8 @@ Keychain protects storage, not a compromised running device.
 - Only the fixed [xAI STT WebSocket](https://docs.x.ai/stt-streaming.ws.json)
   at `wss://api.grok.com/v1/stt` receives the personal key as bearer auth.
   The app requests `grok-voice-transcribe-2.0`, 24 kHz PCM and interim results.
-  It waits for `transcript.created` before starting the mic, sends raw mono
+  It activates the audio session while foregrounded, waits for
+  `transcript.created` before starting the mic, sends raw mono
   signed PCM16 little-endian binary frames, replaces interim text, and locks
   final chunks and utterances. An online stop sends `audio.done` and allows
   about five seconds for `transcript.done`. The same flush runs at 55 minutes
@@ -197,6 +198,9 @@ Physical-device checks before relying on this in a meeting:
 
 - Deny and then allow microphone access. Check Keychain persistence after
   relaunch, readable text at large Dynamic Type and automatic scrolling.
+- With permission granted, lock immediately after tapping Record, before
+  the initial handshake. Verify the session can start and the timer and
+  transcript advance. Do not rely on this until tested on the target device.
 - With a permitted test service and synthetic speech, confirm the transcript
   appears while speaking or after pauses. Lock the screen, speak, unlock and
   verify those words. Check the last phrase when stopping mid-turn, and a
