@@ -17,48 +17,69 @@ struct CaptureLiveness: Equatable, Sendable {
         case recovered
     }
 
-    /// Seconds without audio before a restart, and between restarts.
+    /// Seconds without audio before the first restart. Each further attempt
+    /// waits twice as long, up to `longestWait`: a device that is gone for an
+    /// hour costs about sixty rebuilds, not nine hundred.
     var restartAfter = 3.0
+    var longestWait = 60.0
     var warnAfter = 8.0
+    /// Audio has to flow this long before the trouble counts as over. A
+    /// device that delivers one buffer after every restart is not working.
+    var steadyAfter = 30.0
     private var lastFrames = 0
     private var sinceAttempt = 0.0
+    private var flowing = 0.0
+    private(set) var attempts = 0
     private(set) var stalledFor = 0.0
     private(set) var warned = false
 
     /// `frames` written so far, sampled `elapsed` seconds after the last call.
     mutating func sample(frames: Int, elapsed: Double) -> Action {
+        let elapsed = max(0, elapsed)
         if frames != lastFrames {
             lastFrames = frames
             stalledFor = 0
             sinceAttempt = 0
-            defer { warned = false }
+            flowing += elapsed
+            guard attempts > 0 || warned else { return .none }
+            guard flowing >= steadyAfter else { return .none }
+            defer {
+                attempts = 0
+                warned = false
+            }
             return warned ? .recovered : .none
         }
-        stalledFor += max(0, elapsed)
-        sinceAttempt += max(0, elapsed)
-        guard sinceAttempt >= restartAfter else { return .none }
+        flowing = 0
+        stalledFor += elapsed
+        sinceAttempt += elapsed
+        var wait = restartAfter
+        for _ in 0..<min(attempts, 10) { wait = min(longestWait, wait * 2) }
+        guard sinceAttempt >= wait else { return .none }
         sinceAttempt = 0
-        if stalledFor >= warnAfter, !warned {
+        attempts += 1
+        if !warned, stalledFor >= warnAfter || attempts >= 3 {
             warned = true
             return .restartAndWarn
         }
         return .restart
     }
 
-    /// A restart was just made for another reason; give it time to deliver.
+    /// A restart was just made for another reason (the engine reported a
+    /// device change); it counts as an attempt and gets time to deliver.
     mutating func restarted() {
         sinceAttempt = 0
+        attempts += 1
     }
 }
 
 /// How many silent frames keep a restarted track on the meeting's clock.
-/// A track's position is its frame count, so the seconds lost while the
-/// device switched would otherwise pull everything after them earlier than
-/// the other track.
+/// A track's position is its frame count, so the time lost while the device
+/// was away would otherwise pull everything after it earlier than the other
+/// track. `elapsed` is measured on a clock that stands still while the Mac
+/// sleeps: during sleep both tracks stop together and nothing must be added.
 enum TrackGap {
-    /// Longest hole worth filling. Past this the Mac was asleep or had no
-    /// input at all, and the other track stopped too.
-    static let longest = 30.0
+    /// Beyond this the count is not believed.
+    static let longest = 2 * 3600.0
     /// Shorter than this is ordinary scheduling jitter.
     static let shortest = 0.25
 

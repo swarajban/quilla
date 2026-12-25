@@ -3,54 +3,85 @@ import Foundation
 import Testing
 @testable import quill
 
-@Test func stalledCaptureRestartsThenWarnsOnceAndReportsRecovery() {
+@Test func stalledCaptureRestartsWithGrowingPausesWarnsOnceAndNeedsSteadyAudioToRecover() {
     var watch = CaptureLiveness()
     var frames = 0
-    var actions = [CaptureLiveness.Action]()
+    var clock = 0
+    var restarts = [Int]()
+    var warnings = [Int]()
+    var recoveries = [Int]()
     func tick(advance: Bool) {
+        clock += 2
         if advance { frames += 96_000 }
-        actions.append(watch.sample(frames: frames, elapsed: 2))
+        switch watch.sample(frames: frames, elapsed: 2) {
+        case .none: break
+        case .restart: restarts.append(clock)
+        case .restartAndWarn: restarts.append(clock); warnings.append(clock)
+        case .recovered: recoveries.append(clock)
+        }
     }
-    // Audio flowing, then the device changes and nothing arrives: a restart
-    // every four seconds, one warning once eight seconds have passed.
+    // Audio flowing, then the device goes away for five minutes.
     for _ in 0..<3 { tick(advance: true) }
-    for _ in 0..<8 { tick(advance: false) }
-    #expect(actions == [.none, .none, .none, .none, .restart, .none, .restartAndWarn, .none, .restart, .none, .restart])
-    // It comes back: one recovery, then quiet; a second stall warns again.
-    tick(advance: true)
-    tick(advance: true)
-    #expect(actions.suffix(2) == [.recovered, .none])
-    actions = []
-    for _ in 0..<4 { tick(advance: false) }
-    #expect(actions == [.none, .restart, .none, .restartAndWarn])
+    for _ in 0..<150 { tick(advance: false) }
+    // First restart after 4 s of silence, then 6, 12, 24, 48 and 60 s apart.
+    #expect(restarts == [10, 16, 28, 52, 100, 160, 220, 280])
+    #expect(warnings == [16] && recoveries.isEmpty)
+    // It comes back: trusted only after thirty steady seconds, reported once.
+    for _ in 0..<20 { tick(advance: true) }
+    #expect(recoveries == [336] && watch.attempts == 0 && !watch.warned)
+    #expect(restarts.count == 8)
 
-    // A restart made on a configuration change gets its own grace period,
-    // and a brief stall that recovers never warns.
+    // An hour without any input device: about sixty rebuilds and one warning.
+    var dead = CaptureLiveness()
+    var rebuilds = 0, warned = 0
+    for _ in 0..<1_800 {
+        switch dead.sample(frames: 0, elapsed: 2) {
+        case .restart: rebuilds += 1
+        case .restartAndWarn: rebuilds += 1; warned += 1
+        default: break
+        }
+    }
+    #expect(rebuilds <= 64 && rebuilds >= 55 && warned == 1)
+
+    // A device that delivers one buffer after every restart and then stops is
+    // not working: the pauses still grow and the person is still told.
+    var flapping = CaptureLiveness()
+    var count = 0, flapRestarts = 0, flapWarnings = 0
+    for second in stride(from: 2, through: 600, by: 2) {
+        let action = flapping.sample(frames: count, elapsed: 2)
+        if action == .restart || action == .restartAndWarn {
+            flapRestarts += 1
+            count += 4_096
+        }
+        if action == .restartAndWarn { flapWarnings += 1 }
+        _ = second
+    }
+    #expect(flapWarnings == 1 && flapRestarts <= 20)
+
+    // A restart made on a configuration change counts as an attempt and gets
+    // its own grace period; a brief stall that recovers never warns.
     var quick = CaptureLiveness()
-    #expect(quick.sample(frames: 10, elapsed: 2) == .none)
     #expect(quick.sample(frames: 10, elapsed: 2) == .none)
     quick.restarted()
     #expect(quick.sample(frames: 10, elapsed: 2) == .none)
+    #expect(quick.sample(frames: 10, elapsed: 2) == .none)
     #expect(quick.sample(frames: 10, elapsed: 2) == .restart)
     #expect(quick.sample(frames: 20, elapsed: 2) == .none && !quick.warned)
-    // Before the first buffer ever arrives the same rule applies.
-    var silent = CaptureLiveness()
-    #expect((0..<4).map { _ in silent.sample(frames: 0, elapsed: 2) } == [.none, .restart, .none, .restartAndWarn])
 }
 
-@Test func restartedTrackIsPaddedOnlyForARealBoundedHole() {
+@Test func restartedTrackIsPaddedForTheTimeTheMacWasAwakeWithoutAudio() {
     func pad(_ elapsed: Double, written: Int, incoming: Int = 4_096, rate: Double = 48_000) -> Int {
         TrackGap.silentFrames(elapsed: elapsed, framesWritten: written, incoming: incoming, sampleRate: rate)
     }
     // 60 s in, the device switch cost 2.5 s.
     #expect(pad(62.5 + 4_096 / 48_000, written: 60 * 48_000) == 120_000)
+    // A USB microphone unplugged for ten minutes while the Mac stayed awake.
+    #expect(pad(660, written: 60 * 48_000, incoming: 0) == 600 * 48_000)
     // Jitter, a track that is already ahead, and nonsense inputs add nothing.
     #expect(pad(60.1, written: 60 * 48_000) == 0)
     #expect(pad(59, written: 60 * 48_000) == 0)
     #expect(pad(.infinity, written: 0) == 0 && pad(-5, written: 0) == 0 && pad(10, written: 0, rate: 0) == 0)
-    // Thirty seconds is filled; a lunch-break sleep is not.
-    #expect(pad(90, written: 60 * 48_000, incoming: 0) == 30 * 48_000)
-    #expect(pad(3_600, written: 60 * 48_000) == 0)
+    #expect(pad(3 * 3600, written: 60 * 48_000) == 0)
 }
 
 @Test func resamplerKeepsLengthLevelAndContinuityAcrossUnevenBuffers() {

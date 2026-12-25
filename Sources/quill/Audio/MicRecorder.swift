@@ -43,7 +43,17 @@ final class MicRecorder: @unchecked Sendable {
     private(set) var streamSampleRate = 0
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
-    private(set) var firstBufferAt: Date?
+    private(set) var firstBufferAt: Date? {
+        didSet {
+            if firstBufferAt == nil {
+                firstBufferUptime = nil
+            } else if oldValue == nil {
+                firstBufferUptime = DispatchTime.now().uptimeNanoseconds
+            }
+        }
+    }
+    /// The same moment on the clock that stands still while the Mac sleeps.
+    private var firstBufferUptime: UInt64?
 
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
@@ -68,6 +78,14 @@ final class MicRecorder: @unchecked Sendable {
     private var liveness = CaptureLiveness()
     private var livenessTimer: DispatchSourceTimer?
     private var routeObserver: NSObjectProtocol?
+    /// The engine a restart replaced, kept until the next restart or stop.
+    /// An engine must not be released from inside its own configuration
+    /// change notification; holding it here keeps that from ever happening.
+    private var retiredEngine: AVAudioEngine?
+    /// Set on the tap thread the moment voice processing is found silent, so
+    /// no later callback of that capture writes or feeds anything while the
+    /// restart to raw capture is on its way.
+    private var voiceAbandoned = false
     private static let livenessInterval = 2.0
 
     /// Start capturing the mic, encoding AAC into `url` (use a .caf extension
@@ -121,10 +139,13 @@ final class MicRecorder: @unchecked Sendable {
 
     private func observeRouteChanges() {
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        // The engine posts this from its own internal queue and must not be
+        // torn down from inside the handler: only hop to the main queue here.
         routeObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            self?.routeChanged()
+            guard let self else { return }
+            DispatchQueue.main.async { self.routeChanged() }
         }
     }
 
@@ -144,6 +165,7 @@ final class MicRecorder: @unchecked Sendable {
             FileHandle.standardError.write(Data("mic: no input device right now\n".utf8))
             return
         }
+        retiredEngine = engine
         engine = AVAudioEngine()
         observeRouteChanges()
         let input = engine.inputNode
@@ -201,10 +223,12 @@ final class MicRecorder: @unchecked Sendable {
         if let sink = pcm16Sink, let pcm = Self.int16Data(from: buffer) { sink(pcm) }
     }
 
-    /// Seconds since the track's first buffer, and frames written so far.
+    /// Seconds the Mac has been awake since the track's first buffer, and
+    /// frames written so far.
     fileprivate var trackClock: (elapsed: Double, frames: Int)? {
-        guard let first = firstBufferAt else { return nil }
-        return (Date().timeIntervalSince(first), framesWritten)
+        guard let first = firstBufferUptime else { return nil }
+        let now = DispatchTime.now().uptimeNanoseconds
+        return (now > first ? Double(now - first) / 1e9 : 0, framesWritten)
     }
 
     /// Three seconds in, tap callbacks should have delivered ~100k frames. If
@@ -255,6 +279,7 @@ final class MicRecorder: @unchecked Sendable {
         livenessTimer = nil
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
         routeObserver = nil
+        retiredEngine = nil
         forceDefaultDevice = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
@@ -387,6 +412,7 @@ final class MicRecorder: @unchecked Sendable {
             livenessFrames = 0
             livenessPeak = 0
             livenessSettled = false
+            voiceAbandoned = false
             heldForSink = []
             installVoiceTap(on: input, format: monoFormat)
         } else {
@@ -417,7 +443,7 @@ final class MicRecorder: @unchecked Sendable {
     private func installVoiceTap(on input: AVAudioInputNode, format: AVAudioFormat) {
         let checkFrames = Int(format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self, let file = self.file else { return }
+            guard let self, !self.voiceAbandoned, let file = self.file else { return }
             if self.firstBufferAt == nil { self.firstBufferAt = Date() }
 
             if !self.livenessSettled {
@@ -431,6 +457,7 @@ final class MicRecorder: @unchecked Sendable {
                 if self.livenessFrames >= checkFrames {
                     self.livenessSettled = true
                     if self.livenessPeak == 0 {
+                        self.voiceAbandoned = true
                         DispatchQueue.main.async { self.fallBackToRaw() }
                         return
                     }
