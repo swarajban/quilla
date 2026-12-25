@@ -50,7 +50,8 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         installMenus()
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(requestedOpen(_:)), name: Self.reopen, object: nil)
-        if !background { showLibrary() }
+        if !background && !MacPermissions.launchedAtLogin { showLibrary() }
+        FirstRunWindow.didLaunch()
     }
 
     @objc private func requestedOpen(_ notification: Notification) { showLibrary() }
