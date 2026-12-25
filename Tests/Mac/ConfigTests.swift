@@ -207,6 +207,26 @@ private final class ConfigFixture {
         #expect(try Data(contentsOf: first) == broken)
     }
 
+    @Test func aCopiedDirectoryDescriptorDoesNotBlockTheNextSettingsSave() throws {
+        let fixture = try ConfigFixture()
+        for fail in [false, true] {
+            var inherited: Int32 = -1
+            defer { if inherited >= 0 { close(inherited) } }
+            do {
+                try SettingsFile.withDirectoryLock(at: fixture.root) { directory in
+                    inherited = dup(directory)
+                    try #require(inherited >= 0)
+                    #expect(throws: SettingsError.conflict) {
+                        try SettingsFile(url: fixture.url).write(["meeting_detect": true])
+                    }
+                    if fail { throw SettingsError.file }
+                }
+            } catch SettingsError.file where fail {}
+            try SettingsFile(url: fixture.url).write(["meeting_detect": fail])
+            #expect(fixture.snapshot.meetingDetect == fail)
+        }
+    }
+
     @Test func savingKeepsUnrelatedSettingsBackups() throws {
         let fixture = try ConfigFixture()
         let backup = fixture.root.appendingPathComponent(".settings-backup")
