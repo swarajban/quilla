@@ -3,7 +3,7 @@ import Foundation
 /// Small optional files beside a recording. They are additive: meta.json,
 /// transcripts and summaries are never rewritten to hold what lives here.
 enum MeetingSidecar {
-    /// The user's own overrides: `{"title": String, "pinned": Bool}`.
+    /// The user's own overrides: `{"title": String, "pinned": Bool, "done": [String]}`.
     static let user = "user.json"
     /// Calendar context: read here only for its top-level `title`.
     static let context = "context.json"
@@ -46,15 +46,22 @@ struct MeetingUserData: Equatable, Sendable {
 
     var title: String?
     var pinned = false
+    /// Action items the user ticked off, by `ActionItem.key`.
+    var done: Set<String> = []
 
-    init(title: String? = nil, pinned: Bool = false) {
+    init(title: String? = nil, pinned: Bool = false, done: Set<String> = []) {
         self.title = title.flatMap(MeetingTitle.clean)
         self.pinned = pinned
+        self.done = done
+    }
+
+    private init(_ json: [String: Any]) {
+        self.init(title: json["title"] as? String, pinned: json["pinned"] as? Bool == true,
+                  done: Set((json["done"] as? [Any] ?? []).compactMap { $0 as? String }))
     }
 
     static func read(in dir: URL) -> Self {
-        guard let json = MeetingSidecar.object(MeetingSidecar.user, in: dir) else { return Self() }
-        return Self(title: json["title"] as? String, pinned: json["pinned"] as? Bool == true)
+        MeetingSidecar.object(MeetingSidecar.user, in: dir).map(Self.init) ?? Self()
     }
 
     /// Apply a change the user asked for. Keys this build does not know are
@@ -67,13 +74,14 @@ struct MeetingUserData: Equatable, Sendable {
         let found = MeetingSidecar.object(MeetingSidecar.user, in: dir)
         guard found != nil || MeetingSidecar.missing(MeetingSidecar.user, in: dir) else { throw Damaged() }
         var json = found ?? [:]
-        var value = Self(title: json["title"] as? String, pinned: json["pinned"] as? Bool == true)
+        var value = Self(json)
         let before = value
         change(&value)
         value.title = value.title.flatMap(MeetingTitle.clean)
         guard value != before else { return value }
         if let title = value.title { json["title"] = title } else { json.removeValue(forKey: "title") }
         if value.pinned { json["pinned"] = true } else { json.removeValue(forKey: "pinned") }
+        if value.done.isEmpty { json.removeValue(forKey: "done") } else { json["done"] = value.done.sorted() }
         let url = dir.appendingPathComponent(MeetingSidecar.user)
         if json.isEmpty {
             if (try? url.checkResourceIsReachable()) == true { try FileManager.default.removeItem(at: url) }
@@ -105,6 +113,10 @@ enum MeetingTitle {
     /// can come from a model reading untrusted speech); joiners that shape
     /// emoji and scripts are kept.
     static func clean(_ raw: String) -> String? {
+        cleanLine(raw).map { String($0.prefix(limit)) }
+    }
+
+    static func cleanLine(_ raw: String) -> String? {
         var line = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar.properties.generalCategory {
@@ -115,7 +127,7 @@ enum MeetingTitle {
         }
         let words = String(line).split(separator: " ", omittingEmptySubsequences: true)
         let text = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : String(text.prefix(limit))
+        return text.isEmpty ? nil : text
     }
 
     /// A title that outranks the one recorded with the meeting, if any: the
