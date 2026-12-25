@@ -17,6 +17,12 @@ final class RecordingStart {
             cancel()
         }
     }
+
+    /// A click on Start or Cancel acts even when the panel is not the key
+    /// window at that moment, instead of only bringing it forward.
+    private final class Host<Content: View>: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
     private var panel: Panel?
     /// Rows another feature shows under the meeting name, such as a calendar
     /// event to attach. It keeps its own state; the panel only displays it
@@ -41,6 +47,7 @@ final class RecordingStart {
         }
         let options = RecordingPrompt.Options()
         options.mic = InputDevices.selectedUID
+        options.openedWithMic = options.mic
         options.meet = Self.separatesMeetSpeakers
         options.template = RecordingHooks.defaultTemplate()
         let processing = RecordingDisclosure.text(
@@ -66,13 +73,20 @@ final class RecordingStart {
         panel.titlebarAppearsTransparent = true
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        let view = NSHostingView(rootView: prompt)
+        let view = Host(rootView: prompt)
         panel.contentView = view
         panel.setContentSize(view.fittingSize)
         panel.center()
         self.panel = panel
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        // A menu that asked for the panel can hand the keyboard back to the
+        // window that had it as it closes; take it again once it has.
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.panel === panel, !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+            }
+        }
     }
 
     func close() {
@@ -88,6 +102,8 @@ struct RecordingPrompt: View {
     @Observable final class Options {
         var name = ""
         var mic: String?
+        /// The microphone selected when the panel opened.
+        var openedWithMic: String?
         var meet = false
         var template: String?
     }
