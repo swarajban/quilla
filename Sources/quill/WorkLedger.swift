@@ -136,5 +136,6 @@ extension LibrarySync.Tracking {
     /// Uploads this install started are retried after a relaunch.
     static let ledger = Self(
         pending: { WorkLedger.begin(.sync, for: $0) },
-        settled: { WorkLedger.finish(.sync, for: $0) })
+        settled: { WorkLedger.finish(.sync, for: $0) },
+        title: { MeetingTitle.sidecar(in: $0)?.text })
 }

@@ -56,6 +56,13 @@ actor TranscriptionCoordinator {
         statusHandler = handler
     }
 
+    /// The user renamed a meeting: pass the displayed title to the library
+    /// if, and only if, that meeting is already uploaded there.
+    func titleChanged(_ dir: URL, to title: String) async {
+        guard !EngineAccess.browseOnly else { return }
+        await library.rename(dir, to: title)
+    }
+
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
         guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try await library.saveMeetSpeakers(edits, in: dir)
@@ -257,9 +264,12 @@ actor TranscriptionCoordinator {
             // One bad track (empty, truncated) shouldn't cost us the other's
             // transcript — log it and keep going.
             let segments: [TranscriptSegment]
+            // A stream that ran to its end covers the whole track, words or
+            // not: a silent side (the system track of an in-person meeting)
+            // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
                meta.revision == nil || entry.finished,
-               !entry.words.isEmpty || !entry.gaps.isEmpty {
+               entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
                 var trackSegments = Segmentizer.segments(from: entry.words)
