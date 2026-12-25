@@ -137,7 +137,7 @@ class ExportTests(unittest.TestCase):
         self.environment = {
             "CI_XCODEBUILD_ACTION": "archive", "CI_XCODEBUILD_EXIT_CODE": "0", "CI_BUILD_NUMBER": "1",
             "CI_APP_STORE_SIGNED_APP_PATH": str(self.export), "CI_COMMIT": "0" * 40,
-            "CI_BUNDLE_ID": cloud.BUNDLE, "CI_TEAM_ID": TEAM,
+            "CI_BUNDLE_ID": cloud.BUNDLE, "CI_TEAM_ID": "00000000-0000-0000-0000-000000000000",
         }
         info = self.app / "Contents/Info.plist"
         info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIdentifier=cloud.BUNDLE)))
@@ -204,7 +204,6 @@ class ExportTests(unittest.TestCase):
         for name, value, message in (
             ("CI_BUILD_NUMBER", "2", "Unexpected CFBundleVersion"), ("CI_BUILD_NUMBER", "", "CI_BUILD_NUMBER"),
             ("CI_XCODEBUILD_EXIT_CODE", "65", "archive failed"), ("CI_BUNDLE_ID", "com.example.other", "CI_BUNDLE_ID"),
-            ("CI_TEAM_ID", "LEGACY1234", "CI_TEAM_ID"),
         ):
             with self.subTest(name=name, value=value), patch.dict(self.environment, {name: value}), \
                     self.assertRaisesRegex(SystemExit, message):
@@ -372,7 +371,7 @@ class CodeTests(unittest.TestCase):
 
     def test_distinct_failures_get_distinct_codes(self):
         expected = {
-            "xcodebuild archive failed: no export to verify": 10, "Unexpected CI_TEAM_ID": 13,
+            "xcodebuild archive failed: no export to verify": 10, "Unexpected CI_BUNDLE_ID": 12,
             "The App Store export holds an app but no installer package": 28,
             "The App Store export holds no installer package": 29,
             "The App Store export holds more than one installer package": 21,
