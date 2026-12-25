@@ -327,6 +327,15 @@ final class MeetingLibrary {
         }
     }
 
+    func rankedFolders(for words: String, limit: Int) async -> [String]? {
+        guard let index else { return nil }
+        await indexTask?.value
+        guard !Task.isCancelled, await index.populated,
+              let hits = try? await index.passages(words, any: true, limit: limit) else { return nil }
+        var seen = Set<String>()
+        return hits.map(\.folder).filter { seen.insert($0).inserted }
+    }
+
     func search() {
         searchTask?.cancel()
         let term = term

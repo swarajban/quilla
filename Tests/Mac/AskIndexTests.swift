@@ -37,11 +37,8 @@ import Testing
     }
     library.refresh()
     try await eventually { !library.loading && library.meetings.count == 48 }
-    // The library fills its index in the background; wait until a fresh handle can find the one matching meeting.
-    try await eventually {
-        guard let index = LibraryIndex(at: location) else { return false }
-        return ((try? await index.passages("lighthouse", in: nil, any: true, limit: 5)) ?? []).count == 1
-    }
+    let folder = try #require(needle).lastPathComponent
+    #expect(await library.rankedFolders(for: "lighthouse", limit: 5) == [folder])
 
     let center = AskCenter.shared(for: library)
     let script = AskScript(.reply("Forty thousand [M1.T1]."))
@@ -52,7 +49,7 @@ import Testing
     thread.ask("What is the heron budget for the lighthouse repair?")
     try await eventually { if case .confirming = thread.phase { true } else { false } }
     guard case .confirming(let disclosure) = thread.phase else { return }
-    #expect(disclosure.searched == 48 && disclosure.sources.map(\.folder) == [try #require(needle).lastPathComponent])
+    #expect(disclosure.searched == 48 && disclosure.sources.map(\.folder) == [folder])
     thread.confirm()
     try await eventually { thread.chat.exchanges.count == 1 }
     #expect(script.sent.count == 1 && script.everything.contains("forty thousand") && !script.everything.contains("catering"))
