@@ -54,10 +54,10 @@ export function createApp(library, env, request = fetch) {
   app.post("/owner/login", smallJson, access.login);
   app.post("/owner/logout", access.logout);
   app.use("/owner", (req, res, next) => access.signedIn(req) ? next() : res.sendStatus(401));
-  function listMeetings(req, res) {
+  async function listMeetings(req, res) {
     const args = search.safeParse(req.body);
     if (!args.success) return res.sendStatus(400);
-    res.json(library.list(args.data));
+    res.json(await library.search(args.data));
   }
   function readMeeting(req, res) {
     const args = read.safeParse(req.body);

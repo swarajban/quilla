@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { searchTerms } from "../assets/search.js";
+import { listing } from "./listing.js";
+import { searchQueue } from "./search.js";
 
 export const meetingId = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
 const text = z.string().refine(value => !value.includes("\0") && value.isWellFormed());
@@ -37,14 +38,14 @@ export const query = text.trim().max(200);
 export function openLibrary(path) {
   const db = new DatabaseSync(path);
   try {
-    return initialize(db);
+    return initialize(db, path);
   } catch (error) {
     db.close();
     throw error;
   }
 }
 
-function initialize(db) {
+function initialize(db, path) {
   db.exec(`
     PRAGMA busy_timeout = 3000;
     PRAGMA journal_mode = WAL;
@@ -88,23 +89,8 @@ function initialize(db) {
   const read = db.prepare("SELECT * FROM meetings WHERE id=?");
   const saveDetails = db.prepare("INSERT INTO details (id,notes,actionItems) VALUES (?,?,?)");
   const full = db.prepare("SELECT m.*, d.notes, d.actionItems FROM meetings m LEFT JOIN details d USING(id) WHERE m.id=?");
-  const fields = "m.id, m.title, m.startedAt, m.durationMs, m.source";
-  const order = "ORDER BY m.startedAt DESC, m.id";
-  const where = `m.startedAt >= $from AND m.startedAt < $before AND ($source IS NULL OR m.source=$source)`;
-  const recent = db.prepare(`SELECT ${fields} FROM meetings m WHERE ${where} ${order} LIMIT $limit + 1 OFFSET $offset`);
-  const matches = db.prepare(`
-    WITH hits AS MATERIALIZED (
-      SELECT m.rowid AS rid, ${fields}
-      FROM search JOIN meetings m ON m.rowid=search.rowid
-      WHERE search MATCH $expression AND ${where} ${order} LIMIT $limit + 1 OFFSET $offset
-    )
-    SELECT ${fields},
-      CASE WHEN m.rid IN (SELECT rid FROM hits m ${order} LIMIT $limit)
-        THEN substr(snippet(search,-1,'','','…',20),1,500)
-      END AS excerpt
-    FROM search JOIN hits m ON m.rid=search.rowid
-    WHERE search MATCH $expression ${order}
-  `);
+  const list = listing(db);
+  const queue = path === ":memory:" ? null : searchQueue(path);
 
   return {
     save(id, { notes = null, actionItems = [], ...data }) {
@@ -124,16 +110,11 @@ function initialize(db) {
       if (row) row.actionItems = JSON.parse(row.actionItems ?? "[]");
       return row;
     },
-    list({ query = "", limit, offset, from = "", before = "9999-12-31T24:00:00Z", source = null }) {
-      const params = { from, before, source, limit, offset };
-      const expression = searchTerms(query).map(term => `"${term}"*`).join(" AND ");
-      const rows = !query ? recent.all(params)
-        : expression ? matches.all({ expression, ...params }) : [];
-      return {
-        meetings: rows.slice(0, limit),
-        nextOffset: rows.length > limit ? offset + limit : null,
-      };
+    list,
+    search: args => queue && args.query ? queue.run(args) : list(args),
+    close() {
+      db.close();
+      return queue?.close();
     },
-    close: () => db.close(),
   };
 }
