@@ -6,6 +6,9 @@ struct MarkdownText: View {
     let markdown: String
     /// A leading heading with this title repeats what the surrounding view already says, so it is left out.
     var redundantTitle: String?
+    /// Whether web and mail addresses can be clicked. Off for anything a model wrote, such as a
+    /// summary: its addresses come from what was said in the meeting, so they are shown, not opened.
+    var linking = false
 
     var blocks: [Markdown.Block] {
         let blocks = Markdown.blocks(markdown)
@@ -36,12 +39,12 @@ struct MarkdownText: View {
     @ViewBuilder private func row(_ block: Markdown.Block, first: Bool) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(Self.styled(text))
+            Text(Self.styled(text, linking: linking))
                 .font(Self.heading(level))
                 .padding(.top, first ? 0 : level <= 2 ? 15 : 7)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Text(Self.styled(text))
+            Text(Self.styled(text, linking: linking))
         case .item(let depth, let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 switch marker {
@@ -54,11 +57,11 @@ struct MarkdownText: View {
                         .foregroundStyle(done ? Color.rust : Color.muted)
                         .accessibilityLabel(done ? "Done" : "To do")
                 }
-                Text(Self.styled(text))
+                Text(Self.styled(text, linking: linking))
             }
             .padding(.leading, CGFloat(depth) * 22)
         case .quote(let text):
-            Text(Self.styled(text)).foregroundStyle(Color.muted)
+            Text(Self.styled(text, linking: linking)).foregroundStyle(Color.muted)
                 .padding(.leading, 15)
                 .overlay(alignment: .leading) { Color.rust.opacity(0.45).frame(width: 3) }
         case .code(let text):
@@ -71,7 +74,7 @@ struct MarkdownText: View {
                 ForEach(rows.indices, id: \.self) { line in
                     GridRow {
                         ForEach(rows[line].indices, id: \.self) { cell in
-                            Text(Self.styled(rows[line][cell])).fontWeight(line == 0 ? .semibold : nil)
+                            Text(Self.styled(rows[line][cell], linking: linking)).fontWeight(line == 0 ? .semibold : nil)
                         }
                     }
                     if line == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
@@ -84,7 +87,7 @@ struct MarkdownText: View {
     }
 
     /// Inline Markdown as attributed text that takes its size from the surrounding font.
-    static func styled(_ text: String) -> AttributedString {
+    static func styled(_ text: String, linking: Bool = false) -> AttributedString {
         var result = AttributedString()
         for span in Markdown.inline(text) {
             var part = AttributedString(span.text)
@@ -97,7 +100,7 @@ struct MarkdownText: View {
                 part.backgroundColor = Color.muted.opacity(0.13)
             }
             if !intent.isEmpty { part.inlinePresentationIntent = intent }
-            if let link = span.link { part.link = link }
+            if linking, let link = span.link { part.link = link }
             result += part
         }
         return result

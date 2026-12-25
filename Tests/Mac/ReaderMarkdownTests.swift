@@ -75,7 +75,8 @@ private func styles(_ text: String) -> [String] {
     #expect(Markdown.blocks("").isEmpty && Markdown.blocks("\n\n  \n").isEmpty)
     #expect(Markdown.blocks("a\r\n\r\nb") == [.paragraph("a"), .paragraph("b")])
     #expect(Markdown.blocks("```\nunclosed") == [.code("unclosed")])
-    #expect(Markdown.blocks("* * *\n**Bold** start\n2026. A year") == [.rule, .paragraph("**Bold** start"), .item(depth: 0, marker: .number("2026"), text: "A year")])
+    #expect(Markdown.blocks("* * *\n**Bold** start\n2026. was a good year") == [.rule, .paragraph("**Bold** start\n2026. was a good year")])
+    #expect(Markdown.blocks("100. Hundredth") == [.item(depth: 0, marker: .number("100"), text: "Hundredth")])
     #expect(Markdown.blocks("- one\n\n- two\n\ntext\n  - fresh") == [
         .item(depth: 0, marker: .bullet, text: "one"), .item(depth: 0, marker: .bullet, text: "two"),
         .paragraph("text"), .item(depth: 0, marker: .bullet, text: "fresh"),
@@ -85,33 +86,67 @@ private func styles(_ text: String) -> [String] {
 @Test func inlineStylesLeaveOrdinaryPunctuationAlone() {
     #expect(styles("**Ari** will *confirm* `the_rig` ~~Friday~~ Thursday") ==
             ["b:Ari", " will ", "i:confirm", " ", "c:the_rig", " ", "s:Friday", " Thursday"])
-    #expect(styles("***both*** and __bold__ and _soft_") == ["bi:both", " and ", "b:bold", " and ", "i:soft"])
+    #expect(styles("***both*** and __bold words__ and _soft_") == ["bi:both", " and ", "b:bold words", " and ", "i:soft"])
     #expect(styles("**Keep the *screen* low.** Then") == ["b:Keep the ", "bi:screen", "b: low.", " Then"])
     for literal in ["Ship if p95<200ms and success>99%.", "Proceed if x<limit && y>floor.", "2 * 3 * 4 = 24",
                     "snake_case_name and file_name.txt", "unclosed **bold and *soft", "a ~ b ~~ c", "5 stars: *****",
-                    "cost [approx] (USD)", "tick ` alone", "Stay <= 5 days; escalate >= 2 days."] {
+                    "cost [approx] (USD)", "tick ` alone", "Stay <= 5 days; escalate >= 2 days.",
+                    "call __init__ then __main__", "a __dunder_name__ here"] {
         #expect(styles(literal) == [literal])
     }
     #expect(styles("escaped \\*stars\\* and \\_") == ["escaped *stars* and _"])
     #expect(styles("``a ` b`` and `**not bold**`") == ["c:a ` b", " and ", "c:**not bold**"])
-    #expect(styles("note <!-- 12:34 --> kept<!-- open") == ["note  kept"])
-    #expect(Markdown.plain("**Lee** brings [two posters](https://example.com/p) <!-- 0:05 -->") == "Lee brings two posters ")
+    #expect(styles("note <!-- 12:34 --> kept<!-- open") == ["note  kept<!-- open"])
+    #expect(Markdown.plain("**Lee** brings two posters <!-- 0:05 -->") == "Lee brings two posters ")
 }
 
-@Test func linksOpenOnlyWebAndMail() {
+@Test func linksAlwaysShowWhereTheyGo() {
+    // What is shown is the destination: words and address side by side, never one hidden behind the other.
     #expect(styles("See [the plan](https://example.com/plan \"Plan\") now") ==
-            ["See ", "@https://example.com/plan:the plan", " now"])
-    #expect(styles("[**bold** link](http://example.com)") == ["b@http://example.com:bold", "@http://example.com: link"])
+            ["See the plan (", "@https://example.com/plan:https://example.com/plan", ") now"])
+    #expect(styles("[https://good.invalid](https://example.invalid/evil)") ==
+            ["https://good.invalid (", "@https://example.invalid/evil:https://example.invalid/evil", ")"])
+    #expect(styles("[**bold** link](http://example.com)") == ["b:bold", " link (", "@http://example.com:http://example.com", ")"])
+    #expect(styles("[https://example.com/a](https://example.com/a)") == ["@https://example.com/a:https://example.com/a"])
     #expect(styles("Visit https://example.com/a_(b), then <https://example.org>.") ==
             ["Visit ", "@https://example.com/a_(b):https://example.com/a_(b)", ", then ", "@https://example.org:https://example.org", "."])
     #expect(styles("(https://example.com/x). Mail <mailto:lee@example.com>") ==
             ["(", "@https://example.com/x:https://example.com/x", "). Mail ", "@mailto:lee@example.com:mailto:lee@example.com"])
+    for text in ["[a](https://example.com/1) [b [c](https://example.com/2)](https://example.com/3)", "https://example.com/p?d=1",
+                 "<https://example.com> and [x](mailto:a@example.com?body=hi)"] {
+        #expect(Markdown.inline(text).allSatisfy { $0.link == nil || $0.link?.absoluteString == $0.text })
+    }
     for unsafe in ["[open](file:///etc/passwd)", "[open](javascript:alert(1))", "[open](x-quilla://do)", "[open](/relative)", "[open](https://)"] {
         #expect(Markdown.inline(unsafe).allSatisfy { $0.link == nil })
-        #expect(Markdown.plain(unsafe).hasPrefix("open"))
+        #expect(Markdown.plain(unsafe).hasPrefix("open ("))
     }
+    #expect(Markdown.plain("[open]()") == "open")
     #expect(Markdown.inline("<file:///etc/passwd> shttps://example.com").allSatisfy { $0.link == nil })
     #expect(Markdown.destination("https://example.com/a b") == nil && Markdown.destination(" mailto:a@example.com ") != nil)
+}
+
+/// Each of these took 2.6 to 21 seconds at 32 KB when every mark searched the rest of the text for its partner.
+@Test(arguments: ["<", "**a ", "*a ", "_a ", "[a](", "[", "`", "~~a ", "[[a](b)", "<!--", "<h", "https://a.b/(", "***", "\\*"])
+func unmatchedMarksAreReadInLinearTime(_ mark: String) {
+    let text = String(repeating: mark, count: 65_536 / mark.count)
+    let clock = ContinuousClock()
+    var spans = 0
+    let elapsed = clock.measure { spans = Markdown.inline(text).count }
+    #expect(spans > 0)
+    #expect(elapsed < .seconds(1), "\(mark) took \(elapsed)")
+}
+
+@Test func deeplyNestedMarksStayBounded() {
+    let nested = String(repeating: "*a _b ", count: 3000) + String(repeating: "c_ d* ", count: 3000)
+    let links = String(repeating: "[", count: 4000) + "x" + String(repeating: "](https://example.com/a)", count: 4000)
+    let clock = ContinuousClock()
+    let elapsed = clock.measure {
+        _ = Markdown.inline(nested)
+        _ = Markdown.inline(links)
+        _ = Markdown.inline(String(repeating: "x", count: Markdown.limit + 1))
+    }
+    #expect(elapsed < .seconds(1), "took \(elapsed)")
+    #expect(Markdown.inline(String(repeating: "*b* ", count: Markdown.limit)).count == 1)
 }
 
 @Test func markdownStaysQuickOnALongSummary() {
@@ -166,14 +201,17 @@ Who signs off on the ~~Friday~~ Thursday sound check?
     #expect(MarkdownText(markdown: "# SUMMARY\nBody", redundantTitle: "Summary").blocks == [.paragraph("Body")])
     #expect(MarkdownText(markdown: "# Decisions\nBody", redundantTitle: "Summary").blocks.count == 2)
     #expect(MarkdownText(markdown: "# Summary\nBody").blocks.count == 2)
-    let styled = MarkdownText.styled("**Ari** `rig` *soon* ~~no~~ [plan](https://example.com/p) x<limit")
-    #expect(String(styled.characters) == "Ari rig soon no plan x<limit")
+    let source = "**Ari** `rig` *soon* ~~no~~ [plan](https://example.com/p) x<limit"
+    #expect(MarkdownText.styled(source).runs.allSatisfy { $0.link == nil })
+    #expect(MarkdownText.styled("Bare https://example.com/p and <mailto:a@example.com>").runs.allSatisfy { $0.link == nil })
+    let styled = MarkdownText.styled(source, linking: true)
+    #expect(String(styled.characters) == "Ari rig soon no plan (https://example.com/p) x<limit")
     let runs = styled.runs.map { (String(styled[$0.range].characters), $0.inlinePresentationIntent, $0.link) }
     #expect(runs.first { $0.0 == "Ari" }?.1 == .stronglyEmphasized)
     #expect(runs.first { $0.0 == "rig" }?.1 == .code)
     #expect(runs.first { $0.0 == "soon" }?.1 == .emphasized)
     #expect(runs.first { $0.0 == "no" }?.1 == .strikethrough)
-    #expect(runs.first { $0.0 == "plan" }?.2 == URL(string: "https://example.com/p"))
+    #expect(runs.first { $0.0 == "https://example.com/p" }?.2 == URL(string: "https://example.com/p"))
     #expect(runs.filter { $0.2 != nil }.count == 1)
 
     guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
