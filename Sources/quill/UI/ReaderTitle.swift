@@ -11,6 +11,7 @@ struct ReaderTitle: View {
     @State private var draft: String
     @State private var hovered = false
     @FocusState private var focused: Bool
+    @FocusState private var pencil: Bool
 
     init(library: MeetingLibrary, meeting: LocalMeeting, editable: Bool, editing: Bool = false) {
         self.library = library
@@ -41,6 +42,7 @@ struct ReaderTitle: View {
                         if draft.count > MeetingTitle.limit { draft = String(draft.prefix(MeetingTitle.limit)) }
                     }
                     .onAppear { focused = true }
+                    .onDisappear { finish(saving: true) }
                     .accessibilityLabel("Meeting title")
                     .overlay(alignment: .bottom) { Color.rust.opacity(0.55).frame(height: 1.5).offset(y: 3) }
                 Text("Return saves, Esc cancels. Leave it empty to use the automatic title. The folder keeps its name.")
@@ -60,7 +62,8 @@ struct ReaderTitle: View {
                                 .frame(width: 28, height: 28).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).pointingHand().foregroundStyle(Color.muted)
-                        .opacity(hovered ? 1 : 0)
+                        .focused($pencil)
+                        .opacity(hovered || pencil ? 1 : 0.35)
                         .help("Rename this meeting").accessibilityLabel("Rename meeting")
                         .padding(.bottom, 5)
                     }
