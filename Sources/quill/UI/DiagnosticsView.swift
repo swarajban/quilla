@@ -67,12 +67,19 @@ final class DiagnosticsModel {
         let mine = run
         copied = false
         var facts = await gather()
-        guard mine == run else { return }
+        guard mine == run, !Task.isCancelled else { return }
         current = Diagnostics(facts)
+        guard facts.recordings.usable else { return }
         let usage = self.usage
-        let measured = await Task.detached { usage() }.value
-        guard mine == run else { return }
-        facts.storage = measured.storage ?? DiagnosticFacts.Storage(meetings: 0, bytes: 0)
+        let scan = Task.detached(priority: .utility) { usage() }
+        let measured = await withTaskCancellationHandler {
+            await scan.value
+        } onCancel: {
+            scan.cancel()
+        }
+        guard mine == run, !Task.isCancelled else { return }
+        facts.storage = measured.storage
+        facts.storageUnavailable = measured.storage == nil
         facts.syncStatus = measured.sync
         current = Diagnostics(facts)
     }
@@ -87,9 +94,10 @@ final class DiagnosticsModel {
 struct DiagnosticsView: View {
     let model: DiagnosticsModel
     let open: @MainActor (Diagnostics.Fix) -> Void
+    @State private var revision = 0
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 19) {
             if let diagnostics = model.current {
                 Label(Self.verdict(diagnostics.needsAttention),
                       systemImage: diagnostics.needsAttention == 0 ? "checkmark.seal" : "exclamationmark.triangle")
@@ -103,7 +111,7 @@ struct DiagnosticsView: View {
                 }
                 HStack(spacing: 12) {
                     Button("Copy Report") { model.copy() }.pointingHand()
-                    Button("Check Again") { Task { await model.refresh() } }.pointingHand()
+                    Button("Check Again") { revision += 1 }.pointingHand()
                     if model.copied {
                         Label("Copied", systemImage: "checkmark").font(.callout).foregroundStyle(Color.sage)
                     }
@@ -114,7 +122,7 @@ struct DiagnosticsView: View {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking")
             }
         }
-        .task { await model.refresh() }
+        .task(id: revision) { await model.refresh() }
     }
 
     static func verdict(_ count: Int) -> String {
