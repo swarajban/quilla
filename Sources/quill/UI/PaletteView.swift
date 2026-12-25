@@ -68,7 +68,11 @@ struct PaletteView: View {
             }
             .frame(height: min(392, height))
             .onChange(of: palette.highlighted) {
-                if palette.items.indices.contains(palette.highlighted) { proxy.scrollTo(palette.items[palette.highlighted].id) }
+                guard palette.items.indices.contains(palette.highlighted) else { return }
+                let item = palette.items[palette.highlighted]
+                proxy.scrollTo(item.id)
+                // Focus stays in the field while the arrows move, so say what Return would now run.
+                AccessibilityNotification.Announcement(item.kind == .action ? item.title : "Meeting, \(item.title)").post()
             }
         }
     }
