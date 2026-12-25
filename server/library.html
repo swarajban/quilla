@@ -40,7 +40,7 @@
       </div>
     </header>
     <nav aria-label="Meetings">
-      <div id="results"></div>
+      <div id="results" aria-busy="true"></div>
       <button id="more" hidden>Load more</button>
       <p id="status" role="status">Loading meetings…</p>
       <button id="retry-list" hidden>Try again</button>
@@ -106,6 +106,7 @@
         <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
         <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
       </div>
+      <div id="meeting-details"></div>
       <section id="notes" aria-label="Summary"></section>
       <section id="words" aria-label="Transcript"></section>
     </article>

@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t, firstTranscript = transcript) {
+async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -47,6 +47,7 @@ async function fixture(t, firstTranscript = transcript) {
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
       summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
+      ...(i ? {} : firstDetails),
     });
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
@@ -67,6 +68,25 @@ async function fixture(t, firstTranscript = transcript) {
 }
 
 if (process.env.BENCH) {
+  test("open a private link on a delayed connection", async t => {
+    const page = await fixture(t);
+    await page.click("#results a");
+    await page.waitForURL(/#/);
+    for (const path of ["list", "read"]) {
+      await page.route(`**/owner/${path}`, async route => {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        await route.continue();
+      });
+    }
+    const times = [];
+    for (let i = 0; i < 7; i++) {
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector("article").hidden);
+      times.push(await page.evaluate(() => Math.round(performance.now())));
+    }
+    t.diagnostic(`Navigation to visible article (ms): ${times.join(", ")}; median ${times.sort((a, b) => a - b)[3]}`);
+  });
+
   for (const count of [5000, 15000]) {
     test(`open ${count} turns`, async t => {
       const text = Array.from({ length: count }, (_, i) =>
@@ -151,6 +171,71 @@ test("keyboard activation enters the reader, including reopening the active row"
   }
 });
 
+test("links open independently of the list and survive list retries and resizing", async t => {
+  const page = await fixture(t);
+  await page.locator("#results a").nth(2).click();
+  await page.waitForURL(/#/);
+  await page.locator("h1", { hasText: titles[2] }).waitFor();
+  const list = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/owner/list", async route => {
+    await list.promise;
+    await route.abort();
+  }, { times: 1 });
+  await page.route("**/owner/read", async route => {
+    reads++;
+    await read.promise;
+    await route.continue();
+  });
+  await page.reload();
+  await page.waitForSelector('#reader[aria-busy="true"]');
+  await render(page, "opening");
+  read.resolve();
+  await page.waitForSelector("#notes");
+  assert.equal(await page.textContent("h1"), titles[2]);
+  await page.click("#transcript");
+  list.resolve();
+  await page.click("#retry-list");
+  await page.waitForSelector('#results [aria-current="true"]');
+  assert.equal(await page.textContent('#results [aria-current="true"] strong'), titles[2]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector(".back");
+  await render(page, "resized");
+  assert.equal(await page.isVisible("#words"), true);
+  assert.equal(reads, 1);
+});
+
+test("search overload honors Retry-After and defers only the latest query", async t => {
+  const page = await fixture(t);
+  const sent = [];
+  let busy;
+  await page.route("**/owner/list", route => {
+    sent.push(route.request().postDataJSON().query);
+    if (sent.length > 1) return route.continue();
+    busy = performance.now();
+    return route.fulfill({ status: 503, headers: { "Retry-After": "1" } });
+  });
+  await page.fill("#query", "paper");
+  await page.getByText("Library busy. Try again shortly.").waitFor();
+  await page.click("#retry-list");
+  await page.fill("#query", "walkthrough");
+  await page.waitForSelector("#results a");
+  assert.ok(performance.now() - busy >= 950);
+  assert.deepEqual(sent, ["paper", "walkthrough"]);
+  assert.equal(await page.textContent("#results strong"), titles[3]);
+});
+
+test("a link to a removed meeting explains the missing copy and keeps the library reachable", async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${page.url()}#${randomUUID()}`);
+  await page.getByText("This meeting is no longer in your library.").waitFor();
+  assert.equal(await page.isVisible("#retry-read"), false);
+  await page.click(".back");
+  await page.waitForSelector("#results a");
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -166,6 +251,52 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("read and copy only uploaded actions and notes, independently of the summary", async t => {
+  const page = await fixture(t, transcript, {
+    actionItems: [
+      { text: "Send the revised proof to the printer.", owner: "You", due: "Thursday" },
+      { text: "Bring both paper samples to the studio.", owner: "Studio", due: "Friday" },
+      { text: "Confirm the foldout dimensions." },
+    ],
+    notes: "Look at the linen stock again. <!-- 0:05 -->\nCheck the margin on page 16.",
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details");
+  await page.getByText("Copy action items").click();
+  await page.getByText("Action items copied").waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /printer\. \(You · Due Thursday\)/);
+  await page.getByText("Copy notes").click();
+  await page.getByText("Notes copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Look at the linen stock again.\nCheck the margin on page 16.");
+  await page.click("#copy");
+  await page.getByText("Summary copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), summary);
+  await page.reload();
+  await page.waitForSelector("#notes");
+  await page.click("#results a");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector("#notes");
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details-phone");
+  await page.click(".back");
+  await page.locator("#results a").nth(1).click();
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#meeting-details details").count(), 0);
+});
+
+test("details without a summary or transcript are visible and treated as text", async t => {
+  const page = await fixture(t, "", {
+    summary: null, notes: "<img src='/invalid'>", actionItems: [{ text: "<b>Proof</b>", owner: "<svg>" }],
+  });
+  await page.waitForSelector("#meeting-details p");
+  assert.equal(await page.locator("#meeting-details details[open]").count(), 2);
+  assert.equal(await page.locator("#meeting-details img, #meeting-details b, #meeting-details svg").count(), 0);
+  assert.equal(await page.textContent("#meeting-details p"), "<img src='/invalid'>");
 });
 
 test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
