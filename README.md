@@ -469,7 +469,14 @@ A recording with next to nothing in it is not sent anywhere. A meeting too
 long for one request (roughly four hours of speech) is read in parts and the
 parts are combined, which costs one request per part plus one.
 
-**Templates.** Besides the general summary there are templates for a 1:1,
+**Meeting notes.** With summaries on, the summary provider receives your
+transcript and any meeting notes. The summary builds on the points you
+wrote down, using the transcript around each timestamp. Long notes are
+cut at a line boundary for each request. Quilla never edits `notes.md`
+to write a summary.
+
+**Templates.** Set a default in Settings → Summaries or pick another
+when starting a meeting. Besides the general summary there are templates for a 1:1,
 a standup, an interview, a customer call and a brainstorm. Your own are
 plain files in `~/.config/quill/templates/`: an optional first line
 `# Name`, an optional `> one line description`, then which sections you
@@ -477,8 +484,9 @@ want, in your own words. The grounding rules, the title and the action item
 format are added around it. A file named `general.md` replaces the default.
 
 **Writing a new summary for one meeting** (after a failure, or with another
-template) is always an explicit action on that meeting. It runs only with
-the provider that recording was pinned to, never re-transcribes, and keeps
+template) is always an explicit action on that meeting. It uses the pinned
+provider, or requires per-meeting consent for the provider on older recordings
+without a pin. It never re-transcribes and keeps
 the summary it replaces as `summary.previous.md` (an older previous one is
 kept as `summary.previous-<time>.md`). A recording made with summaries off
 or as record-only is never sent.
@@ -489,7 +497,10 @@ request. It is written for new summaries only; meetings recorded earlier are
 never re-summarized on their own. The exact prompts are pinned in
 `Tests/Fixtures/Summaries/`, and `swift test --filter Summary` runs the whole
 pipeline against synthetic meetings and a scripted provider, without a key
-and without a network.
+and without a network. To judge real output with your own key,
+`quill summary-eval --sample customer --send` sends one invented sample
+meeting (never a recording) and prints what came back; without `--send` it
+only prints what would be sent. See [docs/summaries.md](docs/summaries.md).
 
 ## Dictation
 

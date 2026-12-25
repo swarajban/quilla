@@ -90,7 +90,7 @@ struct FirstRunView: View {
             point("waveform", "Two tracks, one meeting",
                   "Quilla records your microphone separately from the call so it can tell your voice from the other speakers.")
             point("lock.shield", "You choose what leaves this Mac",
-                  "Audio goes only to the transcription provider you pick, transcripts only to the summary provider you pick. Or keep everything here.")
+                  "Audio goes only to the transcription provider you pick, transcripts and meeting notes only to the summary provider you pick. Or keep everything here.")
             point("folder", "Plain files",
                   "Each meeting is a folder of audio, transcript and summary you can read without Quilla.")
             if model.sandboxed {

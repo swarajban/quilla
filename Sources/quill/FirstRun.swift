@@ -114,11 +114,11 @@ struct ProcessingChoice: Equatable {
         case (.parakeet, .off):
             return "Nothing leaves this Mac. Audio is transcribed here."
         case (.parakeet, let summary):
-            return "Audio is transcribed on this Mac. The transcript goes to \(summary == .anthropic ? "Anthropic" : "xAI") for a summary."
+            return "Audio is transcribed on this Mac. The transcript goes to \(summary == .anthropic ? "Anthropic" : "xAI") for a summary, along with any meeting notes."
         case (.xai, .off):
             return "Audio goes to xAI for transcription. Nothing else is sent."
         case (.xai, let summary):
-            return "Audio goes to xAI for transcription. The transcript goes to \(summary == .anthropic ? "Anthropic" : "xAI") for a summary."
+            return "Audio goes to xAI for transcription. The transcript goes to \(summary == .anthropic ? "Anthropic" : "xAI") for a summary, along with any meeting notes."
         }
     }
 }

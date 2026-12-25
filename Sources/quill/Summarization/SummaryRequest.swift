@@ -38,6 +38,7 @@ struct SummaryRequest: Sendable {
         var request = Self(transcript: transcript, destination: destination, model: model)
         request.customPrompt = Config.summaryPrompt()
         request.template = SummaryTemplates.resolve(for: dir)
+        request.notes = MeetingNotes.read(in: dir)?.prompt
         request.context = Summarizer.context?(dir)
         if let meta, let json = try? JSONSerialization.jsonObject(with: meta) as? [String: Any],
            let started = json["started"] as? String {
