@@ -18,6 +18,18 @@ import Testing
     for _ in 0..<200 where library.selected?.id != dir { try await Task.sleep(for: .milliseconds(25)) }
     let before = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
     let automatic = try #require(library.selected?.title)
+    library.renaming = dir
+    library.beginReaderRename(dir)
+    #expect(library.renaming == nil && library.readerRename == dir)
+    library.renaming = dir
+    #expect(library.readerRename == nil && library.renaming == dir)
+    library.renaming = nil
+    library.beginReaderRename(dir)
+    library.endReaderRename(fixture.root)
+    #expect(library.readerRename == dir)
+    library.endReaderRename(dir)
+    #expect(library.readerRename == nil)
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("user.json").path))
     library.rename(dir, to: try #require(ReaderTitle.change(from: automatic, to: " Opening night plan ")))
     #expect(library.selected?.title == "Opening night plan" && dir.lastPathComponent.hasSuffix("courtyard-cinema-planning"))
     #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("user.json").path))

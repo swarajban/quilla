@@ -477,7 +477,7 @@ private struct RenameField: View {
                 if title.count > MeetingTitle.limit { title = String(title.prefix(MeetingTitle.limit)) }
             }
             .onDisappear {
-                if !cancelled, title != original { library.rename(meeting.id, to: title) }
+                if !cancelled, library.readerRename != meeting.id, title != original { library.rename(meeting.id, to: title) }
             }
             .accessibilityLabel("Meeting title")
             .help("Clear the title to go back to the automatic one")

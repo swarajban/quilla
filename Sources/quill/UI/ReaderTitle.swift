@@ -38,6 +38,9 @@ struct ReaderTitle: View {
                     .onSubmit { finish(saving: true) }
                     .onExitCommand { finish(saving: false) }
                     .onChange(of: focused) { if !focused { finish(saving: true) } }
+                    .onChange(of: library.renaming) {
+                        if library.renaming != nil { finish(saving: false) }
+                    }
                     .onChange(of: draft) {
                         if draft.count > MeetingTitle.limit { draft = String(draft.prefix(MeetingTitle.limit)) }
                     }
@@ -74,6 +77,7 @@ struct ReaderTitle: View {
     }
 
     private func begin() {
+        library.beginReaderRename(meeting.id)
         draft = meeting.title
         editing = true
     }
@@ -82,6 +86,8 @@ struct ReaderTitle: View {
         guard editing else { return }
         editing = false
         hovered = false
+        guard library.readerRename == meeting.id else { return }
+        library.endReaderRename(meeting.id)
         if saving, let title = Self.change(from: meeting.title, to: draft) { library.rename(meeting.id, to: title) }
     }
 }
