@@ -31,10 +31,9 @@ private struct RecordedMeeting {
         try SummaryRegeneration.plan(for: dir, current: current, model: { _ in "synthetic-model" }, hasKey: { _ in key })
     }
 
-    func run(_ plan: SummaryRegeneration.Plan, template: SummaryTemplate? = nil, consented: Bool = false,
-             current: SummaryDestination = .xai,
+    func run(_ plan: SummaryRegeneration.Plan, template: SummaryTemplate? = nil, current: SummaryDestination = .xai,
              generate: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output) async -> SummaryRun.Result {
-        await SummaryRegeneration.run(in: dir, template: template, plan: plan, consented: consented, current: current,
+        await SummaryRegeneration.run(in: dir, template: template, plan: plan, current: current,
                                       model: { _ in "synthetic-model" }, hasKey: { _ in true }, generate: generate)
     }
 
@@ -64,19 +63,27 @@ struct SummaryRegenerationTests {
     }
 
     @Test func aMeetingIsOnlyEverSentWhereItsRecordingAllows() throws {
-        #expect(refusal(try RecordedMeeting(policy: "recordOnly", summary: "disabled")) == .recordOnly)
-        #expect(refusal(try RecordedMeeting(summary: "disabled")) == .recordedWithoutSummaries)
+        #expect(refusal(try RecordedMeeting(policy: "recordOnly", summary: "disabled")) == .policy(.recordOnly))
+        #expect(refusal(try RecordedMeeting(policy: "recordOnly", summary: "xai")) == .policy(.recordOnly))
+        #expect(refusal(try RecordedMeeting(summary: "disabled")) == .policy(.summariesOff))
+        #expect(refusal(try RecordedMeeting(summary: "anthropic")) == .policy(.pinned(to: "anthropic")))
+        #expect(refusal(try RecordedMeeting(summary: "xai"), current: .anthropic) == .policy(.pinned(to: "xai")))
         // A pin that is there but cannot be read is a pin that cannot be honoured, never "no pin".
-        #expect(refusal(try RecordedMeeting(summary: "somewhere-else")) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(pin: NSNull())) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(pin: 7)) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(pin: ["xai"])) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(pin: "")) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(policy: "parakeet", pin: NSNull())) == .pinUnreadable)
-        #expect(refusal(try RecordedMeeting(summary: "anthropic")) == .provider(recorded: .anthropic, current: .xai))
-        #expect(refusal(try RecordedMeeting(summary: "xai"), current: .anthropic) == .provider(recorded: .xai, current: .anthropic))
+        #expect(refusal(try RecordedMeeting(summary: "somewhere-else")) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(pin: NSNull())) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(pin: 7)) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(pin: ["xai"])) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(pin: "")) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(policy: "parakeet", pin: NSNull())) == .policy(.unreadable))
+        #expect(refusal(try RecordedMeeting(policy: "somewhere-else", summary: "xai")) == .policy(.unreadable))
+
+        // Summaries off in Settings: a meeting that could be sent says that; one that never could says why.
         #expect(refusal(try RecordedMeeting(), current: .disabled) == .summariesOff)
+        #expect(refusal(try RecordedMeeting(summary: "anthropic"), current: .disabled) == .summariesOff)
         #expect(refusal(try RecordedMeeting(summary: nil, revision: nil), current: .disabled) == .summariesOff)
+        #expect(refusal(try RecordedMeeting(summary: "disabled"), current: .disabled) == .policy(.summariesOff))
+        #expect(refusal(try RecordedMeeting(policy: "recordOnly", summary: "xai"), current: .disabled) == .policy(.recordOnly))
+
         #expect(refusal(try RecordedMeeting(), key: false) == .noKey(.xai))
         #expect(refusal(try RecordedMeeting(segments: nil)) == .noTranscript)
         #expect(refusal(try RecordedMeeting(segments: [])) == .noTranscript)
@@ -84,11 +91,23 @@ struct SummaryRegenerationTests {
 
         let missing = try RecordedMeeting()
         try FileManager.default.removeItem(at: missing.dir.appendingPathComponent("meta.json"))
-        #expect(refusal(missing) == .unreadable)
+        #expect(refusal(missing) == .policy(.unreadable))
 
         let recording = try RecordedMeeting()
         try Data("{".utf8).write(to: recording.dir.appendingPathComponent("capture.json"))
-        #expect(refusal(recording) == .recording)
+        #expect(refusal(recording) == .policy(.interrupted))
+
+        // The meeting being recorded right now is never a candidate.
+        let live = try RecordedMeeting()
+        ActiveCaptures.begin(live.dir)
+        defer { ActiveCaptures.end(live.dir) }
+        #expect((try? live.plan()) == nil)
+        do {
+            _ = try live.plan()
+        } catch {
+            #expect(error == .policy(.recording))
+        }
+        live.remove()
 
         // A transcript from an earlier revision of the recording is not this meeting's transcript.
         let stale = try RecordedMeeting()
@@ -97,19 +116,19 @@ struct SummaryRegenerationTests {
         try transcript.write(to: stale.dir)
         #expect(refusal(stale) == .noTranscript)
 
-        for refusal in [SummaryRegeneration.Refusal.unreadable, .recording, .noTranscript, .recordOnly, .recordedWithoutSummaries,
-                        .pinUnreadable, .consentNeeded(.xai), .summariesOff, .provider(recorded: .anthropic, current: .xai), .noKey(.anthropic)] {
+        for refusal in [SummaryRegeneration.Refusal.policy(.unreadable), .policy(.pinned(to: "anthropic")), .noTranscript,
+                        .summariesOff, .noKey(.anthropic), .browseOnly] {
             #expect(refusal.errorDescription?.isEmpty == false)
         }
-        #expect(SummaryRegeneration.Refusal.provider(recorded: .anthropic, current: .xai).errorDescription
-            == "This meeting’s summaries go to Anthropic, and Settings now uses xAI. Switch back to Anthropic to write a new summary.")
+        #expect(SummaryRegeneration.Refusal.noKey(.anthropic).errorDescription == "No API key for Anthropic. Add one in Settings.")
     }
 
     @Test func thePlanSaysWhereTheTranscriptGoesBeforeAnythingIsSent() throws {
         let pinned = try RecordedMeeting(summary: "anthropic")
         defer { pinned.remove() }
         let plan = try pinned.plan(current: .anthropic)
-        #expect(plan == .init(destination: .anthropic, model: "synthetic-model", pinned: true, replaces: false, revision: pinned.revision))
+        #expect(plan == .init(destination: .anthropic, model: "synthetic-model", pinned: true, consent: nil, replaces: false,
+                              revision: pinned.revision))
         #expect(plan.confirmation == "Sends this meeting’s transcript to Anthropic (synthetic-model).")
         try pinned.write("## Summary\nOld.")
         #expect(try pinned.plan(current: .anthropic).confirmation
@@ -120,7 +139,7 @@ struct SummaryRegenerationTests {
         let legacy = try RecordedMeeting(policy: nil, summary: nil, revision: nil)
         defer { legacy.remove() }
         let old = try legacy.plan(current: .xai)
-        #expect(old.destination == .xai && !old.pinned && old.revision == nil)
+        #expect(old.destination == .xai && !old.pinned && old.revision == nil && old.consent != nil)
     }
 
     @Test func aMeetingWithNoRecordedProviderIsSentOnlyAfterThePersonConfirmedThisProvider() async throws {
@@ -133,19 +152,26 @@ struct SummaryRegenerationTests {
                 return .init(text: "## Summary\nFirst.", provider: "xai", model: "synthetic-model")
             }
             let plan = try legacy.plan()
-            #expect(!plan.pinned)
+            let ask = try #require(plan.consent)
+            #expect(!plan.pinned && ask == MeetingPolicy.Ask(dir: legacy.dir, kind: .text, provider: "xai"))
+            #expect(plan.confirmation == "Sends this meeting’s transcript to xAI (synthetic-model).")
 
             var result = await legacy.run(plan, generate: generate)
             #expect(!result.written && called.values.isEmpty && legacy.names.isEmpty)
-            #expect(result.log == ["summary not regenerated: This meeting was recorded before Quilla remembered a provider for it. "
-                + "Confirm sending its transcript to xAI first."])
+            #expect(result.log == ["summary not regenerated: not confirmed. Sends this meeting’s transcript and notes to xAI."])
 
-            // Consent is for one provider: with another one in Settings the plan no longer matches.
-            result = await legacy.run(plan, consented: true, current: .anthropic, generate: generate)
+            // The person confirms xAI. That is recorded for xAI only.
+            try MeetingPolicy.grant(ask)
+            #expect(try legacy.plan().consent == nil)
+            #expect(try legacy.plan(current: .anthropic).consent == MeetingPolicy.Ask(dir: legacy.dir, kind: .text, provider: "anthropic"))
+            result = await legacy.run(plan, current: .anthropic, generate: generate)
             #expect(!result.written && called.values.isEmpty)
             #expect(result.log == ["summary not regenerated: the meeting or its settings changed"])
+            result = await legacy.run(try legacy.plan(current: .anthropic), current: .anthropic, generate: generate)
+            #expect(!result.written && called.values.isEmpty)
 
-            result = await legacy.run(plan, consented: true, generate: generate)
+            // The plan shown before the confirmation is the one that runs after it.
+            result = await legacy.run(plan, generate: generate)
             #expect(result.written && called.values == [.xai])
         }
     }
@@ -158,20 +184,31 @@ struct SummaryRegenerationTests {
             called.add(true)
             return .init(text: "## Summary\nSent.", provider: "xai", model: "synthetic-model")
         }
-        // A plan built by hand for another provider than the pin, with consent claimed.
+        // Plans built by hand: for another provider than the pin, claiming to be unpinned, or for another model.
         for forged in [
-            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, replaces: false, revision: meeting.revision),
-            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: false, replaces: false, revision: meeting.revision),
-            SummaryRegeneration.Plan(destination: .anthropic, model: "another-model", pinned: true, replaces: false, revision: meeting.revision),
+            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, consent: nil, replaces: false, revision: meeting.revision),
+            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: false, consent: nil, replaces: false, revision: meeting.revision),
+            SummaryRegeneration.Plan(destination: .anthropic, model: "another-model", pinned: true, consent: nil, replaces: false, revision: meeting.revision),
         ] {
             for current in [SummaryDestination.xai, .anthropic] {
-                let result = await meeting.run(forged, consented: true, current: current, generate: generate)
+                let result = await meeting.run(forged, current: current, generate: generate)
                 #expect(!result.written && result.log == ["summary not regenerated: the meeting or its settings changed"])
             }
         }
         #expect(called.values.isEmpty && meeting.names.isEmpty)
         let honest = try meeting.plan(current: .anthropic)
         #expect(await meeting.run(honest, current: .anthropic, generate: generate).written)
+    }
+
+    @Test func aBrowseOnlyLaunchWritesNoSummary() async throws {
+        let meeting = try RecordedMeeting()
+        defer { meeting.remove() }
+        let plan = try meeting.plan()
+        let result = await EngineAccess.$scoped.withValue(true) {
+            await meeting.run(plan, generate: { _ in .init(text: "## Summary\nSent.", provider: "xai", model: "synthetic-model") })
+        }
+        #expect(!result.written && meeting.names.isEmpty)
+        #expect(result.log == ["summary not regenerated: Quilla is open for browsing only. Quit and open it normally to record or process meetings."])
     }
 
     @Test func aNewSummaryKeepsTheOneItReplacesAndEveryOneBeforeIt() async throws {
@@ -258,7 +295,7 @@ struct SummaryRegenerationTests {
         }
 
         // Resumed since the plan: a new revision.
-        let resumed = SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, replaces: true, revision: UUID())
+        let resumed = SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, consent: nil, replaces: true, revision: UUID())
         var result = await meeting.run(resumed, generate: generate)
         #expect(result.log == ["summary not regenerated: the meeting or its settings changed"] && !result.written && called.values.isEmpty)
 
