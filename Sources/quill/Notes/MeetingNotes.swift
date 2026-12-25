@@ -189,8 +189,12 @@ struct MeetingNotes: Equatable, Sendable {
               parts.dropFirst().allSatisfy({ Int($0)! < 60 }) else { return nil }
         let seconds = parts.reduce(0) { $0 * 60 + Int($1)! }
         var text = line[..<open.lowerBound]
-        if text.hasSuffix(" ") { text = text.dropLast() }
+        guard text.hasSuffix(" ") else { return nil }
+        text = text.dropLast()
+        // Only what this app writes is a stamp: a comment of the user's own
+        // that merely looks like a time stays part of their text.
         let result = Line(text: String(text), at: seconds)
-        return result.isBlank ? Line(text: result.text) : result
+        guard !result.isBlank, line[open.upperBound...].dropLast(4) == clock(seconds) else { return nil }
+        return result
     }
 }

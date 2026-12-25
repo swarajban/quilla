@@ -39,6 +39,11 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     #expect(MeetingNotes(file: "").isEmpty && MeetingNotes(file: " \n\n").file.isEmpty)
     #expect(MeetingNotes(file: "one\r\ntwo <!-- 0:07 -->\r\n").lines == [.init(text: "one"), .init(text: "two", at: 7)])
     #expect(MeetingNotes(file: "a <!-- 1:60 -->\nb <!-- 1:2 -->\nc <!--0:05-->").lines.allSatisfy { $0.at == nil })
+    // Comments of the user's own that only look like a time are kept as typed.
+    for own in ["a\n<!-- 0:05 -->\nb\n", "long <!-- 100:00 -->\n", "padded <!-- 01:05 -->\n", "tight<!-- 0:05 -->\n", "hour <!-- 1:5:00 -->\n"] {
+        let notes = MeetingNotes(file: own)
+        #expect(notes.lines.allSatisfy { $0.at == nil } && notes.file == own)
+    }
     #expect(MeetingNotes.clock(59) == "0:59" && MeetingNotes.clock(3600) == "1:00:00" && MeetingNotes.clock(36125) == "10:02:05")
 }
 
@@ -139,6 +144,12 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     store.edit("- Rain plan\n- Seats for 80!\nFollow up", now: start.addingTimeInterval(9))
     NotesStore.flushAll()
     #expect(contents(dir) == "- Rain plan <!-- 12:34 -->\n- Seats for 80! <!-- 12:35 -->\nFollow up\n")
+    // An edit still waiting to be saved survives the views letting go of the store.
+    let other = try folder()
+    defer { try? FileManager.default.removeItem(at: other) }
+    NotesStore.store(for: other).edit("typed just before the window closed")
+    try await Task.sleep(for: NotesStore.pause * 3)
+    #expect(contents(other) == "typed just before the window closed\n")
     #expect(MeetingNotes.read(in: dir)?.prompt == "[12:34] - Rain plan\n[12:35] - Seats for 80!\nFollow up")
     #expect(!store.saveFailed)
 }
@@ -195,6 +206,24 @@ private func contents(_ dir: URL, _ name: String = MeetingNotes.fileName) -> Str
     large.edit("typed")
     large.flush()
     #expect(try Data(contentsOf: url).count == MeetingNotes.limit + 1)
+
+    // Notes that outgrow the limit keep their last saved version and can
+    // still be opened; nothing over the limit is ever written.
+    try FileManager.default.removeItem(at: url)
+    let growing = NotesStore(dir: dir)
+    let nearly = String(repeating: "a", count: MeetingNotes.limit - 10)
+    func saved() -> Int { (try? Data(contentsOf: url))?.count ?? -1 }
+    growing.edit(nearly)
+    growing.flush()
+    #expect(!growing.tooLong && saved() == MeetingNotes.limit - 9)
+    growing.edit(nearly + String(repeating: "b", count: 40))
+    growing.flush()
+    #expect(growing.tooLong && saved() == MeetingNotes.limit - 9)
+    #expect(MeetingNotes.read(in: dir)?.text == nearly && !NotesStore(dir: dir).unavailable)
+    growing.edit(nearly)
+    growing.edit(nearly + "c")
+    growing.flush()
+    #expect(!growing.tooLong && MeetingNotes.read(in: dir)?.text == nearly + "c")
 
     try FileManager.default.removeItem(at: url)
     let gone = NotesStore(dir: dir.appendingPathComponent("missing", isDirectory: true))

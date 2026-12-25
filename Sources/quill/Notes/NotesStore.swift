@@ -13,6 +13,8 @@ final class NotesStore {
     /// notes.md exists but is not a readable regular file; it is left alone.
     private(set) var unavailable = false
     private(set) var saveFailed = false
+    /// The notes have outgrown what is saved; the last saved version stays.
+    private(set) var tooLong = false
     /// When the meeting's timeline began, while it is being recorded. Lines
     /// started while this is set are stamped with the time since then.
     @ObservationIgnored var origin: Date?
@@ -72,9 +74,10 @@ final class NotesStore {
             return
         }
         if dirtySince == nil { dirtySince = now }
-        pending = Task { [weak self] in
+        // The task keeps the store alive until the edit is on disk.
+        pending = Task {
             guard (try? await Task.sleep(for: Self.pause)) != nil else { return }
-            self?.flush()
+            flush()
         }
     }
 
@@ -85,6 +88,9 @@ final class NotesStore {
         guard dirtySince != nil, !unavailable else { return }
         let url = dir.appendingPathComponent(MeetingNotes.fileName)
         let data = Data(notes.file.utf8)
+        // Never write a file this app would then refuse to open again.
+        tooLong = data.count > MeetingNotes.limit
+        guard !tooLong else { return }
         do {
             switch MeetingNotes.load(in: dir) {
             case .unreadable:

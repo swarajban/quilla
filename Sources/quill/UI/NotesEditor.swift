@@ -200,7 +200,9 @@ struct NotesPane: View {
                 Spacer(minLength: 0)
             } else {
                 NotesEditor(store: store, text: store.notes.text, focused: focused)
-                if store.saveFailed {
+                if store.tooLong {
+                    notice("These notes are longer than Quilla saves (1 MB). Everything up to that point is saved; shorten them to save the rest.")
+                } else if store.saveFailed {
                     notice("Couldn’t save these notes. Check the recordings folder; Quilla tries again as you type.")
                 }
             }
