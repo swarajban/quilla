@@ -188,11 +188,13 @@ struct ConfigImport: Equatable {
     let notes: String?
 
     var importsAnything: Bool { items.contains(where: \.imported) }
+    var suggestsFolders: Bool { recordings != nil || notes != nil }
 
     init(data: Data, into current: SettingsValues, sandboxed: Bool, home: String = NSHomeDirectory()) throws {
-        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw data.isEmpty ? Failure.unreadable : Failure.notSettings
         }
+        let json = object.filter { !($0.value is NSNull) }
         let known = ["recordings_dir", "notes_dir", "transcription", "summary", "api_keys", "library", "dictation",
                      "mic_voice_processing", "meeting_detect", "on_stop", "mac_keychain"]
         guard known.contains(where: { json[$0] != nil }) else { throw Failure.notSettings }
@@ -205,6 +207,9 @@ struct ConfigImport: Equatable {
 
         func tilde(_ path: String) -> String {
             path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        }
+        func suggestedPath(_ path: String) -> String {
+            path.hasPrefix("~/") ? home + path.dropFirst() : path
         }
         func add(_ id: String, _ title: String, _ detail: String, imported: Bool = true) {
             items.append(Item(id: id, title: title, detail: detail, imported: imported))
@@ -264,10 +269,10 @@ struct ConfigImport: Equatable {
                 imported: false)
         }
         if json["mic_voice_processing"] != nil || json["meeting_detect"] != nil {
-            values.voice = old.voice
-            values.detection = old.detection
+            if json["mic_voice_processing"] != nil { values.voice = old.voice }
+            if json["meeting_detect"] != nil { values.detection = old.detection }
             add("recording", "Recording options",
-                "Echo reduction \(old.voice ? "on" : "off"), meeting detection \(old.detection ? "on" : "off").")
+                "Echo reduction \(values.voice ? "on" : "off"), meeting detection \(values.detection ? "on" : "off").")
         }
 
         let token = Credential.device_token
@@ -283,14 +288,14 @@ struct ConfigImport: Equatable {
         }
 
         if !old.recordings.isEmpty {
-            recordings = (old.recordings as NSString).expandingTildeInPath
+            recordings = suggestedPath(old.recordings)
             add("recordings", "Recordings folder",
                 sandboxed ? "\(tilde(recordings ?? "")). Choose it in the next step so macOS lets Quilla use it."
                           : "\(tilde(recordings ?? "")).", imported: !sandboxed)
             if !sandboxed { values.recordings = old.recordings }
         }
         if !old.notes.isEmpty {
-            notes = (old.notes as NSString).expandingTildeInPath
+            notes = suggestedPath(old.notes)
             add("notes", "Summary copies",
                 sandboxed ? "\(tilde(notes ?? "")). Choose it in the next step so macOS lets Quilla use it."
                           : "\(tilde(notes ?? "")).", imported: !sandboxed)

@@ -18,9 +18,27 @@ final class MenuBarController: NSObject {
     var meetRoot: URL?
     var onEditMeet: ((URL?) -> Void)?
 
-    // Icon tint state — recording (red) wins over processing (orange).
-    private var recording = false
-    private var processing = false
+    private var status = RecorderStatus()
+    private var meetingHint = false
+    private static let elapsedKey = "menuBarHidesElapsedTime"
+    private let elapsedItem = NSMenuItem(title: "Show Time While Recording", action: #selector(MenuBarController.elapsedClicked),
+                                         keyEquivalent: "")
+    private let keepItem = NSMenuItem(title: "Keep Recording", action: #selector(MenuBarController.keepClicked), keyEquivalent: "")
+    /// Overrules the silence countdown for the recording in progress.
+    var onKeepRecording: (() -> Void)?
+    private let shortcutItem = NSMenuItem(title: "Global Shortcut", action: nil, keyEquivalent: "")
+    /// The chosen shortcut and whether the system accepted it.
+    var shortcut: () -> (choice: RecordShortcut, registered: Bool) = { (.off, true) }
+    var onShortcut: ((RecordShortcut) -> Void)?
+    private let askAgainItem = NSMenuItem(title: "Ask Again About", action: nil, keyEquivalent: "")
+    private let promptItem = NSMenuItem(title: "Show Meeting Prompt", action: #selector(MenuBarController.togglePrompt), keyEquivalent: "")
+    var promptEnabled: (() -> Bool)?
+    var onTogglePrompt: (() -> Void)?
+    /// Apps the user asked never to be prompted about, and how to undo that.
+    var ignoredApps: () -> [String] = { [] }
+    var onAskAgain: ((String) -> Void)?
+    private let levelsItem = NSMenuItem()
+    private let levels = LevelsView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
 
     // Attention blinks alternate the feather with a variant frame (same
     // image size, so the status item's width never changes and neighbours
@@ -67,7 +85,7 @@ final class MenuBarController: NSObject {
         // NSObject init phasing: initialize all stored properties first, then
         // super.init(), and only then wire anything that references self.
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        stateLabel = NSMenuItem(title: "idle", action: nil, keyEquivalent: "")
+        stateLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         transcriptionLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         dictationLabel = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         toggleItem = NSMenuItem(
@@ -113,10 +131,18 @@ final class MenuBarController: NSObject {
         streamingLabel.isHidden = true
         menu.addItem(streamingLabel)
 
+        levels.autoresizingMask = [.width]
+        levelsItem.view = levels
+        levelsItem.isHidden = true
+        menu.addItem(levelsItem)
+
         menu.addItem(.separator())
 
         menu.addItem(withTitle: "Show Quilla", action: #selector(showClicked), keyEquivalent: "1").target = self
         menu.addItem(toggleItem)
+        keepItem.isHidden = true
+        keepItem.target = self
+        menu.addItem(keepItem)
         nowItem.keyEquivalentModifierMask = [.command, .option]
         nowItem.toolTip = "Skip the confirmation and use the microphone chosen last time"
         menu.addItem(nowItem)
@@ -133,6 +159,14 @@ final class MenuBarController: NSObject {
 
         dismissMeetingItem.isHidden = true
         menu.addItem(dismissMeetingItem)
+        promptItem.target = self
+        promptItem.isHidden = true
+        promptItem.toolTip = "Offer to record in a floating panel when a meeting is detected"
+        menu.addItem(promptItem)
+        askAgainItem.submenu = NSMenu()
+        askAgainItem.isHidden = true
+        askAgainItem.toolTip = "Apps you chose not to be asked about when they use the microphone"
+        menu.addItem(askAgainItem)
 
         let openFolder = NSMenuItem(
             title: "Open recordings folder",
@@ -145,6 +179,9 @@ final class MenuBarController: NSObject {
         // appear without a restart.
         micItem.submenu = NSMenu()
         menu.addItem(micItem)
+        menu.addItem(elapsedItem)
+        shortcutItem.submenu = NSMenu()
+        menu.addItem(shortcutItem)
 
         menu.addItem(.separator())
         extrasEnd.isHidden = true
@@ -158,7 +195,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, nowItem, resumeItem, liveItem, dismissMeetingItem, openFolder, quit] {
+        for item in [toggleItem, nowItem, resumeItem, liveItem, dismissMeetingItem, openFolder, elapsedItem, quit] {
             item.target = self
         }
 
@@ -171,7 +208,10 @@ final class MenuBarController: NSObject {
             recordDot = Self.recordDotImage()
             button.image = featherNormal
             button.imagePosition = .imageLeft
+            // Digits of equal width keep the elapsed time from jittering.
+            button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         }
+        show(status)
     }
 
     /// Same icon at a fraction of its alpha — the blink's "off" frame.
@@ -204,79 +244,56 @@ final class MenuBarController: NSObject {
         return image
     }
 
-    /// Reflect recording state in the icon tint and menu item titles. The
-    /// menu bar shows only the feather (red while recording); the elapsed
-    /// counter lives in the menu's state label. Call once a second while
-    /// recording.
-    func update(recording: Bool, elapsed: String?) {
-        self.recording = recording
-        meetItem.isHidden = recording
-        stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
-        toggleItem.title = recording ? "Stop recording" : "Start recording…"
-        toggleItem.isEnabled = true
-        nowItem.isHidden = recording
+    /// Show one recorder state everywhere at once: the icon and its text, the
+    /// menu's status lines, and which actions are offered.
+    func show(_ status: RecorderStatus) {
+        self.status = status
+        self.status.showsElapsed = !UserDefaults.standard.bool(forKey: Self.elapsedKey)
+        stateLabel.title = status.headline
+        streamingLabel.title = status.streamLine ?? ""
+        streamingLabel.isHidden = status.streamLine == nil
+        transcriptionLabel.title = status.pipelineLine ?? ""
+        transcriptionLabel.isHidden = status.pipelineLine == nil
+        levelsItem.isHidden = !status.isRecording
+        keepItem.isHidden = status.stopsIn == nil || !status.isRecording
+        toggleItem.title = meetingHint && status.phase == .idle ? "Start recording — meeting detected?" : status.toggleTitle
+        toggleItem.isEnabled = status.canToggle
+        nowItem.isHidden = status.phase != .idle
+        meetItem.isHidden = status.phase != .idle
+        micItem.isHidden = status.phase == .unavailable
+        shortcutItem.isHidden = status.phase == .unavailable
+        elapsedItem.state = self.status.showsElapsed ? .on : .off
         updateChrome()
     }
 
-    /// Shown while a session's tracks start in the background — opening a
-    /// Bluetooth mic can take several seconds.
-    func showStarting() {
-        meetItem.isHidden = true
-        stateLabel.title = "starting…"
-        toggleItem.title = "Starting recording…"
-        toggleItem.isEnabled = false
-        nowItem.isHidden = true
-    }
-
-    func showUnavailable() {
-        stateLabel.title = "Read-only · check recording permissions"
-        toggleItem.isEnabled = false
-        nowItem.isHidden = true
-        micItem.isHidden = true
-        meetItem.isHidden = true
-    }
-
-    /// Show transcription progress/failure as a second status line in the
-    /// menu; nil hides it. While any session is transcribing/summarizing, a
-    /// "…" badge appears next to the feather so a long post-meeting pipeline
-    /// is visible at a glance without opening the menu. Independent of
-    /// recording state — a new recording can run while the last one
-    /// transcribes.
-    func updateTranscription(_ text: String?) {
-        transcriptionLabel.title = text ?? ""
-        transcriptionLabel.isHidden = text == nil
-        processing = text != nil
-        updateChrome()
+    /// Meter values, 0…1, for the two tracks of the recording in progress.
+    func showLevels(microphone: Float, system: Float) {
+        levels.show(microphone: microphone, system: system)
     }
 
     private func updateChrome() {
-        statusItem.button?.contentTintColor = recording ? .systemRed : nil
-        // Text badge rather than a tint: menu-bar managers (Bartender et al.)
-        // re-host status items and don't always preserve tint changes, but
-        // the title always survives.
-        statusItem.button?.title = processing ? "…" : ""
-        // Attention blink swaps the icon, never the title — same-size images
-        // keep the status item's width (and the rest of the menu bar) still.
+        guard let button = statusItem.button else { return }
+        // Tint and text together: menu-bar managers (Bartender et al.) re-host
+        // status items and may drop the tint, but the text always survives.
+        button.contentTintColor = status.isRecording ? .systemRed : nil
+        button.title = status.barTitle
+        button.setAccessibilityLabel(status.spoken)
+        button.toolTip = status.pipelineLine.map { "\(status.headline)\n\($0)" } ?? status.headline
+        // Attention blinks swap the icon for one of the same size, so the
+        // item's width (and the rest of the menu bar) stays still.
         if blinking {
             let off = blinkStyle == .idle ? featherDimmed : recordDot
-            statusItem.button?.image = blinkOn ? featherNormal : off
+            button.image = blinkOn ? featherNormal : off
         } else {
-            statusItem.button?.image = featherNormal
+            button.image = featherNormal
         }
     }
 
     /// Mark the start-recording item while the detector thinks a meeting is
     /// live; cleared on any start or when the mic releases.
     func setMeetingHint(_ on: Bool) {
-        // A disabled toggle means a start is in flight — keep its title.
-        guard !recording, toggleItem.isEnabled else { return }
-        toggleItem.title = on ? "Start recording — meeting detected?" : "Start recording…"
-    }
-
-    /// Streaming connection state line while recording; nil hides it.
-    func updateStreaming(_ text: String?) {
-        streamingLabel.title = text ?? ""
-        streamingLabel.isHidden = text == nil
+        meetingHint = on
+        show(status)
     }
 
     /// The live-transcript toggle: visible only while a streaming session can
@@ -304,7 +321,10 @@ final class MenuBarController: NSObject {
         blinkStyle = style
         blinkTimer?.invalidate()
         blinkTimer = nil
-        if on {
+        if on, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Reduce Motion: show the attention frame steadily instead of blinking.
+            blinkOn = false
+        } else if on {
             blinkOn = true
             blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) {
                 [weak self] _ in
@@ -349,6 +369,58 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleClicked() { onToggle?() }
     @objc private func startNowClicked() { onStartNow?() }
+    @objc private func keepClicked() { onKeepRecording?() }
+    @objc private func askAgainClicked(_ sender: NSMenuItem) { onAskAgain?(sender.title) }
+
+    @objc private func togglePrompt() {
+        onTogglePrompt?()
+        promptItem.state = promptEnabled?() == true ? .on : .off
+    }
+
+    private func rebuildAskAgainMenu() {
+        let apps = ignoredApps()
+        askAgainItem.isHidden = apps.isEmpty
+        askAgainItem.submenu?.removeAllItems()
+        for app in apps {
+            let item = NSMenuItem(title: app, action: #selector(askAgainClicked(_:)), keyEquivalent: "")
+            item.target = self
+            askAgainItem.submenu?.addItem(item)
+        }
+    }
+    @objc private func shortcutClicked(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let choice = RecordShortcut(rawValue: raw) else { return }
+        onShortcut?(choice)
+    }
+
+    /// Off plus the fixed combinations, checked on the current choice, with a
+    /// line saying so when the system would not give us the one chosen.
+    private func rebuildShortcutMenu() {
+        guard let submenu = shortcutItem.submenu else { return }
+        submenu.removeAllItems()
+        submenu.autoenablesItems = false
+        let current = shortcut()
+        let hint = NSMenuItem(title: "Start or stop recording from any app", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        submenu.addItem(hint)
+        for choice in RecordShortcut.allCases {
+            let item = NSMenuItem(title: choice.label, action: #selector(shortcutClicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.rawValue
+            item.state = choice == current.choice ? .on : .off
+            submenu.addItem(item)
+        }
+        if !current.registered {
+            let taken = NSMenuItem(title: "\(current.choice.label) is in use by another app", action: nil, keyEquivalent: "")
+            taken.isEnabled = false
+            submenu.addItem(taken)
+        }
+        shortcutItem.title = current.choice == .off ? "Global Shortcut" : "Global Shortcut (\(current.choice.label))"
+    }
+
+    @objc private func elapsedClicked() {
+        UserDefaults.standard.set(status.showsElapsed, forKey: Self.elapsedKey)
+        show(status)
+    }
     @objc private func showClicked() { onShow?() }
     @objc private func settingsClicked() { onSettings?() }
     @objc private func resumeClicked() { onResume?() }
@@ -409,6 +481,10 @@ extension MenuBarController: NSMenuDelegate {
                 return
             }
             rebuildMicMenu()
+            rebuildShortcutMenu()
+            rebuildAskAgainMenu()
+            promptItem.isHidden = promptEnabled == nil
+            promptItem.state = promptEnabled?() == true ? .on : .off
             if let menu = statusItem.menu {
                 for item in extras { menu.removeItem(item) }
                 extras = extraItems()

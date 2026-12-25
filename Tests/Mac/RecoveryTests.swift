@@ -166,6 +166,24 @@ private struct Unlisted {
     #expect(MeetingRecovery.candidate(hidden) != nil)
 }
 
+@Test func recoveryKeepsCaptureLimitsAndDoesNotQueueTheMeeting() throws {
+    let fixture = try Unlisted()
+    defer { fixture.remove() }
+    for policy in [TranscriptionPolicy.recordOnly, .parakeet, .xai] {
+        let dir = try fixture.folder(policy.rawValue)
+        var marker = CaptureMarker(revision: UUID(), started: Date(), leg: 0, meet: false)
+        try marker.begin(in: dir)
+        try marker.pin(.init(audio: policy.rawValue, text: "disabled"), in: dir)
+        WorkLedger.begin(.transcript, for: dir, revision: marker.revision)
+        try MeetingRecovery.rebuild(dir, liveTranscript: false) { _ in 30 }
+        #expect(WorkLedger.entry(for: dir) == nil)
+        #expect(try SessionMeta.read(from: dir).policy == policy)
+        let other = policy == .xai ? "parakeet" : "xai"
+        #expect(!MeetingPolicy.decide(.audio, for: dir, provider: other).isAllowed)
+        #expect(!MeetingPolicy.decide(.text, for: dir, provider: "xai", libraryWide: true).isAllowed)
+    }
+}
+
 @Test func recoveredStartTimeComesFromTheFolderNameInEitherScheme() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "America/Chicago")!

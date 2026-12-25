@@ -58,6 +58,23 @@ private func listing(_ dir: URL) throws -> [String] {
     #expect(MeetingTitle.resolve(in: named, started: fixture.now, user: MeetingUserData()).source == .folder)
 }
 
+@MainActor @Test func clearingAUserTitleIdenticalToTheCalendarStillUpdatesSync() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("")
+    try write(#"{"title":"Local event"}"#, MeetingSidecar.context, in: dir)
+    try write(#"{"title":"Generated title"}"#, MeetingSidecar.insights, in: dir)
+    try write(#"{"title":"Local event"}"#, MeetingSidecar.user, in: dir)
+    let library = MeetingLibrary(root: fixture.root, index: nil)
+    library.refresh()
+    for _ in 0..<400 where library.loading { try await Task.sleep(for: .milliseconds(10)) }
+    var sent = [String]()
+    library.titleChanged = { sent.append($1) }
+    library.rename(dir, to: "")
+    #expect(library.results.first?.title == "Local event")
+    #expect(sent == ["Generated title"])
+}
+
 @Test func damagedUserDataIsNeverReplaced() throws {
     let fixture = try Fixtures()
     defer { fixture.clean() }

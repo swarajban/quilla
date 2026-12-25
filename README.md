@@ -279,8 +279,8 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 
 | File | Contents |
 |---|---|
-| `mic.caf` | your side (default input device, AAC) |
-| `system.caf` | everything the Mac played — the other side of the call (AAC) |
+| `mic.caf` | your side (default input device) |
+| `system.caf` | everything the Mac played — the other side of the call |
 | `capture.json` | local marker for a new or resumed recording, removed after a clean stop |
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
@@ -502,12 +502,21 @@ quill install --uninstall
 - **Core Audio process tap** (`AudioHardwareCreateProcessTap`, macOS 14.2+) —
   system audio capture via a private aggregate device
 - **AVAudioEngine** — mic capture
-- **AVAudioFile** — streaming AAC encode into CAF
+- **AVAudioFile** — meeting capture in 16-bit linear PCM CAF, then verified lossless compression
 - **FluidAudio / Parakeet** — on-device Core ML transcription (optional)
 - **xAI STT** (`/v1/stt`) — cloud transcription, default engine
 - **URLSession** — xAI STT + LLM summarization; no HTTP SDKs
 - **CGEvent tap** — global right-option PTT + synthetic ⌘V paste
 - **NSStatusItem** — the whole UI
+
+At 48 kHz, capture uses about 346 MB per hour per channel, or 1.04 GB/hour
+for a mono microphone and stereo system audio. Quilla warns at 1 GiB free
+and stops at 128 MiB to leave room for saving. After a clean stop, it tries
+Apple Lossless one track at a time, with room for one extra track. It keeps
+the PCM unless the compressed file is smaller and decodes sample-for-sample
+identically. A force quit can leave PCM or a hidden temporary compression
+file. Older AAC recordings are not converted. This does not guarantee that
+unflushed audio survives power loss.
 
 ## Gotchas
 

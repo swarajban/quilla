@@ -49,6 +49,7 @@ struct Run: ParsableCommand {
             return
         }
         if browse { EngineAccess.enterBrowseOnly() }
+        if background && !browse && !MacKeychain.sandboxed { LaunchAgent.trimLogs() }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
@@ -85,9 +86,7 @@ struct Run: ParsableCommand {
         sigint.resume()
         signal(SIGINT, SIG_IGN)
 
-        FileHandle.standardError.write(Data(
-            "quill up · recordings → \(root.path) · ^C to quit\n".utf8
-        ))
+        FileHandle.standardError.write(Data("quill up · ^C to quit\n".utf8))
         withExtendedLifetime((lock, delegate, sigint)) { app.run() }
     }
 }
@@ -141,8 +140,17 @@ final class AppController {
     private let transcription = TranscriptionCoordinator()
     private let dictation = DictationController()
     private let start = RecordingStart()
+    private let hotKey = GlobalHotKey()
+    private var hotKeyRegistered = true
     private var session: RecordingSession?
+    /// The one description of the recorder that the menu bar shows.
+    private var status = RecorderStatus() {
+        didSet { if status != oldValue { menuBar.show(status) } }
+    }
     private var ticker: Timer?
+    private var levelTimer: Timer?
+    private var microphoneMeter = LevelMeter()
+    private var systemMeter = LevelMeter()
     /// True while the transcription queue has work — dictation stays out of
     /// the way of the meeting pipeline entirely (recording OR processing).
     private var transcriptionActive = false
@@ -150,16 +158,23 @@ final class AppController {
     /// still nil, but the mic is being opened.
     private var starting = false
     /// No session recording or starting — the gate for every new start.
-    private var isIdle: Bool { session == nil && !starting }
+    private var isIdle: Bool { session == nil && !starting && quitWait == nil }
     /// Quit was asked for while a start was in flight.
     private var quitAfterStart = false
+    /// The wait between a Quit that could not happen at once and its answer.
+    private var quitWait: Task<Void, Never>?
 
     /// Idle-meeting handling (streaming sessions only): blink the menu icon
     /// after this much silence on both tracks, hard-stop after the longer
     /// threshold — an idle meeting leaves a WebSocket connection open and a
     /// red recording indicator burning for nothing.
-    private static let idleBlinkSeconds: TimeInterval = 15
-    private static let idleStopSeconds: TimeInterval = 300
+    private var silence = SilenceWatch()
+    private var silenceWarned = false
+    /// Whether another app had the microphone open when last checked.
+    private var meetingAppOnMicrophone = false
+    private var microphoneChecked = Date.distantPast
+    private var microphoneCheck: Task<Void, Never>?
+    private let detectsMeetings = Config.meetingDetectEnabled()
     /// How long a stopped meeting stays resumable from the menu.
     private static let resumeWindow: TimeInterval = 30 * 60
     private var idleTimer: Timer?
@@ -174,22 +189,15 @@ final class AppController {
     private var livePanel: LiveTranscriptPanel?
     private var liveRead: Task<Void, Never>?
     private var liveWanted = false
+    /// Words the live views were last built from; they are rebuilt only when
+    /// more have been locked.
+    private var liveWords = -1
 
-    // Meeting detection: another app holding the mic for a sustained stretch
-    // while we're idle ≈ a meeting we didn't record. Notify once per
-    // episode; rearm only after the mic fully releases plus a cooldown.
-    private static let meetingSustainSeconds: TimeInterval = 30
-    private var micBusySince: Date?
-    private var meetingNotified = false
-    /// User dismissed the blink for this episode — no more asks until the
-    /// mic has been free for a sustained stretch (a new meeting).
-    private var meetingDismissed = false
-    /// Mic-free since when? An episode ends only after 5 CONTINUOUS minutes
-    /// free — mute/unmute cycles release the input device and must not
-    /// rearm the detector mid-call.
-    private var micFreeSince: Date?
-    private static let episodeEndFreeSeconds: TimeInterval = 300
-    private var meetingBlinkAt: Date?
+    // Meeting detection: another app holding the microphone for a sustained
+    // stretch while nothing records is probably a meeting. The detector only
+    // ever asks; the menu-bar blink and the prompt are how it asks.
+    private var detector = MeetingDetector()
+    private let prompt = MeetingPrompt()
 
     init(root: URL, ready: Bool) {
         self.root = root
@@ -205,7 +213,7 @@ final class AppController {
                 ? "Browsing only. Nothing here is recorded, processed, synced or changed. Quit and open Quilla normally to record."
                 : Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
                 : "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
-            menuBar.showUnavailable()
+            menuBar.show(RecorderStatus(phase: .unavailable))
             return
         }
         library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
@@ -219,7 +227,10 @@ final class AppController {
         library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
-        Notify.configure()
+        Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
+        Notify.register(category: Self.silenceCategory, action: "keepRecording", title: "Keep Recording") { [weak self] _ in
+            self?.keepRecording()
+        }
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onStartNow = { [weak self] in self?.startNow() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
@@ -228,18 +239,45 @@ final class AppController {
         menuBar.onEditMeet = { [weak self] dir in self?.editMeet(dir) }
         menuBar.meetRoot = root
         menuBar.onDismissMeeting = { [weak self] in self?.dismissMeetingAsk() }
-        if Config.meetingDetectEnabled() {
-            Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.checkMeetingSignal() }
+        menuBar.ignoredApps = { MeetingPrompts.ignored.sorted() }
+        menuBar.onAskAgain = { app in
+            var ignored = MeetingPrompts.ignored
+            ignored.remove(app)
+            MeetingPrompts.ignored = ignored
+        }
+        if detectsMeetings {
+            menuBar.promptEnabled = { MeetingPrompts.enabled }
+            menuBar.onTogglePrompt = { [weak self] in
+                MeetingPrompts.enabled.toggle()
+                if !MeetingPrompts.enabled { self?.prompt.close() }
             }
+            Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkMicrophone() }
+            }
+        }
+        menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.expireResume() }
         }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
-        menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
-        menuBar.update(recording: false, elapsed: nil)
+        menuBar.onSelectMic = { [weak self] uid in
+            InputDevices.selectedUID = uid
+            self?.start.selectedFromMenu(uid)
+        }
+        hotKey.pressed = { [weak self] in self?.shortcutPressed() }
+        hotKeyRegistered = hotKey.use(RecordShortcut.chosen)
+        menuBar.shortcut = { [weak self] in (RecordShortcut.chosen, self?.hotKeyRegistered ?? true) }
+        menuBar.onShortcut = { [weak self] choice in
+            RecordShortcut.chosen = choice
+            self?.hotKeyRegistered = self?.hotKey.use(choice) ?? true
+        }
         // Optional features (calendar, templates) install their recording
-        // hooks here, one line each.
+        // hooks and notification actions here, one line each.
         SummaryFeature.install()
+        Notify.configure()
 
         pendingTasks += 1
         Task { [self, transcription, root] in
@@ -264,18 +302,86 @@ final class AppController {
         }
     }
 
-    /// Stop any live session cleanly (finalizing files) and exit.
+    /// Stop any live session cleanly (finalizing files) and say whether the
+    /// app may exit at once. When it may not, the reply to the pending
+    /// termination follows from `finishBeforeQuitting`.
     func prepareToQuit() -> Bool {
         NotesStore.flushAll()
         if starting { quitAfterStart = true; return false }
-        dictation.stop()
+        if quitWait != nil { return false }
         stopSession()
-        return true
+        guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit else {
+            dictation.stop()
+            return true
+        }
+        quitWait = Task {
+            await finishBeforeQuitting()
+            quitWait = nil
+        }
+        return false
+    }
+
+    /// Audio is already on disk. Wait for the short hand-over (the live
+    /// transcript's last words and queueing the meeting), then let the user
+    /// decide about a meeting whose notes are still being written.
+    private func finishBeforeQuitting() async {
+        let patience = Date().addingTimeInterval(15)
+        while true {
+            switch QuitStep.next(handOverInFlight: pendingTasks > 0 && Date() < patience,
+                                 processing: transcription.isProcessing) {
+            case .finishHandOver:
+                try? await Task.sleep(for: .milliseconds(50))
+            case .quit:
+                dictation.stop()
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            case .askAboutNotesInProgress:
+                let alert = NSAlert()
+                alert.messageText = "Quilla is still writing notes"
+                alert.informativeText = "\(status.pipelineLine ?? "A meeting is being processed"). "
+                    + "Quit when it is done, or quit now and Quilla picks the meeting up the next time it opens "
+                    + "(a summary that was being written may have to be made again)."
+                alert.addButton(withTitle: "Quit When Done")
+                alert.addButton(withTitle: "Quit Now")
+                alert.addButton(withTitle: "Cancel")
+                let choice = alert.runModal()
+                // The notes may have been finished while the question was up.
+                let busy = transcription.isProcessing || pendingTasks > 0
+                if choice == .alertSecondButtonReturn || (choice == .alertFirstButtonReturn && !busy) {
+                    dictation.stop()
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                } else {
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                    if choice == .alertFirstButtonReturn {
+                        status.quitsWhenDone = true
+                        Task { await quitWhenNotesAreDone() }
+                    }
+                }
+                return
+            }
+        }
+    }
+
+    /// Quit When Done: leave once nothing is being written or sent, without
+    /// asking again. A recording started in the meantime calls it off.
+    private func quitWhenNotesAreDone() async {
+        while status.quitsWhenDone, transcription.isProcessing || pendingTasks > 0 || quitWait != nil {
+            try? await Task.sleep(for: .seconds(1))
+        }
+        guard status.quitsWhenDone else { return }
+        status.quitsWhenDone = false
+        if isIdle { NSApp.terminate(nil) }
     }
 
     private func toggle() {
-        guard !starting, NSApp.modalWindow == nil else { return }
+        guard !starting else { return }
+        // Stopping needs no window, so it works even while a dialog is open.
         guard session == nil else { return stopSession() }
+        if let dialog = NSApp.modalWindow {
+            dialog.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            return
+        }
         offerStart()
     }
 
@@ -291,6 +397,13 @@ final class AppController {
             RecordingStart.separatesMeetSpeakers = options.meet
             self.startSession(name: name.isEmpty ? nil : name, meet: options.meet, template: options.template)
         }
+    }
+
+    /// The global shortcut: stop the recording in progress, or start one at
+    /// once. It never opens a panel, because another app is in front.
+    private func shortcutPressed() {
+        guard !starting else { return }
+        if session == nil { startNow() } else { stopSession() }
     }
 
     /// One keystroke: record at once with the microphone and Google Meet
@@ -322,7 +435,7 @@ final class AppController {
             alert.runModal()
             return
         }
-        guard let edits = MeetSpeakerEditor.review(transcript, in: dir) else { return }
+        guard let edits = MeetSpeakerEditor.review(transcript, in: dir, player: library.beginSpeakerReview()) else { return }
         pendingTasks += 1
         Task {
             defer { pendingTasks -= 1 }
@@ -362,7 +475,10 @@ final class AppController {
         // main thread and the menu bar stays responsive meanwhile.
         starting = true
         library.startingDir = newSession.dir
-        menuBar.showStarting()
+        status.phase = .starting
+        // The user is here and has just acted: the moment to ask, once, for
+        // permission to show banners (a failed start is announced by one).
+        Notify.askPermission()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try newSession.start() }
@@ -372,19 +488,58 @@ final class AppController {
         }
     }
 
+    private var checkingSpace = false
+    private var warnedAboutSpace = false
+    private var nextSpaceCheck = ContinuousClock.now
+
+    private func checkSpace(_ session: RecordingSession) {
+        if !checkingSpace, ContinuousClock.now >= nextSpaceCheck {
+            checkingSpace = true
+            nextSpaceCheck = .now + .seconds(5)
+            Task {
+                defer { checkingSpace = false }
+                let free = await Task.detached(priority: .utility) { TrackStorage.available(at: session.dir) }.value
+                guard self.session === session, let free else { return }
+                if free <= TrackStorage.reserve {
+                    stopSession()
+                    let reason = "Recording stopped because the disk is nearly full. Free space before recording again."
+                    library.failure = reason
+                    notifyUser(title: "quill — low disk space", body: reason)
+                } else if !warnedAboutSpace, free <= TrackStorage.warning {
+                    warnedAboutSpace = true
+                    let warning = "Less than 1 GB free. Clear disk space now to keep recording."
+                    library.failure = warning
+                    notifyUser(title: "quill — low disk space", body: warning)
+                }
+            }
+        }
+    }
+
     private func startFailed(_ error: Error) {
         library.startingDir = nil
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+            let reason = "The disk is nearly full. Free space before recording."
+            library.failure = reason
+            notifyUser(title: "quill — recording failed", body: reason)
+            return
+        }
         library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
-        notifyUser(title: "quill — recording failed", body: "\(error)")
+        notifyUser(title: "Recording couldn’t start",
+                   body: "Check microphone, system audio and folder permissions in Quilla.")
     }
 
     private func didStart(_ newSession: RecordingSession, resumed: Bool, confirmed: Bool, result: Result<Void, Error>) {
         starting = false
-        defer { if quitAfterStart { NSApp.reply(toApplicationShouldTerminate: prepareToQuit()) } }
+        defer {
+            if quitAfterStart {
+                quitAfterStart = false
+                if prepareToQuit() { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+        }
         if case .failure(let error) = result {
-            menuBar.update(recording: false, elapsed: nil)
-            menuBar.setMeetingHint(meetingBlinkAt != nil)
+            status.phase = .idle
+            menuBar.setMeetingHint(detector.asking != nil)
             if resumed, CaptureMarker.state(in: newSession.dir) != .clear {
                 resumable = nil
                 library.resumable = nil
@@ -394,29 +549,56 @@ final class AppController {
             return
         }
         session = newSession
+        warnedAboutSpace = false
+        nextSpaceCheck = .now
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
         FileHandle.standardError.write(Data(
-            "● recording → \(newSession.dir.path)\(resumed ? " (resumed)" : "")\n".utf8
+            "● recording\(resumed ? " (resumed)" : "")\n".utf8
         ))
 
+        _ = detector.recordingStarted()
         menuBar.setBlinking(false)
-        menuBar.setMeetingHint(false)
-        menuBar.update(recording: true, elapsed: "0:00")
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+        show(.withdraw)
+        (silence, silenceWarned, liveWords) = (SilenceWatch(), false, -1)
+        status.quitsWhenDone = false
+        status.stream = newSession.streaming?.stateDescription
+        status.phase = .recording(seconds: 0)
+        ticker = Self.every(1) { [weak self] in self?.tick() }
+        levelTimer = Self.every(0.1) { [weak self] in self?.readLevels() }
         if session?.streaming != nil {
-            idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.checkIdle() }
-            }
+            idleTimer = Self.every(1) { [weak self] in self?.checkIdle() }
             if liveWanted { showLivePanel() }
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
         if !resumed { RecordingHooks.started(newSession.dir, confirmed) }
+    }
+
+    /// A repeating timer that keeps firing while a menu is open or a dialog
+    /// is up, so a recording is never left unwatched behind one.
+    private static func every(_ interval: TimeInterval, _ action: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func readLevels() {
+        guard let session else { return }
+        microphoneMeter.update(peak: session.mic.level.take())
+        systemMeter.update(peak: session.system.level.take())
+        menuBar.showLevels(microphone: microphoneMeter.value, system: systemMeter.value)
+    }
+
+    /// Bring one meeting forward in the library, as a notification click asks.
+    private func open(_ dir: URL) {
+        onShow?()
+        guard dir.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL else { return }
+        library.select(dir.standardizedFileURL == library.selection?.standardizedFileURL ? library.selection : dir)
     }
 
     private func toggleLivePanel() {
@@ -443,6 +625,7 @@ final class AppController {
             livePanel = panel
         }
         livePanel?.orderFront(nil)
+        liveWords = -1
         refreshLiveTranscript()
     }
 
@@ -450,23 +633,34 @@ final class AppController {
         guard liveRead == nil, (library.isLive && libraryVisible()) || livePanel?.isVisible == true,
               let streaming = session?.streaming
         else { return }
+        let words = streaming.lockedWordCount
+        guard words != liveWords else { return }
         liveRead = Task {
             let snapshot = await Task.detached { streaming.liveSegments() }.value
             guard !Task.isCancelled else { return }
             liveRead = nil
+            liveWords = words
             livePanel?.render(snapshot)
-            library.live?.segments = snapshot.map {
+            let segments = snapshot.map {
                 let ms = Int($0.start * 1000)
                 return Transcript.Segment(speaker: $0.speaker, start_ms: ms, end_ms: ms, text: $0.text)
             }
+            if library.live?.segments != segments { library.live?.segments = segments }
         }
     }
 
     /// Resume the last stopped meeting in its original folder, continuing the
     /// timeline and re-running the transcript/summary over the whole meeting.
     private func resumeSession() {
-        guard let target = resumable, resumeLabelText() != nil else { return }
+        guard let target = resumable, resumeLabelText() != nil else { return expireResume() }
         startSession(name: nil, resumeInto: target.dir)
+    }
+
+    /// Withdraw the Resume offer once its window has passed. The 30-minute
+    /// timer does not run while the Mac sleeps, so this is also checked on
+    /// wake and when a stale offer is clicked.
+    private func expireResume() {
+        if resumeLabelText() == nil { library.resumable = nil }
     }
 
     private func resumeLabelText() -> String? {
@@ -476,82 +670,114 @@ final class AppController {
         return "Resume last meeting (\(Int(ago / 60))m ago)"
     }
 
-    /// Poll CoreAudio for other processes with live input. Sustained use by
-    /// another app while we're not recording → offer to start one.
-    private func checkMeetingSignal() {
-        let apps = MicActivityMonitor.meetingAppsUsingInput()
-        if apps.isEmpty {
-            if micFreeSince == nil { micFreeSince = Date() }
-            if Date().timeIntervalSince(micFreeSince!) >= Self.episodeEndFreeSeconds {
-                // Episode truly over — rearm everything.
-                micBusySince = nil
-                meetingNotified = false
-                meetingDismissed = false
-                meetingBlinkAt = nil
-                menuBar.setBlinking(false)
-                menuBar.setMeetingHint(false)
-                menuBar.updateMeetingDismiss(visible: false)
-            }
-            return
+    /// Ask CoreAudio which other apps have live input, off the main thread
+    /// (naming a helper process can take a moment), then act on the answer.
+    private func checkMicrophone() {
+        guard microphoneCheck == nil else { return }
+        microphoneCheck = Task {
+            let apps = await Task.detached { MicActivityMonitor.meetingAppsUsingInput().map(\.name) }.value
+            microphoneCheck = nil
+            microphoneChecked = Date()
+            meetingAppOnMicrophone = !apps.isEmpty
+            if detectsMeetings { checkMeetingSignal(apps) }
         }
-        micFreeSince = nil
-        // Unanswered record-dot blink expires after two minutes (the episode
-        // stays marked notified/dismissed either way — one ask per meeting).
-        if let since = meetingBlinkAt, Date().timeIntervalSince(since) > 120 {
-            meetingBlinkAt = nil
-            menuBar.setBlinking(false)
+    }
+
+    private func checkMeetingSignal(_ apps: [String]) {
+        let ignored = MeetingPrompts.ignored
+        let candidates = apps.map(MeetingDetector.displayName).filter { !ignored.contains($0) }
+        show(detector.observe(apps: candidates, idle: isIdle, now: Date()))
+    }
+
+    /// Put the detector's question on screen, or take it down. The feather
+    /// alternates with a red record dot and a small prompt offers Record;
+    /// both go away when answered, when a recording starts, or by themselves.
+    private func show(_ change: MeetingDetector.Change) {
+        switch change {
+        case .none:
+            return
+        case .ask(let app):
+            askAboutMeeting(app)
+        case .withdraw:
+            prompt.close()
+            if session == nil { menuBar.setBlinking(false) }
             menuBar.setMeetingHint(false)
             menuBar.updateMeetingDismiss(visible: false)
         }
-        guard isIdle, !meetingDismissed else { return }
-        if micBusySince == nil { micBusySince = Date() }
-        let sustained = Date().timeIntervalSince(micBusySince!) >= Self.meetingSustainSeconds
-        guard sustained, !meetingNotified else { return }
-        meetingNotified = true
-        let name = apps.first!.name
-        FileHandle.standardError.write(Data(
-            "meeting signal: \(name) has held the mic for 30s — blinking icon\n".utf8
-        ))
-        // The feather alternates with a red record dot until the user starts
-        // recording, the mic releases, or two minutes pass. (Notification
-        // banners proved unreliable — screen-share suppression, Focus, and
-        // Apple Intelligence summaries can all swallow them.)
+    }
+
+    func askAboutMeeting(_ app: String) {
         menuBar.setBlinking(true, style: .meeting)
         menuBar.setMeetingHint(true)
         menuBar.updateMeetingDismiss(visible: true)
-        meetingBlinkAt = Date()
+        guard MeetingPrompts.enabled else { return }
+        prompt.show(
+            app: app,
+            record: { [weak self] in
+                guard let self, self.isIdle, NSApp.modalWindow == nil else { return }
+                self.prompt.close()
+                self.startNow()
+            },
+            notNow: { [weak self] in self?.dismissMeetingAsk() },
+            never: { [weak self] in
+                MeetingPrompts.ignored.insert(app)
+                self?.dismissMeetingAsk()
+            })
     }
 
-    /// "Not a meeting — stop asking": silence the detector until the mic has
-    /// been free for a sustained stretch (i.e. the next real meeting).
+    /// "Not now": stay quiet until the microphone has been free for a
+    /// sustained stretch, which is the next meeting.
     func dismissMeetingAsk() {
-        meetingDismissed = true
-        meetingBlinkAt = nil
-        menuBar.setBlinking(false)
-        menuBar.setMeetingHint(false)
-        menuBar.updateMeetingDismiss(visible: false)
-        FileHandle.standardError.write(Data("meeting ask dismissed for this episode\n".utf8))
+        _ = detector.dismiss()
+        show(.withdraw)
     }
 
-    /// Silence watchdog for streaming sessions: warn (blink) at 15s, stop the
-    /// meeting at 5min so we never hold an idle connection/recording open.
+    private static let silenceCategory = "silence"
+
+    /// Silence watchdog for streaming sessions, so an idle connection and a
+    /// forgotten recording do not run for hours: a quiet hint, then a visible
+    /// one-minute countdown that can be overruled, then the stop.
     private func checkIdle() {
         guard let session, let idle = session.streaming?.idleSeconds else { return }
-        if idle >= Self.idleStopSeconds {
-            FileHandle.standardError.write(Data(
-                "auto-stop: \(Int(idle))s of silence on both tracks\n".utf8
-            ))
+        // Know whether a call is still connected before the countdown could begin.
+        if idle >= SilenceWatch.warnAfter - 20, Date().timeIntervalSince(microphoneChecked) > 10 { checkMicrophone() }
+        // An answer that is missing or old counts as "a call may be connected".
+        let held = meetingAppOnMicrophone || Date().timeIntervalSince(microphoneChecked) > 30
+        let state = silence.observe(silentFor: idle, meetingAppOnMicrophone: held, now: Date())
+        var countdown: Int?
+        switch state {
+        case .speaking, .quiet:
+            silenceWarned = false
+        case .stopping(let seconds):
+            countdown = seconds
+            if !silenceWarned {
+                silenceWarned = true
+                Notify.send(title: "Recording stops in one minute",
+                            body: "There has been no sound for four minutes. Choose Keep Recording to carry on.",
+                            category: Self.silenceCategory)
+            }
+        case .stop:
+            FileHandle.standardError.write(Data("auto-stop: \(Int(idle))s of silence on both tracks\n".utf8))
             stopSession()
             if resumable != nil {
                 notifyUser(
-                    title: "quill — meeting auto-stopped",
-                    body: "5 minutes of silence. It stays resumable from the menu for 30 minutes."
+                    title: "Recording stopped after five minutes of silence",
+                    body: "You can resume it from Quilla for the next 30 minutes."
                 )
             }
-        } else {
-            menuBar.setBlinking(idle >= Self.idleBlinkSeconds)
-            library.live?.quiet = idle >= Self.idleBlinkSeconds
+            return
         }
+        menuBar.setBlinking(state != .speaking)
+        status.quiet = state != .speaking
+        status.stopsIn = countdown
+        library.live?.quiet = state != .speaking
+    }
+
+    /// The user overruled the silence countdown for this recording.
+    private func keepRecording() {
+        guard session != nil else { return }
+        silence.kept = true
+        (status.stopsIn, silenceWarned) = (nil, false)
     }
 
     private func stopSession() {
@@ -562,16 +788,20 @@ final class AppController {
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
-            "○ \(saved ? "stopped" : "interrupted") · \(elapsed) · \(session.dir.path)\n".utf8
+            "○ \(saved ? "stopped" : "interrupted") · \(elapsed)\n".utf8
         ))
         self.session = nil
         ticker?.invalidate()
         ticker = nil
         idleTimer?.invalidate()
         idleTimer = nil
+        levelTimer?.invalidate()
+        levelTimer = nil
+        (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
+        menuBar.showLevels(microphone: 0, system: 0)
         menuBar.setBlinking(false)
-        menuBar.updateStreaming(nil)
-        menuBar.update(recording: false, elapsed: nil)
+        (status.stream, status.quiet, status.stopsIn) = (nil, false, nil)
+        status.phase = saved ? .finishing : .idle
         menuBar.updateLiveItem(visible: false, checked: liveWanted)
         livePanel?.close()
         livePanel = nil
@@ -585,12 +815,12 @@ final class AppController {
             library.resumable = nil
             let reason = session.writeFailed ? "Couldn’t write audio." : "Couldn’t save recording metadata."
             library.failure = "\(reason) Recording interrupted. Check the files in \(session.dir.lastPathComponent)."
-            notifyUser(title: "quill — recording interrupted", body: reason)
+            notifyUser(title: "Recording interrupted", body: reason)
             return
         }
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.resumeLabelText() == nil { self?.library.resumable = nil }
+                self?.expireResume()
             }
         }
 
@@ -601,23 +831,23 @@ final class AppController {
             defer { pendingTasks -= 1 }
             await session.finishStreaming()
             await transcription.enqueue(dir, policy: session.policy)
+            if status.phase == .finishing { status.phase = .idle }
         }
     }
 
-    private func showTranscription(_ status: TranscriptionCoordinator.Status) {
-        switch status {
+    private func showTranscription(_ update: TranscriptionCoordinator.Status) {
+        switch update {
         case .idle:
             transcriptionActive = false
-            menuBar.updateTranscription(nil)
+            status.pipeline = nil
         case .transcribing(let name, let queued):
             transcriptionActive = true
             library.failed.remove(name)
             library.processing.insert(name)
             library.waitingForTranscription.remove(name)
-            menuBar.updateTranscription(
-                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
-            )
+            status.pipeline = .transcribing(title(name), queued: queued)
         case .written(let name):
+            if case .transcribing = status.pipeline { status.pipeline = .writingNotes(title(name)) }
             library.outputChanged(name)
         case .finished(let name, let failed):
             library.processing.remove(name)
@@ -626,21 +856,25 @@ final class AppController {
             library.outputChanged(name)
         case .failed(let name):
             transcriptionActive = false
-            menuBar.updateTranscription("transcription failed · \(name)")
+            status.pipeline = .failed(title(name))
         }
+    }
+
+    /// The meeting's title for a status line, given its folder name.
+    private func title(_ folder: String) -> String {
+        library.meetings.first { $0.id.lastPathComponent == folder }?.title
+            ?? Notify.title(of: root.appendingPathComponent(folder, isDirectory: true))
     }
 
     private func tick() {
         guard let session else { return }
+        checkSpace(session)
         if session.writeFailed {
             stopSession()
             return
         }
-        menuBar.update(
-            recording: true,
-            elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
-        )
-        menuBar.updateStreaming(session.streaming.map { "streaming: \($0.stateDescription)" })
+        status.stream = session.streaming?.stateDescription
+        status.phase = .recording(seconds: Int(Date().timeIntervalSince(session.startedAt)))
         library.live?.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         library.live?.stream = session.streaming?.stateDescription
         refreshLiveTranscript()
