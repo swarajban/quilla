@@ -37,6 +37,10 @@ final class MenuBarController: NSObject {
     /// Apps the user asked never to be prompted about, and how to undo that.
     var ignoredApps: () -> [String] = { [] }
     var onAskAgain: ((String) -> Void)?
+    private let pillItem = NSMenuItem(title: "Show Recording Pill", action: #selector(MenuBarController.pillClicked), keyEquivalent: "")
+    /// The optional always-on-top recording indicator.
+    var pillEnabled: () -> Bool = { false }
+    var onTogglePill: (() -> Void)?
     private let levelsItem = NSMenuItem()
     private let levels = LevelsView(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
 
@@ -180,6 +184,9 @@ final class MenuBarController: NSObject {
         micItem.submenu = NSMenu()
         menu.addItem(micItem)
         menu.addItem(elapsedItem)
+        pillItem.target = self
+        pillItem.toolTip = "A small always-on-top indicator with elapsed time, levels and Stop while recording"
+        menu.addItem(pillItem)
         shortcutItem.submenu = NSMenu()
         menu.addItem(shortcutItem)
 
@@ -261,6 +268,7 @@ final class MenuBarController: NSObject {
         nowItem.isHidden = status.phase != .idle
         meetItem.isHidden = status.phase != .idle
         micItem.isHidden = status.phase == .unavailable
+        pillItem.isHidden = status.phase == .unavailable
         shortcutItem.isHidden = status.phase == .unavailable
         elapsedItem.state = self.status.showsElapsed ? .on : .off
         updateChrome()
@@ -417,6 +425,11 @@ final class MenuBarController: NSObject {
         shortcutItem.title = current.choice == .off ? "Global Shortcut" : "Global Shortcut (\(current.choice.label))"
     }
 
+    @objc private func pillClicked() {
+        onTogglePill?()
+        pillItem.state = pillEnabled() ? .on : .off
+    }
+
     @objc private func elapsedClicked() {
         UserDefaults.standard.set(status.showsElapsed, forKey: Self.elapsedKey)
         show(status)
@@ -482,6 +495,7 @@ extension MenuBarController: NSMenuDelegate {
             }
             rebuildMicMenu()
             rebuildShortcutMenu()
+            pillItem.state = pillEnabled() ? .on : .off
             rebuildAskAgainMenu()
             promptItem.isHidden = promptEnabled == nil
             promptItem.state = promptEnabled?() == true ? .on : .off
