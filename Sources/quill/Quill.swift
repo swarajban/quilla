@@ -222,6 +222,7 @@ final class AppController {
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
         library.review = { [weak self] in self?.editMeet($0) }
+        library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
@@ -261,7 +262,10 @@ final class AppController {
         }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
-        menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
+        menuBar.onSelectMic = { [weak self] uid in
+            InputDevices.selectedUID = uid
+            self?.start.selectedFromMenu(uid)
+        }
         hotKey.pressed = { [weak self] in self?.shortcutPressed() }
         hotKeyRegistered = hotKey.use(RecordShortcut.chosen)
         menuBar.shortcut = { [weak self] in (RecordShortcut.chosen, self?.hotKeyRegistered ?? true) }
@@ -811,12 +815,14 @@ final class AppController {
             transcriptionActive = true
             library.failed.remove(name)
             library.processing.insert(name)
+            library.waitingForTranscription.remove(name)
             status.pipeline = .transcribing(title(name), queued: queued)
         case .written(let name):
             if case .transcribing = status.pipeline { status.pipeline = .writingNotes(title(name)) }
             library.outputChanged(name)
         case .finished(let name, let failed):
             library.processing.remove(name)
+            library.waitingForTranscription.remove(name)
             if failed { library.failed.insert(name) }
             library.outputChanged(name)
         case .failed(let name):

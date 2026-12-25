@@ -22,6 +22,7 @@ struct AskMessage: Equatable, Sendable {
 struct AskExchange: Equatable, Sendable {
     let question: String
     let answer: String
+    var folders: [String] = []
 }
 
 /// Exactly what one question sends, built locally before anything leaves.
@@ -77,12 +78,14 @@ enum AskPrompt {
     }
 
     /// Earlier questions and answers, newest kept first, within the budget.
-    static func history(_ exchanges: [AskExchange], budget: Int = AskBudget.history) -> [AskMessage] {
+    static func history(_ exchanges: [AskExchange], budget: Int = AskBudget.history,
+                        disclosed: Set<String>? = nil) -> [AskMessage] {
         var kept = [AskExchange]()
         var used = 0
         for exchange in exchanges.reversed() where !exchange.question.isEmpty && !exchange.answer.isEmpty {
             used += AskBudget.tokens(exchange.question) + AskBudget.tokens(exchange.answer)
             guard used <= budget, kept.count < 8 else { break }
+            if let disclosed, exchange.folders.isEmpty || !exchange.folders.allSatisfy(disclosed.contains) { break }
             kept.append(exchange)
         }
         return kept.reversed().flatMap {
@@ -234,7 +237,9 @@ enum AskPrompt {
             text.append("")
         }
         text += ["## Question", question]
-        return AskPacket(system: system, messages: earlier + [AskMessage(role: .user, text: text.joined(separator: "\n"))],
+        let disclosed = Set(order.map { pool[$0].folder })
+        let replay = history(exchanges, disclosed: disclosed)
+        return AskPacket(system: system, messages: replay + [AskMessage(role: .user, text: text.joined(separator: "\n"))],
                          refs: refs, meetings: numbers, turnsSent: sent,
                          turnsTotal: eligible.reduce(0) { $0 + pool[$1].turns.count })
     }

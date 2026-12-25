@@ -41,6 +41,9 @@ enum MeetingSidecar {
 
 /// What the user changed about one meeting, stored in `user.json`.
 struct MeetingUserData: Equatable, Sendable {
+    /// Something is at `user.json` that is not a readable JSON object. It is left exactly as found.
+    struct Damaged: Error {}
+
     var title: String?
     var pinned = false
 
@@ -57,9 +60,13 @@ struct MeetingUserData: Equatable, Sendable {
     /// Apply a change the user asked for. Keys this build does not know are
     /// kept, the write is atomic, and a file with nothing left in it is
     /// removed so an untouched meeting folder stays exactly as recorded.
+    /// A file that exists but cannot be read as a JSON object (truncated,
+    /// oversized, a link, not an object) is never replaced: this throws.
     @discardableResult
     static func update(in dir: URL, _ change: (inout Self) -> Void) throws -> Self {
-        var json = MeetingSidecar.object(MeetingSidecar.user, in: dir) ?? [:]
+        let found = MeetingSidecar.object(MeetingSidecar.user, in: dir)
+        guard found != nil || MeetingSidecar.missing(MeetingSidecar.user, in: dir) else { throw Damaged() }
+        var json = found ?? [:]
         var value = Self(title: json["title"] as? String, pinned: json["pinned"] as? Bool == true)
         let before = value
         change(&value)
@@ -79,8 +86,10 @@ struct MeetingUserData: Equatable, Sendable {
 }
 
 /// The one place a meeting's displayed title is decided. Precedence: the
-/// user's rename, then the calendar event, then the AI title, then the name
-/// in the folder, then the time it started.
+/// user's rename, then the name typed when the recording was started (kept
+/// in the folder name), then the calendar event, then the AI title, then
+/// the time it started. A name a person typed is never replaced by a
+/// calendar or AI title.
 enum MeetingTitle {
     enum Source: String, Sendable { case user, calendar, insights, folder, time }
 
@@ -91,18 +100,34 @@ enum MeetingTitle {
 
     static let limit = 200
 
-    /// One trimmed line of at most `limit` characters, or nil when nothing is left.
+    /// One trimmed line of at most `limit` characters, or nil when nothing is
+    /// left. Control and invisible formatting characters are dropped (a title
+    /// can come from a model reading untrusted speech); joiners that shape
+    /// emoji and scripts are kept.
     static func clean(_ raw: String) -> String? {
-        let line = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return line.isEmpty ? nil : String(line.prefix(limit))
+        var line = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: line.append(" ")
+            case .format where scalar != "\u{200C}" && scalar != "\u{200D}": continue
+            default: line.append(scalar)
+            }
+        }
+        let words = String(line).split(separator: " ", omittingEmptySubsequences: true)
+        let text = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : String(text.prefix(limit))
     }
 
-    /// The title a sidecar file supplies, if any, without the folder fallback.
-    static func sidecar(in dir: URL) -> Resolved? {
-        let sources: [(String, Source)] = [(MeetingSidecar.user, .user), (MeetingSidecar.context, .calendar),
-                                           (MeetingSidecar.insights, .insights)]
-        for (file, source) in sources {
+    /// A title that outranks the one recorded with the meeting, if any: the
+    /// user's rename always, a calendar or AI title only when no name was
+    /// typed at the start. Pass `user` when user.json has already been read,
+    /// so it is not read twice.
+    static func sidecar(in dir: URL, user: MeetingUserData? = nil) -> Resolved? {
+        if let title = user.map(\.title) ?? (MeetingSidecar.object(MeetingSidecar.user, in: dir)?["title"] as? String).flatMap(clean) {
+            return Resolved(text: title, source: .user)
+        }
+        guard RecordingSession.name(from: dir.lastPathComponent) == nil else { return nil }
+        for (file, source) in [(MeetingSidecar.context, Source.calendar), (MeetingSidecar.insights, .insights)] {
             if let title = (MeetingSidecar.object(file, in: dir)?["title"] as? String).flatMap(clean) {
                 return Resolved(text: title, source: source)
             }
@@ -110,7 +135,7 @@ enum MeetingTitle {
         return nil
     }
 
-    /// The title from the recording's folder name or, failing that, its start time.
+    /// The name typed at the start, as the folder keeps it, or failing that the start time.
     static func fallback(folder: String, started: Date) -> Resolved {
         guard let name = RecordingSession.name(from: folder) else {
             return Resolved(text: "Meeting at \(started.formatted(date: .omitted, time: .shortened))", source: .time)
@@ -118,7 +143,7 @@ enum MeetingTitle {
         return Resolved(text: name.prefix(1).uppercased() + name.dropFirst(), source: .folder)
     }
 
-    static func resolve(in dir: URL, started: Date) -> Resolved {
-        sidecar(in: dir) ?? fallback(folder: dir.lastPathComponent, started: started)
+    static func resolve(in dir: URL, started: Date, user: MeetingUserData? = nil) -> Resolved {
+        sidecar(in: dir, user: user) ?? fallback(folder: dir.lastPathComponent, started: started)
     }
 }
