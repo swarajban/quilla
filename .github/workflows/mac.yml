@@ -18,8 +18,12 @@ on:
     branches: [master]
     paths:
       - .github/workflows/mac.yml
+      - .github/scripts/warnings.sh
       - Package.swift
       - Package.resolved
+      - Sources/**
+      - Tests/**
+      - '!**.md'
 
 permissions:
   contents: read
@@ -27,13 +31,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # One job on purpose: hosted Macs are slow to arrive, so every pull request waits for one runner, not three.
 # The app steps run for package, source, test and packaging-script changes; the distribution steps run for
 # anything the native Mac project builds. A source change is archived once, by the staged rehearsal; the
 # direct archive of the checked-in project runs only when the project, its packages or this workflow change.
-# A push to master only refreshes the dependency cache.
+# Master keeps the active app checks and the newest pending push for readable test logs and renders.
 jobs:
   mac:
     # GitHub hands out macOS 15 and macOS 26 runners from separate pools, and either one alone leaves jobs
