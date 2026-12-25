@@ -111,6 +111,39 @@ private struct Synced {
     #expect(fixture.receipt(flaky)?["failure"] == nil && WorkLedger.entry(for: flaky)?.steps.contains(.sync) != true)
 }
 
+@Test func calendarTitlesStayLocalForUploadsClearedRenamesAndOldPendingReceipts() async throws {
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let dir = try fixture.meeting("")
+    let wire = Wire([204, 204, 204, 204])
+    let sync = fixture.worker(wire)
+    let privateTitle = "Calendar metadata stays local"
+    try Data(#"{"title":"Calendar metadata stays local"}"#.utf8).write(to: dir.appendingPathComponent("context.json"))
+    let insights = dir.appendingPathComponent("insights.json")
+    try Data(#"{"title":"Generated heading"}"#.utf8).write(to: insights)
+    #expect(MeetingTitle.resolve(in: dir, started: Date()).source == .calendar)
+    await sync.prepare(dir)
+    await sync.enqueue(dir)
+    try await fixture.idle(sync, for: .milliseconds(80))
+    try MeetingUserData.update(in: dir) { $0.title = "Explicit rename" }
+    await sync.rename(dir, to: "Explicit rename")
+    try await fixture.idle(sync, for: .milliseconds(80))
+    try MeetingUserData.update(in: dir) { $0.title = nil }
+    await sync.rename(dir, to: privateTitle)
+    try await fixture.idle(sync, for: .milliseconds(80))
+    try FileManager.default.removeItem(at: insights)
+    var stale = try #require(fixture.receipt(dir))
+    stale["title"] = privateTitle
+    try JSONEncoder().encode(stale).write(to: dir.appendingPathComponent("library-sync.json"))
+    await sync.resumePending([dir])
+    try await fixture.idle(sync)
+    try #require(wire.sent.count == 4)
+    let titles = try wire.sent.map { try fixture.body($0)["title"] as? String }
+    #expect(titles.prefix(3) == ["Generated heading", "Explicit rename", "Generated heading"])
+    #expect(titles[3]?.hasPrefix("Meeting at ") == true)
+    #expect(wire.sent.allSatisfy { !String(decoding: $0.httpBody ?? Data(), as: UTF8.self).contains(privateTitle) })
+}
+
 @Test func renameSendsOnlyATitleAndOnlyForAMeetingAlreadyInTheLibrary() async throws {
     let fixture = Synced()
     defer { fixture.remove() }
