@@ -70,6 +70,17 @@ private func provider(_ json: String) throws -> [XAIWord] {
     // The same word said twice in a row is two words.
     #expect(locked.take(try provider(#"[{"text":"no","start":1.3,"end":1.5},{"text":"no","start":1.6,"end":1.8}]"#)).map(\.text) == ["no", "no"])
 
+    // Quick repeats inside one final and across two are all kept: "I I
+    // think", a code read out digit by digit, a second "bye".
+    locked = LockedWords(diarize: false)
+    let stutter = locked.take(try provider(#"[{"text":"I","start":0.0,"end":0.1},{"text":"I","start":0.15,"end":0.25},{"text":"think","start":0.3,"end":0.6}]"#))
+    let digits = locked.take(try provider(#"[{"text":"0","start":1.0,"end":1.1},{"text":"0","start":1.11,"end":1.21},{"text":"7","start":1.22,"end":1.4}]"#))
+    let turns = locked.take(try provider(#"[{"text":"no","start":2.0,"end":2.1},{"text":"yeah","start":2.1,"end":2.2},{"text":"no","start":2.2,"end":2.3}]"#))
+    let bye = locked.take(try provider(#"[{"text":"bye","start":3.0,"end":3.2}]"#)) + locked.take(try provider(#"[{"text":"bye","start":3.25,"end":3.4}]"#))
+    #expect((stutter + digits + turns + bye).map(\.text) == ["I", "I", "think", "0", "0", "7", "no", "yeah", "no", "bye", "bye"])
+    // And the whole lot restated afterwards still adds nothing.
+    #expect(locked.take(try provider(#"[{"text":"0","start":1.0,"end":1.1},{"text":"0","start":1.11,"end":1.21},{"text":"7","start":1.22,"end":1.4},{"text":"bye","start":3.0,"end":3.2},{"text":"bye","start":3.26,"end":3.41}]"#)).isEmpty)
+
     // Zero-length words are words.
     locked = LockedWords(diarize: false)
     let zero = locked.take(try provider(#"[{"text":"uh","start":0.0,"end":0.0},{"text":"ok","start":0.0,"end":0.3}]"#))

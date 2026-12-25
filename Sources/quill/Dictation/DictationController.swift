@@ -185,13 +185,25 @@ final class DictationController {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxCaptureSeconds, execute: limit)
     }
 
-    /// The key has been down for the maximum time, or its release was lost:
-    /// end the capture as if it had been released.
+    /// The key has been down for the maximum time. Far more likely its
+    /// release was lost than that someone dictated for five minutes, so the
+    /// capture is dropped: minutes of room audio must not be transcribed and
+    /// typed into whatever has focus.
     private func captureLimitReached() {
         guard state == .recording else { return }
-        log("dictation: stopped at the time limit")
+        log("dictation: stopped at the time limit; nothing was pasted")
+        captureLimit = nil
+        mic?.stop()
+        mic = nil
+        stream?.cancel()
+        stream = nil
+        if let url = audioURL { try? FileManager.default.removeItem(at: url) }
+        audioURL = nil
+        state = .idle
+        // The key now counts as released; its real release, if it ever
+        // comes, starts nothing.
         hotkey.forceUp()
-        if state == .recording { stopCaptureAndTranscribe() }
+        flash("dictation stopped after 5 minutes — nothing pasted")
     }
 
     private func stopCaptureAndTranscribe() {
