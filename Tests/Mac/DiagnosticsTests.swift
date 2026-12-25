@@ -18,6 +18,18 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
 }
 
 @Suite struct DiagnosticsTests {
+    @Test func displaySurfacesFixesFirstWithoutDuplicatingRows() throws {
+        var facts = DiagnosticFacts()
+        facts.microphone = .denied
+        facts.recordings = .init(path: "/Recordings", usable: false)
+        let diagnostics = Diagnostics(facts)
+        let first = try #require(diagnostics.displaySections.first)
+        #expect(first.id == "attention" && first.rows.count == diagnostics.needsAttention)
+        #expect(first.rows.allSatisfy { $0.level == .attention })
+        #expect(diagnostics.displaySections.flatMap(\.rows).map(\.id).sorted() == diagnostics.sections.flatMap(\.rows).map(\.id).sorted())
+        #expect(diagnostics.displaySections.allSatisfy { !$0.rows.isEmpty })
+    }
+
     @Test func reportHoldsNoSecretsAddressesOrContent() {
         let secrets = ["file-secret-xai", "file-secret-token", "environment-secret", "keychain-secret-value",
                        "library.private.example", "secret-hook --flag", "Prompt with private names",

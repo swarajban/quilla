@@ -9,16 +9,17 @@ struct FirstRunView: View {
             HStack(spacing: 12) {
                 Plume().frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.step.title).font(.system(size: 26, weight: .bold, design: .serif))
+                    Text(model.plan == nil ? model.step.title : "Review settings").font(.system(size: 26, weight: .bold, design: .serif))
                         .accessibilityAddTraits(.isHeader)
                     Text("Step \(model.index + 1) of \(model.steps.count)").font(.callout).foregroundStyle(Color.muted)
                 }
             }
-            .padding(.horizontal, 30).padding(.top, 34).padding(.bottom, 14)
+            .padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     switch model.step {
-                    case .welcome: welcome
+                    case .welcome:
+                        if let plan = model.plan { preview(plan) } else { welcome }
                     case .folders: folders
                     case .processing: processing
                     case .permissions: permissions
@@ -28,7 +29,7 @@ struct FirstRunView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 30).padding(.vertical, 10)
-            }.id(model.step)
+            }.id(model.step.rawValue + (model.plan == nil ? "" : "-import"))
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.circle")
                     .foregroundStyle(Color.rust).padding(.horizontal, 30).padding(.bottom, 10)
@@ -55,7 +56,7 @@ struct FirstRunView: View {
                 }
             }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
         }
-        .frame(width: 640, height: 640)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.paper.ignoresSafeArea())
         .foregroundStyle(Color.type).tint(Color.rust)
         .toggleStyle(.switch).textFieldStyle(.roundedBorder)
@@ -84,37 +85,42 @@ struct FirstRunView: View {
 
     private var welcome: some View {
         Group {
-            Text("Quilla records your meetings on this Mac, turns them into transcripts and notes, and keeps everything in a folder you own. Setup takes about a minute, and every choice can be changed later in Settings.")
+            Text("Record meetings on this Mac and turn them into transcripts and notes. You can change any of these choices later in Settings.")
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             point("waveform", "Two tracks, one meeting",
-                  "Your microphone and the Mac’s audio are recorded separately, so the transcript knows who is you.")
+                  "Quilla records your microphone separately from the call so it can tell your voice from the other speakers.")
             point("lock.shield", "You choose what leaves this Mac",
                   "Audio goes only to the transcription provider you pick, transcripts and meeting notes only to the summary provider you pick. Or keep everything here.")
             point("folder", "Plain files",
                   "Each meeting is a folder of audio, transcript and summary you can read without Quilla.")
             if model.sandboxed {
-                SettingsCard("Coming from the Quill you built yourself?") {
-                    SettingsHint("This app has its own settings, keys and permissions. You can bring your settings over from the old settings file, usually ~/.config/quill/config.json. It is read on this Mac only, and the old install isn’t changed. Quit the old Quill before you record with this one, so a meeting isn’t recorded twice.")
-                    if let plan = model.plan {
-                        ForEach(plan.items) { item in
-                            HStack(alignment: .top, spacing: 9) {
-                                Image(systemName: item.imported ? "checkmark.circle.fill" : "minus.circle")
-                                    .foregroundStyle(item.imported ? Color.sage : Color.muted)
-                                    .frame(width: 18).padding(.top, 2).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title).fontWeight(.medium)
-                                    SettingsHint(item.detail)
-                                }
-                            }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(item.title), \(item.imported ? "will be imported" : "not imported"). \(item.detail)")
-                        }
-                    } else if model.imported {
+                SettingsCard("Already using Quill on this Mac?") {
+                    SettingsHint("Review your old settings from ~/.config/quill/config.json. The file stays on this Mac and won’t be changed. Quit the old app before recording to avoid recording twice.")
+                    if model.imported {
                         Label("Settings imported.", systemImage: "checkmark.circle").foregroundStyle(Color.sage)
                     } else {
                         Button("Choose Settings File…") { model.chooseImport() }.pointingHand()
                     }
                 }
+            }
+        }
+    }
+
+    private func preview(_ plan: ConfigImport) -> some View {
+        SettingsCard("From your other installation") {
+            SettingsHint("Checked items will be imported. Your original settings file won’t change.")
+            ForEach(plan.items) { item in
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: item.imported ? "checkmark.circle.fill" : "minus.circle")
+                        .foregroundStyle(item.imported ? Color.sage : Color.muted)
+                        .frame(width: 18).padding(.top, 2).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title).fontWeight(.medium)
+                        SettingsHint(item.detail)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(item.title), \(item.imported ? "will be imported" : "not imported"). \(item.detail)")
             }
         }
     }
@@ -285,9 +291,10 @@ struct FirstRunView: View {
     // MARK: Done
 
     private func recap(_ title: String, _ value: String) -> some View {
-        LabeledContent(title) {
-            Text(value).foregroundStyle(Color.muted).multilineTextAlignment(.trailing)
-        }
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).frame(width: 100, alignment: .leading)
+            Text(value).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
     }
 
     private var done: some View {
