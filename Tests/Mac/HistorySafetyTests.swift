@@ -176,7 +176,11 @@ private struct Archive {
         for case let url as URL in all {
             let info = try url.resourceValues(forKeys: Set(keys))
             let stamp = info.contentModificationDate?.timeIntervalSince1970 ?? 0
-            let path = String(url.path.dropFirst(base.path.count))
+            // Relative to the fixture whichever spelling of the temporary
+            // folder the enumerator hands back (/var or /private/var).
+            let parts = url.pathComponents
+            let cut = parts.lastIndex(of: base.lastPathComponent) ?? -1
+            let path = "/" + parts[(cut + 1)...].joined(separator: "/")
             if info.isSymbolicLink == true {
                 result[path] = "link \(try FileManager.default.destinationOfSymbolicLink(atPath: url.path))"
             } else if info.isDirectory == true {
