@@ -7,6 +7,9 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     let duration: Int
     let meet: Bool
     var capture: CaptureMarker.State = .clear
+    /// The title from user.json, context.json or insights.json, when one of them names this meeting.
+    var named: MeetingTitle.Resolved?
+    var pinned = false
 
     var interrupted: Bool { capture != .clear }
 
@@ -20,11 +23,9 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     }
 
     var title: String {
-        guard let name = RecordingSession.name(from: id.lastPathComponent) else {
-            return "Meeting at \(time)"
-        }
-        return name.prefix(1).uppercased() + name.dropFirst()
+        named?.text ?? MeetingTitle.fallback(folder: id.lastPathComponent, started: started).text
     }
+    var renamed: Bool { named?.source == .user }
 
     var time: String { started.formatted(date: .omitted, time: .shortened) }
     var length: String {
@@ -54,12 +55,18 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
                   info.isDirectory == true, info.isSymbolicLink != true else { continue }
             let session = root.appendingPathComponent(dir.lastPathComponent, isDirectory: true)
             let capture = CaptureMarker.state(in: dir)
+            var meeting: Self
             if let data = read(dir, "meta.json"), let meta = try? decoder.decode(Metadata.self, from: data) {
-                result.append(Self(id: session, started: meta.started, duration: meta.duration_seconds,
-                                   meet: meta.google_meet == true, capture: capture))
+                meeting = Self(id: session, started: meta.started, duration: meta.duration_seconds,
+                               meet: meta.google_meet == true, capture: capture)
             } else if case .interrupted(let marker) = capture {
-                result.append(Self(id: session, started: marker.started, duration: 0, meet: marker.meet, capture: capture))
+                meeting = Self(id: session, started: marker.started, duration: 0, meet: marker.meet, capture: capture)
+            } else {
+                continue
             }
+            meeting.named = MeetingTitle.sidecar(in: dir)
+            meeting.pinned = MeetingUserData.read(in: dir).pinned
+            result.append(meeting)
         }
         return result.sorted {
             $0.started == $1.started ? $0.id.path > $1.id.path : $0.started > $1.started
@@ -236,6 +243,28 @@ final class MeetingLibrary {
             document = nil
             selection = dir
             read()
+        }
+    }
+
+    /// Rename a meeting for display. The folder and its recording are left
+    /// alone; an empty title returns to the automatic one.
+    func rename(_ dir: URL, to title: String) {
+        change(dir) { $0.title = title }
+    }
+
+    func setPinned(_ dir: URL, _ pinned: Bool) {
+        change(dir) { $0.pinned = pinned }
+    }
+
+    private func change(_ dir: URL, _ edit: (inout MeetingUserData) -> Void) {
+        guard let index = meetings.firstIndex(where: { $0.id == dir }) else { return }
+        do {
+            let user = try MeetingUserData.update(in: dir, edit)
+            meetings[index].pinned = user.pinned
+            meetings[index].named = MeetingTitle.sidecar(in: dir)
+            if !term.isEmpty { search() }
+        } catch {
+            failure = "Couldn’t save that change. Check access to your recordings folder."
         }
     }
 
