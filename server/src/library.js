@@ -48,6 +48,7 @@ export function openLibrary(path) {
 function initialize(db, path) {
   db.exec(`
     PRAGMA busy_timeout = 3000;
+    PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     BEGIN IMMEDIATE;
@@ -60,7 +61,8 @@ function initialize(db, path) {
       id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
       notes TEXT, actionItems TEXT NOT NULL
     ) STRICT;
-    CREATE TRIGGER IF NOT EXISTS clear_details AFTER UPDATE ON meetings BEGIN
+    DROP TRIGGER IF EXISTS clear_details;
+    CREATE TRIGGER IF NOT EXISTS clear_replaced_details AFTER UPDATE OF transcript ON meetings BEGIN
       DELETE FROM details WHERE id=old.id;
     END;
     CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
@@ -77,6 +79,10 @@ function initialize(db, path) {
       INSERT INTO search(rowid,title,summary,transcript)
       VALUES (new.rowid,new.title,new.summary,new.transcript);
     END;
+    CREATE TRIGGER IF NOT EXISTS on_delete AFTER DELETE ON meetings BEGIN
+      INSERT INTO search(search,rowid,title,summary,transcript)
+      VALUES ('delete',old.rowid,old.title,old.summary,old.transcript);
+    END;
     COMMIT;
   `);
 
@@ -87,6 +93,8 @@ function initialize(db, path) {
       source=excluded.source, transcript=excluded.transcript, summary=excluded.summary
   `);
   const read = db.prepare("SELECT * FROM meetings WHERE id=?");
+  const rename = db.prepare("UPDATE meetings SET title=$title WHERE id=$id AND title<>$title");
+  const remove = db.prepare("DELETE FROM meetings WHERE id=? AND title=?");
   const saveDetails = db.prepare("INSERT INTO details (id,notes,actionItems) VALUES (?,?,?)");
   const full = db.prepare("SELECT m.*, d.notes, d.actionItems FROM meetings m LEFT JOIN details d USING(id) WHERE m.id=?");
   const passages = new Map(["transcript", "summary", "notes"].map(field => [
@@ -111,6 +119,8 @@ function initialize(db, path) {
       }
     },
     get: id => read.get(id),
+    rename: (id, title) => rename.run({ id, title }),
+    remove: (id, title) => remove.run(id, title).changes === 1,
     read(id) {
       const row = full.get(id);
       if (row) row.actionItems = JSON.parse(row.actionItems ?? "[]");

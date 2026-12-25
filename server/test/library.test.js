@@ -87,6 +87,52 @@ test("device reads require a separate explicit scope and return text, never owne
   assert.deepEqual(await (await send("/api/read", headers, { id })).json(), { ...data, notes: null, actionItems: [] });
 });
 
+test("title-only edits preserve details and owner-confirmed deletion clears the synced record and its index", async t => {
+  const reader = token();
+  const { base, send, login, library } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
+  const session = await login();
+  const extras = { notes: "Draft", actionItems: [{ text: "Plan" }] };
+  const old = { ...meeting, ...extras };
+  const patch = (body, headers = bearer(device)) => fetch(base + upload, {
+    method: "PATCH", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+  const title = "Sunset planning";
+  const search = async query => (await (await send("/owner/list", session, { query })).json()).meetings;
+  assert.equal((await send(upload, bearer(phone), old)).status, 204);
+  const before = library.read(id);
+  for (const headers of [session, bearer(agent), {}]) assert.equal((await patch({ title }, headers)).status, 401);
+  for (const body of [{ title: "" }, { title, transcript: "other" }, { title: "x".repeat(501) }]) {
+    assert.equal((await patch(body)).status, 400);
+  }
+  assert.deepEqual(library.read(id), before);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await patch({ title }, bearer(reader))).status, 204);
+  assert.deepEqual({ ...library.read(id) }, { ...before, title });
+  assert.equal((await search("courtyard")).length, 0);
+  assert.equal((await search("sunset projector")).length, 1);
+  const deletion = { id, title, confirm: true };
+  for (const headers of [{}, bearer(agent), bearer(device), bearer(reader)]) {
+    assert.equal((await send("/owner/delete", { ...headers, origin }, deletion)).status, 401);
+  }
+  assert.equal((await send("/owner/delete", { cookie: session.cookie }, deletion)).status, 403);
+  for (const body of [{ id, title }, { ...deletion, confirm: false }, { ...deletion, all: true }]) {
+    assert.equal((await send("/owner/delete", session, body)).status, 400);
+  }
+  assert.equal((await send("/owner/delete", session, { ...deletion, title: old.title })).status, 409);
+  assert.equal(library.read(id).title, title);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 204);
+  assert.equal((await send("/owner/delete", session, deletion)).status, 409);
+  assert.equal((await patch({ title })).status, 204);
+  assert.equal((await send("/api/read", bearer(reader), { id })).status, 404);
+  assert.equal(library.get(id), undefined);
+  assert.equal((await send(upload, bearer(device), { ...meeting, title: "New", transcript: "new" })).status, 204);
+  assert.deepEqual(library.read(id).actionItems, []);
+  assert.equal(library.read(id).notes, null);
+  assert.equal((await search("sunset")).length, 0);
+  assert.equal((await search("projector")).length, 0);
+  assert.equal((await search("new")).length, 1);
+});
+
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {
   const reader = token();
   const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
@@ -142,6 +188,13 @@ test("additive details migration keeps pre-upgrade rows, search and legacy posit
   assert.equal(hits("projector"), 1);
   assert.equal(hits("replacement"), 0);
   library.close();
+  legacy.exec(`CREATE TRIGGER clear_details AFTER UPDATE ON meetings BEGIN
+    DELETE FROM details WHERE id=old.id;
+  END`);
+  const upgraded = openLibrary(path);
+  upgraded.rename(id, "Renamed");
+  assert.equal(upgraded.read(id).notes, "new note");
+  upgraded.close();
   write.run(id, meeting.title, meeting.startedAt, 1000, "mac", "older client", null);
   const reopened = openLibrary(path);
   t.after(() => reopened.close());

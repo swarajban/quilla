@@ -14,6 +14,8 @@ const json = express.json({ limit: "8mb", inflate: false });
 const smallJson = express.json({ limit: "16kb", inflate: false });
 const search = z.strictObject({ query: query.default(""), ...pagination, ...filters });
 const read = z.strictObject({ id: meetingId });
+const deletion = read.extend({ title: z.string().min(1).max(500), confirm: z.literal(true) });
+const rename = meeting.pick({ title: true });
 
 export function createApp(library, env, request = fetch) {
   const origin = new URL(env.PUBLIC_ORIGIN);
@@ -69,10 +71,22 @@ export function createApp(library, env, request = fetch) {
   }
   app.post("/owner/list", smallJson, listMeetings);
   app.post("/owner/read", smallJson, readMeeting);
+  app.post("/owner/delete", smallJson, (req, res) => {
+    const args = deletion.safeParse(req.body);
+    if (!args.success) return res.sendStatus(400);
+    res.sendStatus(library.remove(args.data.id, args.data.title) ? 204 : 409);
+  });
 
   app.use("/api", access.device);
   app.post("/api/list", access.reader, smallJson, listMeetings);
   app.post("/api/read", access.reader, smallJson, readMeeting);
+  app.patch("/api/meetings/:id", smallJson, (req, res) => {
+    const id = meetingId.safeParse(req.params.id);
+    const data = rename.safeParse(req.body);
+    if (!id.success || !data.success) return res.sendStatus(400);
+    library.rename(id.data, data.data.title);
+    res.sendStatus(204);
+  });
   app.put("/api/meetings/:id", json, (req, res) => {
     const id = meetingId.safeParse(req.params.id);
     const data = meeting.safeParse(req.body);
