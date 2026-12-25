@@ -111,6 +111,7 @@ private extension NSView {
     library.live?.quiet = true
     LiveSignals.shared.stopsIn = 45
     try await render("live-stopping-light", dark: false)
+    try await render("live-stopping-dark", dark: true)
     var kept = 0
     LiveSignals.shared.keepRecording = { kept += 1 }
     LiveSignals.shared.keepRecording()

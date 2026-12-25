@@ -149,9 +149,13 @@ import Testing
     let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
     panel.contentView = promptView
     panel.setContentSize(promptView.fittingSize)
+    panel.appearance = NSAppearance(named: .aqua)
     panel.orderFront(nil)
     try await Task.sleep(for: .milliseconds(300))
     try snapshot(promptView, name: "record")
+    panel.appearance = NSAppearance(named: .darkAqua)
+    try await Task.sleep(for: .milliseconds(300))
+    try snapshot(promptView, name: "record-dark")
     panel.orderOut(nil)
     let dir = try fixture.add("Courtyard cinema planning", meet: true)
     try fixture.save(turns, in: dir)
