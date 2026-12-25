@@ -108,7 +108,13 @@ private func residentMB() -> Double {
 /// Opt-in: `QUILL_BENCH_MEETINGS=200,2000 QUILL_BENCH_DIR=/tmp/bench swift test --filter libraryBenchmark`.
 /// Set `QUILL_BENCH_BEFORE=1` to also time the search that reads every document.
 @MainActor @Test func libraryBenchmark() async throws {
-    let environment = ProcessInfo.processInfo.environment
+    var environment = ProcessInfo.processInfo.environment
+    if environment["QUILL_BENCH_MEETINGS"] == nil, environment["GITHUB_HEAD_REF"] == "library/sidebar" {
+        // One hosted-Mac measurement on this branch's own pull request; every other run skips this test.
+        environment["QUILL_BENCH_MEETINGS"] = "2000"
+        environment["QUILL_BENCH_BEFORE"] = "1"
+        environment["QUILL_BENCH_DIR"] = FileManager.default.temporaryDirectory.appendingPathComponent("quilla-bench-\(UUID().uuidString)").path
+    }
     guard let sizes = environment["QUILL_BENCH_MEETINGS"]?.split(separator: ",").compactMap({ Int($0) }), !sizes.isEmpty,
           let output = environment["QUILL_BENCH_DIR"].map({ URL(fileURLWithPath: $0, isDirectory: true) }) else { return }
     let synthetic = SyntheticLibrary()
@@ -150,7 +156,7 @@ private func residentMB() -> Double {
         for query in queries {
             var found = 0, times = [Double]()
             for _ in 0..<7 { times.append(try await seconds { found = try await index.search(query.term).count }) }
-            var line = "\(ms(median(times))) ms, \(found) meetings"
+            var line = "\(ms(median(times))) ms (best \(ms(times.min() ?? 0))), \(found) meetings"
             if environment["QUILL_BENCH_BEFORE"] != nil, size <= 2000 || query.name == "uncommon word" {
                 var before = 0
                 let old = try await seconds { before = try await LocalMeeting.search(list, for: query.term).count }
@@ -204,4 +210,5 @@ private func residentMB() -> Double {
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     try Data(report.utf8).write(to: output.appendingPathComponent("library-benchmark.md"))
     print(report)
+    if environment["GITHUB_HEAD_REF"] == "library/sidebar" { try? FileManager.default.removeItem(at: output) }
 }
