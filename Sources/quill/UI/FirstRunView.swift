@@ -327,6 +327,7 @@ final class FirstRunWindow: NSObject, NSWindowDelegate {
     /// shown from `didLaunch`, after the library, so it ends up in front.
     static func openAtLaunch(hidden: Bool, canSave: @escaping () -> Bool) {
         shared.canSave = canSave
+        if let folders = Config.folders { SettingsFile.renewStaleBookmarks(at: Config.path, folders: folders) }
         shared.pending = FirstRunProgress(defaults: .standard)
             .opensAtLaunch(config: Config.current().state, hidden: hidden)
     }

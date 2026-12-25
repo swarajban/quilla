@@ -251,4 +251,68 @@ private final class ConfigFixture {
         #expect(config.folder("notes_dir")?.path == "/Volumes/Notes" && config.onStop == "hook")
         #expect(config.library(environment: [:], store: FixedStore()).destination?.host == "library.invalid")
     }
+
+    @Test func settingsNameWhatNeedsARestart() throws {
+        let fixture = try ConfigFixture()
+        for sandboxed in [false, true] {
+            let document = try SettingsDocument(url: fixture.url, mic: nil, environment: [:], vault: FixedStore(),
+                                                sandboxed: sandboxed)
+            var draft = document.initial
+            draft.voice = true
+            draft.transcribe = false
+            draft.provider = "anthropic"
+            draft.sync = true
+            draft.credentials[.xai] = SecretEdit(value: "synthetic")
+            #expect(document.restartReasons(draft).isEmpty)
+            draft.recordings = "/Volumes/Meetings"
+            draft.notes = "/Volumes/Notes"
+            draft.detection = false
+            draft.dictate = true
+            #expect(document.restartReasons(draft) == (sandboxed
+                ? ["the recordings folder", "the folder for summary copies", "meeting detection"]
+                : ["the recordings folder", "meeting detection", "dictation"]))
+        }
+    }
+
+    @Test func restartNoticeReadsAsASentence() {
+        #expect(SettingsDocument.restartNotice(["meeting detection"])
+            == "Meeting detection takes effect the next time Quilla starts. Everything else is already in use.")
+        #expect(SettingsDocument.restartNotice(["the recordings folder", "meeting detection", "dictation"])
+            .hasPrefix("The recordings folder, meeting detection and dictation take effect"))
+    }
+
+    @Test func staleFolderBookmarksAreRenewedWithoutAskingAgain() throws {
+        let fixture = try ConfigFixture()
+        let recordings = fixture.root.appendingPathComponent("Meetings")
+        let json: [String: Any] = ["recordings_dir": "/Old/Meetings", "notes_dir": "/Old/Notes", "meeting_detect": false,
+                                   "mac_bookmarks": ["recordings_dir": Data("old-r".utf8).base64EncodedString(),
+                                                     "notes_dir": Data("old-n".utf8).base64EncodedString()]]
+        try JSONSerialization.data(withJSONObject: json).write(to: fixture.url)
+        func access(stale: Bool, notes: Bool = true) -> FolderAccess {
+            FolderAccess(json: fixture.snapshot.json ?? [:]) { data, outdated in
+                if data == Data("old-n".utf8) && !notes { throw SettingsError.bookmark }
+                outdated = stale && data == Data("old-r".utf8)
+                return data == Data("old-n".utf8) ? fixture.root.appendingPathComponent("Notes") : recordings
+            }
+        }
+        let fresh: (URL) throws -> String = { Data("new-\($0.lastPathComponent)".utf8).base64EncodedString() }
+        let before = try Data(contentsOf: fixture.url)
+        #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: false), bookmark: fresh))
+        #expect(try Data(contentsOf: fixture.url) == before)
+        #expect(!SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: true)) { _ in throw SettingsError.bookmark })
+        #expect(try Data(contentsOf: fixture.url) == before)
+        #expect(access(stale: true).guidance == nil)
+
+        #expect(SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: true, notes: false), bookmark: fresh))
+        var saved = try #require(fixture.snapshot.json?["mac_bookmarks"] as? [String: String])
+        #expect(saved == ["recordings_dir": Data("new-Meetings".utf8).base64EncodedString(),
+                          "notes_dir": Data("old-n".utf8).base64EncodedString()])
+        #expect(fixture.snapshot.problem == nil && fixture.snapshot.folder("recordings_dir")?.path == "/Old/Meetings")
+        #expect(!fixture.snapshot.meetingDetect)
+
+        try JSONSerialization.data(withJSONObject: json).write(to: fixture.url)
+        #expect(SettingsFile.renewStaleBookmarks(at: fixture.url, folders: access(stale: true), bookmark: fresh))
+        saved = try #require(fixture.snapshot.json?["mac_bookmarks"] as? [String: String])
+        #expect(saved["notes_dir"] == Data("new-Notes".utf8).base64EncodedString())
+    }
 }
