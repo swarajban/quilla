@@ -142,7 +142,14 @@ final class AppController {
     private let dictation = DictationController()
     private let start = RecordingStart()
     private var session: RecordingSession?
+    /// The one description of the recorder that the menu bar shows.
+    private var status = RecorderStatus() {
+        didSet { if status != oldValue { menuBar.show(status) } }
+    }
     private var ticker: Timer?
+    private var levelTimer: Timer?
+    private var microphoneMeter = LevelMeter()
+    private var systemMeter = LevelMeter()
     /// True while the transcription queue has work — dictation stays out of
     /// the way of the meeting pipeline entirely (recording OR processing).
     private var transcriptionActive = false
@@ -205,7 +212,7 @@ final class AppController {
                 ? "Browsing only. Nothing here is recorded, processed, synced or changed. Quit and open Quilla normally to record."
                 : Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
                 : "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
-            menuBar.showUnavailable()
+            menuBar.show(RecorderStatus(phase: .unavailable))
             return
         }
         library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
@@ -215,7 +222,7 @@ final class AppController {
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
-        Notify.configure()
+        Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
         menuBar.onToggle = { [weak self] in self?.toggle() }
         menuBar.onStartNow = { [weak self] in self?.startNow() }
         menuBar.onResume = { [weak self] in self?.resumeSession() }
@@ -232,9 +239,10 @@ final class AppController {
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
         menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
-        menuBar.update(recording: false, elapsed: nil)
         // Optional features (calendar, templates) install their recording
-        // hooks here, one line each.
+        // hooks and notification actions here, one line each.
+
+        Notify.configure()
 
         pendingTasks += 1
         Task { [self, transcription, root] in
@@ -357,7 +365,10 @@ final class AppController {
         // main thread and the menu bar stays responsive meanwhile.
         starting = true
         library.startingDir = newSession.dir
-        menuBar.showStarting()
+        status.phase = .starting
+        // The user is here and has just acted: the moment to ask, once, for
+        // permission to show banners (a failed start is announced by one).
+        Notify.askPermission()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try newSession.start() }
@@ -371,14 +382,15 @@ final class AppController {
         library.startingDir = nil
         library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
-        notifyUser(title: "quill — recording failed", body: "\(error)")
+        notifyUser(title: "Recording couldn’t start",
+                   body: "Check microphone, system audio and folder permissions in Quilla.")
     }
 
     private func didStart(_ newSession: RecordingSession, resumed: Bool, confirmed: Bool, result: Result<Void, Error>) {
         starting = false
         defer { if quitAfterStart { NSApp.reply(toApplicationShouldTerminate: prepareToQuit()) } }
         if case .failure(let error) = result {
-            menuBar.update(recording: false, elapsed: nil)
+            status.phase = .idle
             menuBar.setMeetingHint(meetingBlinkAt != nil)
             if resumed, CaptureMarker.state(in: newSession.dir) != .clear {
                 resumable = nil
@@ -400,10 +412,17 @@ final class AppController {
 
         menuBar.setBlinking(false)
         menuBar.setMeetingHint(false)
-        menuBar.update(recording: true, elapsed: "0:00")
+        status.stream = newSession.streaming?.stateDescription
+        status.phase = .recording(seconds: 0)
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        // Common modes: the meters keep moving while the status menu is open.
+        let levels = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readLevels() }
+        }
+        RunLoop.main.add(levels, forMode: .common)
+        levelTimer = levels
         if session?.streaming != nil {
             idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkIdle() }
@@ -412,6 +431,20 @@ final class AppController {
         }
         menuBar.updateLiveItem(visible: session?.streaming != nil, checked: liveWanted)
         if !resumed { RecordingHooks.started(newSession.dir, confirmed) }
+    }
+
+    private func readLevels() {
+        guard let session else { return }
+        microphoneMeter.update(peak: session.mic.level.take())
+        systemMeter.update(peak: session.system.level.take())
+        menuBar.showLevels(microphone: microphoneMeter.value, system: systemMeter.value)
+    }
+
+    /// Bring one meeting forward in the library, as a notification click asks.
+    private func open(_ dir: URL) {
+        onShow?()
+        guard dir.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL else { return }
+        library.select(dir.standardizedFileURL == library.selection?.standardizedFileURL ? library.selection : dir)
     }
 
     private func toggleLivePanel() {
@@ -539,12 +572,13 @@ final class AppController {
             stopSession()
             if resumable != nil {
                 notifyUser(
-                    title: "quill — meeting auto-stopped",
-                    body: "5 minutes of silence. It stays resumable from the menu for 30 minutes."
+                    title: "Recording stopped after five minutes of silence",
+                    body: "You can resume it from Quilla for the next 30 minutes."
                 )
             }
         } else {
             menuBar.setBlinking(idle >= Self.idleBlinkSeconds)
+            status.quiet = idle >= Self.idleBlinkSeconds
             library.live?.quiet = idle >= Self.idleBlinkSeconds
         }
     }
@@ -564,9 +598,13 @@ final class AppController {
         ticker = nil
         idleTimer?.invalidate()
         idleTimer = nil
+        levelTimer?.invalidate()
+        levelTimer = nil
+        (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
+        menuBar.showLevels(microphone: 0, system: 0)
         menuBar.setBlinking(false)
-        menuBar.updateStreaming(nil)
-        menuBar.update(recording: false, elapsed: nil)
+        (status.stream, status.quiet) = (nil, false)
+        status.phase = saved ? .finishing : .idle
         menuBar.updateLiveItem(visible: false, checked: liveWanted)
         livePanel?.close()
         livePanel = nil
@@ -580,7 +618,7 @@ final class AppController {
             library.resumable = nil
             let reason = session.writeFailed ? "Couldn’t write audio." : "Couldn’t save recording metadata."
             library.failure = "\(reason) Recording interrupted. Check the files in \(session.dir.lastPathComponent)."
-            notifyUser(title: "quill — recording interrupted", body: reason)
+            notifyUser(title: "Recording interrupted", body: reason)
             return
         }
         Timer.scheduledTimer(withTimeInterval: Self.resumeWindow, repeats: false) { [weak self] _ in
@@ -596,22 +634,22 @@ final class AppController {
             defer { pendingTasks -= 1 }
             await session.finishStreaming()
             await transcription.enqueue(dir, policy: session.policy)
+            if status.phase == .finishing { status.phase = .idle }
         }
     }
 
-    private func showTranscription(_ status: TranscriptionCoordinator.Status) {
-        switch status {
+    private func showTranscription(_ update: TranscriptionCoordinator.Status) {
+        switch update {
         case .idle:
             transcriptionActive = false
-            menuBar.updateTranscription(nil)
+            status.pipeline = nil
         case .transcribing(let name, let queued):
             transcriptionActive = true
             library.failed.remove(name)
             library.processing.insert(name)
-            menuBar.updateTranscription(
-                queued > 0 ? "transcribing \(name) · \(queued) queued" : "transcribing \(name)"
-            )
+            status.pipeline = .transcribing(title(name), queued: queued)
         case .written(let name):
+            if case .transcribing = status.pipeline { status.pipeline = .writingNotes(title(name)) }
             library.outputChanged(name)
         case .finished(let name, let failed):
             library.processing.remove(name)
@@ -619,8 +657,14 @@ final class AppController {
             library.outputChanged(name)
         case .failed(let name):
             transcriptionActive = false
-            menuBar.updateTranscription("transcription failed · \(name)")
+            status.pipeline = .failed(title(name))
         }
+    }
+
+    /// The meeting's title for a status line, given its folder name.
+    private func title(_ folder: String) -> String {
+        library.meetings.first { $0.id.lastPathComponent == folder }?.title
+            ?? Notify.title(of: root.appendingPathComponent(folder, isDirectory: true))
     }
 
     private func tick() {
@@ -629,11 +673,8 @@ final class AppController {
             stopSession()
             return
         }
-        menuBar.update(
-            recording: true,
-            elapsed: Self.format(Date().timeIntervalSince(session.startedAt))
-        )
-        menuBar.updateStreaming(session.streaming.map { "streaming: \($0.stateDescription)" })
+        status.stream = session.streaming?.stateDescription
+        status.phase = .recording(seconds: Int(Date().timeIntervalSince(session.startedAt)))
         library.live?.elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         library.live?.stream = session.streaming?.stateDescription
         refreshLiveTranscript()

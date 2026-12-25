@@ -54,6 +54,7 @@ final class MicRecorder: @unchecked Sendable {
     }
     /// The same moment on the clock that stands still while the Mac sleeps.
     private var firstBufferUptime: UInt64?
+    let level = AudioLevel()
 
     // Liveness check state (voice-processing path only). Written from the tap
     // callback, read on main when deciding to fall back.
@@ -177,7 +178,8 @@ final class MicRecorder: @unchecked Sendable {
             FileHandle.standardError.write(Data("mic: no usable input right now\n".utf8))
             return
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [level] buffer, _ in
+            level.note(buffer)
             resumed.write(buffer)
         }
         engine.prepare()
@@ -444,6 +446,7 @@ final class MicRecorder: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             guard let self, !self.voiceAbandoned, let file = self.file else { return }
             if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.level.note(buffer)
 
             if !self.livenessSettled {
                 let frames = Int(buffer.frameLength)
@@ -494,6 +497,7 @@ final class MicRecorder: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
             guard let self, let file = self.file else { return }
             if self.firstBufferAt == nil { self.firstBufferAt = Date() }
+            self.level.note(buffer)
             guard let mono = AVAudioPCMBuffer(
                 pcmFormat: monoFormat,
                 frameCapacity: buffer.frameCapacity
