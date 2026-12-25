@@ -212,6 +212,9 @@ final class AppController {
         library.record = { [weak self] in self?.toggle() }
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
+        library.generateSummary = { [transcription] dir, template, plan in
+            try await transcription.request(.summarize(template: template, plan: plan), for: dir)
+        }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }

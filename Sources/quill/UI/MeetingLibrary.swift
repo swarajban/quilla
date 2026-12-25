@@ -152,6 +152,8 @@ final class MeetingLibrary {
     let root: URL
     var record: () -> Void = {}
     var recordNow: () -> Void = {}
+    var generateSummary: (@MainActor (URL, String?, SummaryRegeneration.Plan) async throws -> Void)?
+    var generatingSummaries = Set<URL>()
     var review: (URL) -> Void = { _ in }
     var resume: () -> Void = {}
     var openFolder: () -> Void = {}
