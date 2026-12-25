@@ -6,7 +6,9 @@ on:
       - .github/workflows/mac.yml
       - Package.swift
       - Package.resolved
-      - bin/**
+      - bin/package-app.sh
+      - bin/replace-app.swift
+      - bin/Quilla.icns
       - Sources/**
       - Tests/**
       - macos/**
@@ -49,7 +51,7 @@ jobs:
           elif gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate \
               --jq '.[] | .filename, (.previous_filename // empty) | select(endswith(".md") | not)' \
               > "$RUNNER_TEMP/changed"; then
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|bin/|Sources/|Tests/)' \
+            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|bin/(package-app\.sh|replace-app\.swift|Quilla\.icns)$|Sources/|Tests/)' \
               "$RUNNER_TEMP/changed" || app=false
             grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
               "$RUNNER_TEMP/changed" || distribution=false
