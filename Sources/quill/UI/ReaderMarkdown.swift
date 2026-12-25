@@ -171,6 +171,25 @@ enum Markdown {
         return nil
     }
 
+    /// The text a block shows, markup removed, for looking words up in it.
+    static func words(of block: Block) -> String {
+        switch block {
+        case .heading(_, let text), .paragraph(let text), .quote(let text), .item(_, _, let text): plain(text)
+        case .code(let text): text
+        case .table(let rows): rows.map { $0.map(plain).joined(separator: " ") }.joined(separator: "\n")
+        case .rule: ""
+        }
+    }
+
+    /// The first block holding any of `marks`, ignoring case and accents.
+    static func first(holding marks: [String], in blocks: [Block]) -> Int? {
+        guard !marks.isEmpty else { return nil }
+        return blocks.firstIndex { block in
+            let text = words(of: block)
+            return marks.contains { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        }
+    }
+
     // MARK: - Inline
 
     /// The styled runs of one block's text. A run with a link always shows its

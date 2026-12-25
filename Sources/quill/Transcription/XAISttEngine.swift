@@ -91,14 +91,18 @@ actor XAISttEngine: TranscriptionEngine {
             "multipart/form-data; boundary=\(boundary)",
             forHTTPHeaderField: "Content-Type"
         )
-        request.httpBody = Self.multipartBody(
+        // The body is assembled on disk and sent from there. Held in memory,
+        // a three-hour track was resident two or three times over while it
+        // uploaded.
+        let bodyURL = try Self.multipartFile(
             boundary: boundary,
             language: Config.transcriptionLanguage(),
             keyTerms: Config.transcriptionKeyTerms(),
             fileURL: m4aURL, diarize: diarize
         )
+        defer { try? FileManager.default.removeItem(at: bodyURL) }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.upload(for: request, fromFile: bodyURL)
         guard let http = response as? HTTPURLResponse else {
             throw EngineError.requestFailed(-1, "no HTTP response")
         }
@@ -223,6 +227,44 @@ actor XAISttEngine: TranscriptionEngine {
     static func multipartBody(
         boundary: String, language: String, keyTerms: [String], fileURL: URL, diarize: Bool = false
     ) -> Data {
+        let frame = multipartFrame(boundary: boundary, language: language, keyTerms: keyTerms,
+                                   fileName: fileURL.lastPathComponent, diarize: diarize)
+        return frame.head + ((try? Data(contentsOf: fileURL)) ?? Data()) + frame.tail
+    }
+
+    /// The same body as `multipartBody`, written to a temporary file with the
+    /// audio copied through in pieces. The caller removes it.
+    static func multipartFile(
+        boundary: String, language: String, keyTerms: [String], fileURL: URL, diarize: Bool = false,
+        chunk: Int = 1 << 20
+    ) throws -> URL {
+        let frame = multipartFrame(boundary: boundary, language: language, keyTerms: keyTerms,
+                                   fileName: fileURL.lastPathComponent, diarize: diarize)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("quill-upload-\(UUID().uuidString).body")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let output = try FileHandle(forWritingTo: url)
+            try output.write(contentsOf: frame.head)
+            let input = try FileHandle(forReadingFrom: fileURL)
+            defer { try? input.close() }
+            while let piece = try input.read(upToCount: max(1, chunk)), !piece.isEmpty {
+                try output.write(contentsOf: piece)
+            }
+            try output.write(contentsOf: frame.tail)
+            try output.close()
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
+    /// Everything that goes before the file's bytes, and after them.
+    static func multipartFrame(
+        boundary: String, language: String, keyTerms: [String], fileName: String, diarize: Bool
+    ) -> (head: Data, tail: Data) {
         var body = Data()
         body.append(Self.part("language", value: language, boundary: boundary))
         body.append(Self.part("format", value: "true", boundary: boundary))
@@ -244,11 +286,9 @@ actor XAISttEngine: TranscriptionEngine {
         }
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append(
-            "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n".data(using: .utf8)!)
+            "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: audio/mp4\r\n\r\n".data(using: .utf8)!)
-        body.append((try? Data(contentsOf: fileURL)) ?? Data())
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        return body
+        return (body, "\r\n--\(boundary)--\r\n".data(using: .utf8)!)
     }
 
     static func part(_ name: String, value: String, boundary: String) -> Data {

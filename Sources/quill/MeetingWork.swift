@@ -8,6 +8,12 @@ enum MeetingWork {
     enum Action: Sendable {
         /// Transcribe audio that has no transcript yet, or retry after a failure.
         case transcribe
+        case summarize(template: String?, plan: SummaryRegeneration.Plan)
+    }
+
+    struct SummaryRefused: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
 
     enum State: Equatable, Sendable {

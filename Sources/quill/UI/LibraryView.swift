@@ -146,7 +146,10 @@ struct LibraryView: View {
                             Button("Dismiss") { library.failure = nil }.pointingHand()
                         }.padding().background(Color.rust.opacity(0.1))
                     }
-                    if let meeting = library.selected {
+                    if library.isLive, let live = library.live {
+                        LiveMeetingView(library: library, live: live)
+                            .id(live.meeting.id)
+                    } else if let meeting = library.selected {
                         MeetingReader(library: library, meeting: meeting)
                             .id(meeting.id)
                     } else if !library.unreadable && (library.loading || library.selection != nil) {
@@ -157,6 +160,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.paper.ignoresSafeArea())
+                .askPanel(library: library)
             }
         }
         .foregroundStyle(Color.type).tint(Color.rust)
