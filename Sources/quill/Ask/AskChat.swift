@@ -55,11 +55,6 @@ struct AskChat: Codable, Equatable, Sendable {
     }
 
     var version = 1
-    /// The provider the user allowed for a meeting recorded before Quilla
-    /// pinned a text policy. Meaningless for any other meeting.
-    var consent: String?
-    /// Library only: also search meetings recorded before policies were pinned.
-    var include_older: Bool?
     /// Library only: folder names in the order they were first sent; a
     /// meeting's number (M1, M2, ...) is its position here plus one.
     var meetings: [String]?
@@ -70,33 +65,46 @@ struct AskChat: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        consent = try values.decodeIfPresent(String.self, forKey: .consent)
-        include_older = try values.decodeIfPresent(Bool.self, forKey: .include_older)
         meetings = try values.decodeIfPresent([String].self, forKey: .meetings)
         exchanges = try values.decodeIfPresent([Exchange].self, forKey: .exchanges) ?? []
     }
 
-    /// Nothing worth a file: no conversation and no choice the user made.
-    var isBlank: Bool { exchanges.isEmpty && consent == nil && include_older != true }
+    /// Nothing worth a file.
+    var isBlank: Bool { exchanges.isEmpty }
 
-    var history: [AskExchange] { exchanges.map { AskExchange(question: $0.question, answer: $0.answer) } }
+    /// Earlier exchanges that may ride along with a new question. An answer
+    /// quotes the meetings it was drawn from, so it only ever goes back to
+    /// the provider that wrote it.
+    func history(for provider: SummaryDestination) -> [AskExchange] {
+        exchanges.filter { $0.provider == provider.rawValue }.map {
+            AskExchange(question: $0.question, answer: $0.answer, folders: $0.sources?.map(\.folder) ?? [])
+        }
+    }
 }
 
 struct AskStore: Equatable, Sendable {
+    /// At most this many exchanges and this many bytes are kept; the oldest go first.
     static let limit = 200
+    static let bytes = 900_000
     let url: URL
     /// Outside a meeting folder the file is the user's alone.
     var privately = false
 
     static func meeting(_ dir: URL) -> AskStore { AskStore(url: dir.appendingPathComponent("chat.json")) }
 
-    func read() -> AskChat {
+    /// The saved conversation, or nil when a file is there that this build
+    /// cannot read (damaged, too large, or from a newer version). Such a
+    /// file is left alone: the caller must not write over it.
+    func load() -> AskChat? {
+        guard (try? url.checkResourceIsReachable()) == true else { return AskChat() }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let data = AskFile.data(url.lastPathComponent, in: url.deletingLastPathComponent()),
-              let chat = try? decoder.decode(AskChat.self, from: data), chat.version == 1 else { return AskChat() }
+              let chat = try? decoder.decode(AskChat.self, from: data), chat.version == 1 else { return nil }
         return chat
     }
+
+    func read() -> AskChat { load() ?? AskChat() }
 
     /// Atomic. A blank conversation removes the file, so clearing leaves the
     /// folder as it was before the first question.
@@ -111,7 +119,13 @@ struct AskStore: Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(saved)
+        var data = try encoder.encode(saved)
+        // Stay well under what `load` accepts, so a long conversation can
+        // never save a file that reads back as unreadable.
+        while data.count > Self.bytes, saved.exchanges.count > 1 {
+            saved.exchanges.removeFirst(max(1, saved.exchanges.count / 8))
+            data = try encoder.encode(saved)
+        }
         if privately {
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])

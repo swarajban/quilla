@@ -20,12 +20,12 @@ struct AskMaterial: Equatable, Sendable {
 
     /// Read a meeting folder. Only the current revision's summary counts, the
     /// same rule the reader uses, and nothing is ever written.
-    static func load(_ dir: URL, title: String, started: Date, meta: AskMeta? = nil) -> AskMaterial {
+    static func load(_ dir: URL, title: String, started: Date) -> AskMaterial {
         var material = AskMaterial(folder: dir.lastPathComponent, title: title, started: started,
                                    when: started.formatted(date: .complete, time: .shortened))
         let transcript = AskFile.data("transcript.json", in: dir, limit: 64 << 20)
             .flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
-        let revision = transcript?.recordingRevision ?? (meta ?? AskMeta.read(in: dir))?.revision
+        let revision = transcript?.recordingRevision ?? AskFile.revision(in: dir)
         material.summary = Transcript.currentSummary(in: dir, revision: revision)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         material.notes = AskFile.data("notes.md", in: dir).flatMap { String(data: $0, encoding: .utf8) }.map(notes) ?? ""
