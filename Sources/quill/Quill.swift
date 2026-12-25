@@ -181,6 +181,8 @@ final class AppController {
     private var idleTimer: Timer?
     /// Last stopped session, offered as "Resume last meeting" in the menu.
     private var resumable: (dir: URL, stoppedAt: Date)?
+    /// The recording's notepad; lines typed while it records carry its time.
+    private var liveNotes: NotesStore?
 
     // Live transcript panel: persists its open/closed preference across
     // sessions within the process; refreshes once a second from the
@@ -220,6 +222,7 @@ final class AppController {
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
         library.review = { [weak self] in self?.editMeet($0) }
+        library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
@@ -301,6 +304,7 @@ final class AppController {
     /// app may exit at once. When it may not, the reply to the pending
     /// termination follows from `finishBeforeQuitting`.
     func prepareToQuit() -> Bool {
+        NotesStore.flushAll()
         if starting { quitAfterStart = true; return false }
         if quitWait != nil { return false }
         stopSession()
@@ -510,6 +514,8 @@ final class AppController {
             return
         }
         session = newSession
+        liveNotes = NotesStore.store(for: newSession.dir)
+        liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
@@ -739,6 +745,9 @@ final class AppController {
 
     private func stopSession() {
         guard let session else { return }
+        liveNotes?.origin = nil
+        liveNotes?.flush()
+        liveNotes = nil
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
@@ -798,12 +807,14 @@ final class AppController {
             transcriptionActive = true
             library.failed.remove(name)
             library.processing.insert(name)
+            library.waitingForTranscription.remove(name)
             status.pipeline = .transcribing(title(name), queued: queued)
         case .written(let name):
             if case .transcribing = status.pipeline { status.pipeline = .writingNotes(title(name)) }
             library.outputChanged(name)
         case .finished(let name, let failed):
             library.processing.remove(name)
+            library.waitingForTranscription.remove(name)
             if failed { library.failed.insert(name) }
             library.outputChanged(name)
         case .failed(let name):

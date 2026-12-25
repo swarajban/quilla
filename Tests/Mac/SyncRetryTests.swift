@@ -56,6 +56,25 @@ private struct Synced {
     }
 }
 
+@Test func aRegeneratedSummaryOnlyResendsTheEnrolledCurrentRevision() async throws {
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let wire = Wire([204])
+    let sync = fixture.worker(wire)
+    let local = try fixture.meeting("Local", sync: false)
+    let enrolled = try fixture.meeting("Enrolled")
+    let revision = try SessionMeta.read(from: enrolled).revision
+    await sync.summaryChanged(local, revision: try SessionMeta.read(from: local).revision)
+    await sync.summaryChanged(enrolled, revision: UUID())
+    #expect(fixture.receipt(local) == nil && fixture.receipt(enrolled) == nil)
+    try SummaryDocument.write(.init(text: "Updated.", provider: "xai", model: "mock"), to: enrolled, revision: revision)
+    await sync.summaryChanged(enrolled, revision: revision)
+    try await fixture.idle(sync)
+    try #require(wire.sent.count == 1)
+    let body = try fixture.body(wire.sent[0])
+    #expect((body["summary"] as? String)?.contains("Updated.") == true)
+}
+
 @Test func rejectedUploadIsSentOnceAndTransientFailuresBackOff() async throws {
     #expect(LibrarySync.Outcome(status: 204) == .done && LibrarySync.Outcome(status: nil) == .retry)
     for status in [408, 429, 500, 503] { #expect(LibrarySync.Outcome(status: status) == .retry) }

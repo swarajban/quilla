@@ -160,11 +160,39 @@ enum AskMarkup {
         return out
     }
 
+    /// The answer as plain text for the clipboard: citation tags removed,
+    /// everything else exactly as written.
+    static func plain(_ answer: String) -> String {
+        answer.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
+            inline(line, allowed: { _ in false }, styled: false).map { run -> String in
+                if case .text(let text, _, _, _) = run { return text }
+                return ""
+            }.joined()
+        }.joined(separator: "\n")
+    }
+
     /// A lone asterisk opens italics only when a matching one closes the
     /// phrase on the same line; "5 * 3" stays as written.
     private static func emphasis(_ rest: Substring) -> Bool {
         let after = rest.dropFirst()
         guard let first = after.first, first != " ", first != "*", let close = after.firstIndex(of: "*") else { return false }
         return after[..<close].last != " "
+    }
+}
+
+/// Where a citation leads: one turn of one meeting's transcript.
+struct AskJump: Equatable, Sendable {
+    let id = UUID()
+    let meeting: URL
+    /// The segment index when the answer was written.
+    let turn: Int
+    let startMs: Int
+
+    /// The segment to show now. A transcript published again later may have
+    /// shifted, so the start time decides when the index no longer matches.
+    func index(in starts: [Int]) -> Int? {
+        if starts.indices.contains(turn), starts[turn] == startMs { return turn }
+        if let exact = starts.firstIndex(of: startMs) { return exact }
+        return starts.indices.min { abs(starts[$0] - startMs) < abs(starts[$1] - startMs) }
     }
 }
