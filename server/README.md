@@ -94,6 +94,8 @@ Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Exis
 
 An upgrade adds a separate `details` table and replacement trigger in one transaction; existing records and search entries are not rewritten. Older binaries can still write their seven-column format. On rollback, restore the old device-token configuration (reads unavailable); old PUTs clear details just like any full replacement.
 
+File-backed full-text queries run on one read-only SQLite worker, shared by browser, device and agent requests. Retry later on 503 (eight searches already outstanding or worker unavailable). Excerpts show up to 500 UTF-16 units around the first matching word in title, summary or transcript, not necessarily every term. The preview uses the browser’s Unicode folding; a rare SQLite-only match can have an empty excerpt.
+
 ### Optional iOS helpers
 
 - `POST /api/realtime-token` with `{}` returns `{"value":"<ephemeral-secret>","expiresAt":<unix-seconds>}`. Use it immediately as bearer auth on `wss://api.openai.com/v1/realtime?intent=transcription`. The server requests a [GA client secret](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create/) with a 60-second TTL and a transcription session for mono PCM16, 24 kHz, `server_vad`, `gpt-transcribe`. This is the [committed-turn model](https://developers.openai.com/api/docs/guides/realtime-transcription/); `gpt-live-transcribe` does **not** support server VAD. Audio goes directly from iOS to OpenAI, not through this service.

@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { openLibrary } from "../src/library.js";
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-search-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const library = openLibrary(join(dir, "library.sqlite"));
+  t.after(() => library.close());
+  return library;
+}
+
+const meeting = {
+  title: "Education", source: "mac", durationMs: 1, summary: null,
+  startedAt: "2026-01-01T00:00:00.000Z", transcript: "this team tests tools today ".repeat(1600),
+};
+const args = { query: "t", limit: 25, offset: 0 };
+
+test("dense disk search yields, preserves ordering and reflects later WAL updates", async t => {
+  const library = fixture(t);
+  const ids = Array.from({ length: 26 }, () => randomUUID()).sort();
+  for (const id of ids) library.save(id, meeting);
+  const page = library.search(args);
+  let settled = false;
+  page.then(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  const { meetings, nextOffset } = await page;
+  assert.deepEqual(meetings.map(row => row.id), ids.slice(0, 25));
+  assert.equal(nextOffset, 25);
+  for (const row of meetings) {
+    assert.match(row.excerpt, /team/);
+    assert.ok(row.excerpt.length <= 500);
+    assert.equal(row.transcript, undefined);
+  }
+  library.save(ids[0], { ...meeting, transcript: "replaced", source: "ios" });
+  assert.equal((await library.search(args)).nextOffset, null);
+  assert.deepEqual((await library.search({ ...args, query: "repl", source: "ios" })).meetings.map(row => row.id), [ids[0]]);
+});
+
+test("late accented hits keep original text and do not split emoji at window edges", async t => {
+  const library = fixture(t);
+  const transcript = ` ${"📌".repeat(200)} café ${"📌".repeat(300)}`;
+  library.save(randomUUID(), { ...meeting, transcript });
+  const { meetings: [row] } = await library.search({ ...args, query: "cafe" });
+  assert.match(row.excerpt, /^….*café/);
+  assert.ok(row.excerpt.isWellFormed());
+  assert.ok(row.excerpt.length <= 500);
+});
+
+test("worker bounds outstanding work, preserves FIFO replies and accepts another request after draining", async t => {
+  const library = fixture(t);
+  library.save(randomUUID(), meeting);
+  const pending = Array.from({ length: 8 }, (_, i) => library.search({ ...args, query: i % 2 ? "absent" : "team" }));
+  await assert.rejects(library.search(args), { status: 503 });
+  const pages = await Promise.all(pending);
+  assert.deepEqual(pages.map(page => page.meetings.length), [1, 0, 1, 0, 1, 0, 1, 0]);
+  assert.equal((await library.search(args)).meetings.length, 1);
+});
