@@ -140,8 +140,9 @@ final class AskThread {
     /// named in the confirmation. MeetingPolicy records it; Ask keeps no
     /// consent of its own.
     func allow() {
+        let displayed = provider
         refresh()
-        guard case .needsConsent(let ask) = access else { return }
+        guard provider == displayed, case .needsConsent(let ask) = access else { return }
         do {
             try MeetingPolicy.grant(ask)
             notice = nil
@@ -160,8 +161,9 @@ final class AskThread {
             return false
         }
         set {
+            let displayed = provider
             refresh()
-            guard case .ready(let destination, _) = provider else { return }
+            guard provider == displayed, case .ready(let destination, _) = provider else { return }
             scope.olderMeetings = newValue ? destination.rawValue : nil
             older = scope.olderMeetings
             confirmed = nil
