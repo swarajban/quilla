@@ -68,8 +68,10 @@ final class Recorder {
     private(set) var link = Link.streaming
     var meeting: Meeting
     private(set) var notice: String?
+    private(set) var microphoneDenied = false
     private(set) var storageError = false
     private(set) var elapsed: Int
+    private(set) var elapsedSeconds: Int
     private(set) var inputLevel = 0
     private(set) var bufferedSeconds = 0
     private(set) var droppedAudio = false
@@ -102,6 +104,7 @@ final class Recorder {
     private var failures = 0
     private var draining = false
     private var interruption: Error?
+    var onInterruption: (@MainActor () -> Void)?
 
     init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000,
          retryDelay: Duration = .seconds(1)) {
@@ -111,12 +114,14 @@ final class Recorder {
         self.rotateAfterMs = rotateAfterMs
         self.retryDelay = retryDelay
         elapsed = meeting.durationMs
+        elapsedSeconds = meeting.durationMs / 1000
     }
 
     func start(connect: @escaping @MainActor () async throws -> RealtimeStream) {
         guard phase == .idle else { return }
         phase = .connecting
         notice = nil
+        microphoneDenied = false
         droppedAudio = false
         interruption = nil
         self.connect = connect
@@ -190,6 +195,7 @@ final class Recorder {
                 let overflow = audio.append(pcm)
                 updateBuffer()
                 elapsed = startOffset + audio.captured / AudioWindow.samplesPerMs
+                if elapsed / 1000 != elapsedSeconds { elapsedSeconds = elapsed / 1000 }
                 if overflow && audio.oldest > attempted {
                     droppedAudio = true
                     meeting.mayHaveGaps = true
@@ -364,6 +370,7 @@ final class Recorder {
     }
 
     private func endCapture(_ error: Error?) {
+        if error != nil { onInterruption?() }
         guard link != .reconnecting, link != .catchingUp else {
             finish(error ?? TranscriptionError.stream)
             return
@@ -409,6 +416,7 @@ final class Recorder {
         bufferedSeconds = 0
         link = .streaming
         notice = error.map(Self.explain)
+        microphoneDenied = error as? MicError == .denied
         if phase == .live || phase == .finishing {
             meeting.interrupted = error != nil
             if error != nil { meeting.mayHaveGaps = true }
@@ -447,6 +455,11 @@ final class Recorder {
         link = offline ? .reconnecting : .streaming
         inputLevel = 6
         bufferedSeconds = offline ? 9 : 0
+    }
+
+    func previewDeniedPermission() {
+        microphoneDenied = true
+        notice = Self.explain(MicError.denied)
     }
     #endif
 }

@@ -30,10 +30,15 @@ private struct RenderScene: View {
         [00:12:30] I’ll bring a printed copy
         """, interim: "I’ll bring a printed copy")
         let recorder = Recorder(meeting: meeting, store: DraftStore(directory: .temporaryDirectory), mic: DeviceMic())
-        let _ = recorder.previewCapture(offline: scene == "offline")
         ZStack {
             Color.paper.ignoresSafeArea()
-            LiveCapture(recorder: recorder, cancel: {})
+            if scene == "denied" {
+                let _ = recorder.previewDeniedPermission()
+                MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
+            } else {
+                let _ = recorder.previewCapture(offline: scene == "offline")
+                LiveCapture(recorder: recorder, cancel: {})
+            }
         }
         .allowsHitTesting(false)
     }
@@ -212,6 +217,7 @@ struct HomeView: View {
 
 extension Recorder {
     func begin() {
+        onInterruption = { RecordingAlerts.interrupted() }
         let key = try? Keychain.transcriptionKey()
         start {
             guard let key else { throw TranscriptionError.configuration }

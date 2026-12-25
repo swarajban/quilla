@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFAudio
 
 @MainActor
 struct MeetingView: View {
@@ -14,6 +15,8 @@ struct MeetingView: View {
     @State private var error: String?
     @State private var confirmingDiscard = false
     @FocusState private var editingTitle: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var permissionRestored = false
     private var meeting: Meeting { recorder.meeting }
 
     var body: some View {
@@ -26,6 +29,11 @@ struct MeetingView: View {
         }
         .disabled(work != nil)
         .onChange(of: meeting.title) { _, _ in recorder.checkpoint() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && recorder.microphoneDenied {
+                permissionRestored = AVAudioApplication.shared.recordPermission == .granted
+            }
+        }
         .confirmationDialog("Delete this local draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { close(.discard) }
         }
@@ -53,7 +61,7 @@ struct MeetingView: View {
                     if recorder.storageError {
                         Warning(text: "Local save failed. Keep this screen open and save to your library.")
                     }
-                    if let notice = recorder.notice {
+                    if let notice = recorder.notice, !recorder.microphoneDenied || !permissionRestored {
                         Warning(text: notice)
                     } else if meeting.interrupted {
                         Warning(text: "Recording was interrupted. The last words may be missing.")
@@ -61,11 +69,16 @@ struct MeetingView: View {
                         Warning(text: "Some words may be missing after an interruption.")
                     }
                     if meeting.summary == nil {
-                        if hasKey {
+                        if recorder.microphoneDenied && !permissionRestored {
+                            Button("Open iPhone Settings", systemImage: "gearshape") {
+                                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                            }.buttonStyle(.bordered)
+                        } else if hasKey {
                             Text("Ask everyone first. Audio streams to xAI, even when locked. Up to 30 seconds stay in memory for reconnects.")
                                 .font(.footnote).foregroundStyle(.secondary)
                             Button(meeting.durationMs > 0 ? "Continue recording" : "Try again", systemImage: "mic") {
                                 error = nil
+                                permissionRestored = false
                                 recorder.begin()
                             }.buttonStyle(.bordered)
                         } else {

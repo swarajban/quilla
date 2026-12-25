@@ -415,8 +415,16 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     defer { try? FileManager.default.removeItem(at: store.directory) }
     let mic = MockMic()
     let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    var interruptions = 0
+    recorder.onInterruption = { interruptions += 1 }
+    mic.permission = false
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .idle }
+    #expect(recorder.microphoneDenied && interruptions == 0)
+    mic.permission = true
     recorder.start { MockStream() }
     try await until { recorder.phase == .live }
+    #expect(!recorder.microphoneDenied)
     let oldCallback = try #require(mic.failure)
     oldCallback(MicError.routeChanged)
     try await until { recorder.phase == .idle }
@@ -427,6 +435,20 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     #expect(recorder.phase == .live && mic.starts == 2)
     recorder.stop()
     try await until { recorder.phase == .idle }
+    #expect(interruptions == 1)
+}
+
+@Test @MainActor func stalledMicrophoneNotifiesOnceAndFinishesConnectedStream() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let stream = MockStream()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: MockMic())
+    var notices = 0
+    recorder.onInterruption = { notices += 1 }
+    recorder.start { stream }
+    try await until { recorder.phase == .live }
+    try await until(timeout: .seconds(10)) { recorder.phase == .idle }
+    #expect(notices == 1 && recorder.meeting.interrupted && stream.endCount == 1)
 }
 
 @Test @MainActor func cancelAndRejectedHandshakeNeverStartMicOrExposeProviderErrors() async throws {

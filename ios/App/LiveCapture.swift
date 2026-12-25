@@ -62,6 +62,23 @@ struct LiveCapture: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, compact ? 4 : 16)
+        .onChange(of: recorder.link) { previous, current in
+            guard live, previous != current else { return }
+            switch current {
+            case .reconnecting: announce("Connection lost. Recording continues. Only 30 seconds of audio can replay.")
+            case .catchingUp: announce("Reconnected. Catching up.")
+            case .streaming where previous == .catchingUp || previous == .reconnecting:
+                announce("Transcription is live.")
+            default: break
+            }
+        }
+        .onChange(of: recorder.storageError) { _, failed in
+            if failed { announce("Draft not saved. Keep this screen open.") }
+        }
+    }
+
+    private func announce(_ message: String) {
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 
     private var noticeText: String? {
@@ -121,11 +138,11 @@ private struct CaptureClock: View {
     let compact: Bool
 
     var body: some View {
-        Text(Meeting.clock(recorder.elapsed))
+        Text(Meeting.clock(recorder.elapsedSeconds * 1000))
             .font(compact ? .headline : .title.weight(.medium))
             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
             .accessibilityLabel("Elapsed time")
-            .accessibilityValue(Meeting.clock(recorder.elapsed))
+            .accessibilityValue(Meeting.clock(recorder.elapsedSeconds * 1000))
     }
 }
 
