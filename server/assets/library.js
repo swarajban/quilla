@@ -15,6 +15,7 @@ let current, nextOffset, lastDay, searchTimer, noticeTimer, listing, reading;
 let openFirst = false;
 let filters = {};
 let searchAvailableAt = 0;
+let disposeTranscript;
 
 async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -170,22 +171,29 @@ function copyLink(anchor) {
 
 function switchView(transcript, { target, match } = {}) {
   if (transcript && !$("#words").hasChildNodes()) {
-    renderTranscript($("#words"), current, { target, match, highlight, copyLink });
+    disposeTranscript = renderTranscript($("#words"), current, { target, match, highlight, copyLink });
   }
   $("#summary").setAttribute("aria-pressed", !transcript);
   $("#transcript").setAttribute("aria-pressed", transcript);
   $("#notes").hidden = transcript;
   $("#words").hidden = !transcript;
+  $("#finder").hidden = !transcript || !current.transcript.trim();
   $("#copy").hidden = !(transcript ? current.transcript : current.summary)?.trim();
   reader.scrollTop = 0;
   const linked = transcript && $("#words .target");
   if (transcript && target && !linked) {
     notify("Linked passage not found");
   }
-  const first = linked || $(transcript ? "#words mark" : "#notes mark");
+  const first = transcript ? $("#words mark.active") || linked || $("#words mark") : $("#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
     first.scrollIntoView({ block: "center" });
   }
+}
+
+function clearTranscript() {
+  disposeTranscript?.();
+  disposeTranscript = undefined;
+  $("#words").replaceChildren();
 }
 
 function markSelection() {
@@ -195,6 +203,7 @@ function markSelection() {
 }
 
 async function select() {
+  clearTranscript();
   actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
@@ -222,7 +231,6 @@ async function select() {
     renderDetails($("#meeting-details"), current, copyText);
     $("#notes").innerHTML = current.html;
     highlight($("#notes"));
-    $("#words").replaceChildren();
     const hasSummary = !!current.summary?.trim();
     $("#summary").disabled = !hasSummary;
     $("#summary").title = hasSummary ? "" : "No summary uploaded";
@@ -245,6 +253,7 @@ async function select() {
 function refresh(delay) {
   listing?.abort();
   reading?.abort();
+  clearTranscript();
   openFirst = false;
   results.replaceChildren();
   results.ariaBusy = "true";
@@ -269,7 +278,6 @@ const actions = setupMeetingActions({
     $("h1").textContent = "";
     $("#meeting-details").replaceChildren();
     $("#notes").replaceChildren();
-    $("#words").replaceChildren();
     refresh(0);
     $("#filters").focus();
     notify("Synced copy deleted");
@@ -291,7 +299,7 @@ results.addEventListener("click", event => {
   }
 });
 window.addEventListener("keydown", event => {
-  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
+  if (event.target.closest("dialog, #finder input") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
     || (event.shiftKey && event.key !== "/")) return;
   if (event.target === input && event.key === "Enter") {
     event.preventDefault();

@@ -145,7 +145,15 @@ article, #notice { max-width: 685px; margin-inline: auto; }
 h1 { font: 520 clamp(37px, 4vw, 53px)/1.08 var(--serif); letter-spacing: -.04em; margin: 14px 0; text-wrap: balance; }
 #details { gap: 18px; font-size: 14px; color: var(--muted); flex-wrap: wrap; row-gap: 4px; }
 #details > span { gap: 6px; }
-.toolbar { gap: clamp(15px, 4vw, 30px); margin: 22px 0 28px; border-bottom: 1px solid var(--line); background: var(--paper); position: sticky; top: 50px; z-index: 1; }
+.reader-tools { margin: 22px 0 28px; background: var(--paper); position: sticky; top: 50px; z-index: 1; }
+.toolbar { gap: clamp(15px, 4vw, 30px); border-bottom: 1px solid var(--line); }
+#finder { display: flex; align-items: center; color: var(--muted); border-bottom: 1px solid var(--line); }
+#finder input { width: 100%; min-width: 0; height: 44px; background: none; border: none; color: var(--ink); outline-offset: -2px; padding-inline: 8px; margin-left: -8px; margin-right: 8px; border-radius: 7px; }
+#finder input::placeholder { color: var(--muted); opacity: 1; }
+#finder span { font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#finder button { width: 44px; height: 44px; flex: none; display: grid; place-items: center; }
+#finder button:last-child { margin-right: -8px; }
+.passages mark.active { background: var(--accent); color: var(--on-accent); scroll-margin-top: 155px; }
 .toolbar button { font-size: 14px; color: var(--muted); font-weight: 550; padding: 14px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; }
 .toolbar button[aria-pressed=true] { color: var(--accent); border-color: currentColor; }
 #copy { margin-left: auto; font-size: 13px; font-weight: 470; }
@@ -187,7 +195,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
 .stamp, .parts { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .stamp { min-width: 44px; text-align: left; margin-right: 10px; min-height: 44px; text-decoration: underline dotted; text-underline-offset: 4px; }
 .stamp:hover { text-decoration-style: solid; }
-.parts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 16px; scroll-margin-top: 115px; }
+.parts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 16px; scroll-margin-top: 160px; }
 .parts button, #words > button { min-height: 44px; font-size: 14px; color: var(--accent); }
 .parts button:last-child { margin-left: auto; }
 #words > button { width: 100%; border-top: 1px solid var(--line); }
@@ -220,7 +228,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
   #date { font-size: 12px; }
   h1 { margin: 17px 0 16px; }
   #details { font-size: 15px; gap: 22px; }
-  .toolbar { margin: 33px 0; top: 0; }
+  .reader-tools { margin: 33px 0; top: 0; }
   .toolbar button { font-size: 15px; }
   #copy { font-size: 14px; }
   section { font-size: 17px; }
