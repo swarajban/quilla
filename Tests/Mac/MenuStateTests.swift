@@ -23,6 +23,7 @@ import Testing
     #expect(status.streamLine == "Live transcript reconnecting · audio is still recording")
     status.quiet = true
     #expect(status.streamLine?.hasPrefix("Quiet for a while") == true)
+    #expect(status.spoken == "Quilla, recording, 12 minutes, quiet for a while")
     status.stream = nil
     status.quiet = false
     #expect(status.streamLine == nil)

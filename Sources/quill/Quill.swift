@@ -345,6 +345,9 @@ final class AppController {
         starting = true
         library.startingDir = newSession.dir
         status.phase = .starting
+        // The user is here and has just acted: the moment to ask, once, for
+        // permission to show banners (a failed start is announced by one).
+        Notify.askPermission()
         let resumed = resumeInto != nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try newSession.start() }
@@ -388,7 +391,6 @@ final class AppController {
         menuBar.setMeetingHint(false)
         status.stream = newSession.streaming?.stateDescription
         status.phase = .recording(seconds: 0)
-        Notify.askPermission()
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }

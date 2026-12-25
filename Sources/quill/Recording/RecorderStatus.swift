@@ -110,6 +110,7 @@ struct RecorderStatus: Equatable, Sendable {
         case .starting: parts.append("starting a recording")
         case .recording(let seconds):
             parts.append("recording, \(seconds / 60) minute\(seconds / 60 == 1 ? "" : "s")")
+            if quiet { parts.append("quiet for a while") }
         case .finishing: parts.append("saving the recording")
         }
         if isProcessing { parts.append("writing notes") }
