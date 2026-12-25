@@ -23,6 +23,13 @@ Run `python3 -B -m unittest -v macos.test_verify macos.test_cloud` from the repo
 
 ## Xcode Cloud hooks
 
+Before stamping an archive or tagged build, `ci_pre_xcodebuild.sh` runs `ci_scripts/gate.py` in the checkout with a seven-minute total subprocess budget. It requires matching package locks, the full locked `swift test` suite with a nonempty Swift Testing result, no app compiler warnings, CLI help, plist/icon validation, the standalone sync probe, release-tool tests and synthetic package replacement. It does not enable the opt-in benchmarks, interactive window and Settings renders, pointer or recording UI checks, or the disposable GitHub-only Keychain probe. The actual signed Keychain entitlement is still checked after export. GitHub retains the separate staged rehearsal and interactive checks.
+
+For a failed **pre** hook, read the completed Xcode Cloud check’s `output.text` (not just annotations). Decode its exit code at the tagged revision:
+
+- 70 SwiftPM resolution/build; 71 unclassified Swift test failure or empty result; 72 lock comparison/checkout; 73 app warnings; 74 CLI; 75 plist/icon; 76 sync compile; 77 sync run; 78 release-tool tests; 79 packaging tests; 80 time budget.
+- 100–254: run `python3 macos/ci_scripts/gate.py --codes` from the **tagged checkout** to find the first reported failing test by code. Numbers follow source order and can change between commits. Duplicate names, unrecognized output or overflow fall back to 71. Apple’s script logs have the underlying diagnostic.
+
 Xcode Cloud runs the scripts in `macos/ci_scripts` for every action on `macos/Quilla.xcodeproj`. [Apple only guarantees that directory to custom scripts](https://developer.apple.com/documentation/xcode/writing-custom-build-scripts), so the verifier lives there too, with no symbolic links.
 
 - `ci_pre_xcodebuild.sh` writes [`CI_BUILD_NUMBER`](https://developer.apple.com/documentation/xcode/environment-variable-reference) into `Quilla.xcconfig` in the cloud checkout, so every cloud build carries Apple’s increasing build number. The checked-in value stays `1`.
@@ -33,6 +40,8 @@ The post hook then runs `encryption.py` on that same signed app. PR CI runs it o
 Last, the post hook writes `macos/TestFlight/WhatToTest.en-US.txt` in the cloud checkout: the version, build and commit, then the titles of pull requests merged since the previous `quilla-mac-build-` tag (or the latest 15 when there is none), capped at TestFlight’s 4,000 characters. [Xcode Cloud attaches that file](https://developer.apple.com/documentation/xcode/including-notes-for-testers-with-a-beta-release-of-your-app) only when a workflow distributes to TestFlight, so it changes nothing while distribution is **None**. Writing the notes is best effort and never fails a build. The folder is ignored by Git.
 
 **Version and build numbers.** `MARKETING_VERSION` in `Quilla.xcconfig` is the version testers see; `verify.py` pins the same value and a test keeps them equal, so bump both in one commit. The build number is always Apple’s `CI_BUILD_NUMBER`. Mac build numbers must keep increasing across versions; [set the next build number in App Store Connect](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds) only if a build was ever uploaded another way with a higher number.
+
+**Reading a failed cloud build without App Store Connect.** GitHub’s Xcode Cloud check only says `ci_post_xcodebuild.sh script failed (exited with code N)`, so `N` names the failed check. The full table is `CODES` in `ci_scripts/cloud.py`: 10–15 the build and its number, 18–29 finding the installer in Apple’s export, 22–25 the installer’s signature, 30–39 the app’s Info.plist and binary, 40–56 its code signature, entitlements and provisioning profile, 60–69 the encryption inventory, 90 a check with no code yet, 91 an unexpected error. The build log in App Store Connect has the same number with the message.
 
 A failing post-build script should stop Apple before any later distribution step, but that ordering is Apple’s and is only proven by a real cloud build. Keep the workflow’s distribution set to **None** until one tagged build has passed these hooks.
 

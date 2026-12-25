@@ -15,6 +15,16 @@ actor XAISttEngine: TranscriptionEngine {
         case requestFailed(Int, String)
         case noTranscript
 
+        static func hint(for status: Int) -> String {
+            switch status {
+            case 401, 403: " — check the xAI API key in Settings"
+            case 413: " — the audio is too large for one request"
+            case 429: " — rate limited, try again later"
+            case 500...599: " — the service had a problem, try again later"
+            default: ""
+            }
+        }
+
         var description: String {
             switch self {
             case .missingKey:
@@ -23,11 +33,20 @@ actor XAISttEngine: TranscriptionEngine {
                 return "unreadable or empty audio \(url.lastPathComponent)"
                     + (e.map { ": \($0)" } ?? "")
             case .conversionFailed(let e): return "CAF → M4A conversion failed: \(e)"
-            case .requestFailed(let s, let body):
-                return "xAI STT request failed (HTTP \(s)): \(body)"
+            case .requestFailed(let s, _):
+                // The response body never reaches a log or a notification:
+                // providers echo request details in their errors.
+                return "xAI STT request failed (HTTP \(s))" + Self.hint(for: s)
             case .noTranscript: return "xAI STT returned no text"
             }
         }
+    }
+
+    /// Frames that may be missing at the end of a conversion before the
+    /// source counts as cut short: half a second, never a real stretch of a
+    /// meeting.
+    static func converted(_ position: Int64, of length: Int64, sampleRate: Double) -> Bool {
+        length - position <= Int64(max(0, sampleRate) / 2)
     }
 
     nonisolated let name = "xai"
@@ -84,7 +103,7 @@ actor XAISttEngine: TranscriptionEngine {
             throw EngineError.requestFailed(-1, "no HTTP response")
         }
         guard http.statusCode == 200 else {
-            throw EngineError.requestFailed(http.statusCode, Self.errorBody(data))
+            throw EngineError.requestFailed(http.statusCode, "")
         }
 
         return try Self.segments(data, diarize: diarize)
@@ -104,7 +123,12 @@ actor XAISttEngine: TranscriptionEngine {
         return Segmentizer.segments(from: words.map { $0.timed(scope: scope) })
     }
 
-    func release() async {}
+    /// The engine is not used again after release; without this every
+    /// transcription run left its URLSession alive for the rest of the
+    /// process.
+    func release() async {
+        session.finishTasksAndInvalidate()
+    }
 
     // MARK: -
 
@@ -168,10 +192,23 @@ actor XAISttEngine: TranscriptionEngine {
                     try outFile.write(from: inBuffer)
                 }
             }
+            // A read error part way through looks like the end of the file
+            // above. Uploading what was read would publish a transcript that
+            // silently stops early, so fail and let the job be retried.
+            guard converted(src.framePosition, of: src.length, sampleRate: srcFormat.sampleRate) else {
+                try? FileManager.default.removeItem(at: outURL)
+                throw Self.truncatedError(read: src.framePosition, of: src.length)
+            }
             return outURL
         } catch {
             throw EngineError.conversionFailed(error)
         }
+    }
+
+    private static func truncatedError(read: Int64, of length: Int64) -> Error {
+        NSError(domain: "quill", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "audio could only be read up to frame \(read) of \(length)"
+        ])
     }
 
     private static var bufferError: Error {
@@ -224,18 +261,6 @@ actor XAISttEngine: TranscriptionEngine {
 
     /// Best-effort extraction of the API's error message from a non-2xx body;
     /// falls back to a short raw snippet so the failure is diagnosable.
-    private static func errorBody(_ data: Data) -> String {
-        if
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let message = json["message"] as? String
-                ?? (json["error"] as? String)
-                ?? (json["error"] as? [String: Any])?["message"] as? String
-        {
-            return message
-        }
-        let raw = String(data: data, encoding: .utf8) ?? ""
-        return String(raw.prefix(300))
-    }
 }
 
 private struct STTResponse: Decodable {
@@ -251,6 +276,13 @@ struct XAIWord: Decodable {
     let speaker: Int?
 
     enum CodingKeys: CodingKey { case text, start, end, speaker }
+
+    init(text: String, start: Double, end: Double, speaker: Int?) {
+        self.text = text
+        self.start = start
+        self.end = end
+        self.speaker = speaker
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
