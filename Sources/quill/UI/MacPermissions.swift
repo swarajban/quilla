@@ -1,5 +1,5 @@
+import AppKit
 import AVFoundation
-import Foundation
 import UserNotifications
 
 /// Live permission states and the explicit requests behind setup's buttons.
@@ -50,6 +50,22 @@ enum MacPermissions {
         case .notifications: URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
         case .pane: nil
         }
+    }
+
+    /// Have VoiceOver read a message that appeared without a focus change.
+    @MainActor static func announce(_ message: String) {
+        guard let app = NSApp, let window = app.keyWindow ?? app.mainWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Whether macOS started Quilla as a login item, in which case it stays
+    /// in the menu bar instead of opening a window.
+    static var launchedAtLogin: Bool {
+        func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == code("oapp") else { return false }
+        return event.paramDescriptor(forKeyword: code("prdt"))?.enumCodeValue == code("lgit")
     }
 
     /// The user's real home folder. A sandboxed app's own home is its container.

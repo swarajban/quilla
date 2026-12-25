@@ -474,11 +474,23 @@ private final class SettingsFixture {
             if [.diagnostics, .about].contains(pane) { try await render("\(pane)-dark", dark: true) }
         }
         #expect(editor.diagnostics.current?.needsAttention == 1)
+        var answers = [false, true]
+        settings.confirmDiscard = { answers.removeFirst() }
         editor.draft.voice = true
         editor.save()
         #expect(editor.error == SettingsError.busy.rawValue)
+        editor.draft.detection = false
+        #expect(editor.error == nil)
+        #expect(!settings.windowShouldClose(window) && answers == [true])
+        answers = [false, true]
         editor.close()
-        #expect(settings.window == nil)
+        #expect(settings.window != nil && answers == [true])
+        editor.close()
+        #expect(settings.window == nil && answers.isEmpty)
+        settings.confirmDiscard = {
+            Issue.record("A window with nothing unsaved must close without asking")
+            return true
+        }
         #expect(try fixture.open().initial.voice == false)
         let next = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
         settings.prepare(next)
@@ -487,5 +499,6 @@ private final class SettingsFixture {
         next.save()
         #expect(try fixture.open().initial.voice == true)
         #expect(settings.window == nil)
+        try await renderFirstRun(into: directory)
     }
 }

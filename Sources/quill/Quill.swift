@@ -37,7 +37,7 @@ struct Run: ParsableCommand {
     @MainActor
     private func runMain() throws {
         let hidden = Self.startsHidden(background: background, arguments: CommandLine.arguments, parent: getppid())
-        guard let lock = try RecorderLock() else {
+        guard let lock = try Relaunch.lock() else {
             if !hidden {
                 DistributedNotificationCenter.default().postNotificationName(
                     MacApplication.reopen, object: nil, userInfo: nil, deliverImmediately: true)
@@ -65,6 +65,7 @@ struct Run: ParsableCommand {
         settings.canSave = { [weak controller] in controller?.canSaveSettings == true }
         settings.onSave = { [weak controller] in controller?.settingsSaved() }
         delegate.openSettings = { settings.show() }
+        FirstRunWindow.openAtLaunch(hidden: hidden) { [weak controller] in controller?.canSaveSettings == true }
         controller.onSettings = { [weak delegate] in delegate?.showSettings() }
         delegate.prepareToQuit = { controller.prepareToQuit() }
         controller.onShow = { [weak delegate] in delegate?.showLibrary() }
