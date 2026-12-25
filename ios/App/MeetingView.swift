@@ -74,7 +74,7 @@ struct MeetingView: View {
                     if library != nil, let issue = meeting.saveIssue {
                         Warning(text: issue)
                     }
-                    Text("\(meeting.duration)  ·  \(meeting.startedAt.formatted())")
+                    Text("\(meeting.startedAt.meetingLabel)  ·  \(meeting.duration)")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if recorder.storageError {
                         Warning(text: "Local save failed. Keep this screen open and save to your library.")
@@ -116,11 +116,16 @@ struct MeetingView: View {
                     }
                     if let summary = meeting.summary {
                         Text("Summary").font(.title3.bold())
-                        Text(summary).textSelection(.enabled).lineSpacing(4)
+                        MeetingTextRows(text: summary, kind: .summary)
                     }
                     Text("Transcript").font(.title3.bold())
-                    Text(meeting.hasText ? meeting.annotatedTranscript : "No speech was transcribed.")
-                        .lineSpacing(5).textSelection(.enabled)
+                    Group {
+                        if meeting.hasText {
+                            MeetingTextRows(text: meeting.annotatedTranscript, kind: .transcript)
+                        } else {
+                            Text("No speech was transcribed.").foregroundStyle(.secondary)
+                        }
+                    }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                         .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
@@ -169,5 +174,68 @@ struct MeetingView: View {
                 self.error = message + " " + LibraryError.hint(for: error)
             }
         }
+    }
+}
+
+struct MeetingTextRows: View {
+    enum Kind { case summary, transcript }
+    let text: String
+    let kind: Kind
+    var didUpdate: () -> Void = {}
+    @State private var lines = [Substring]()
+    @State private var revision = 0
+
+    var body: some View {
+        let displayed = lines
+        LazyVStack(alignment: .leading, spacing: 16) {
+            ForEach(displayed.indices, id: \.self) { index in
+                switch kind {
+                case .summary: ReadingLine(text: String(displayed[index]))
+                case .transcript: SpokenTurnView(line: displayed[index])
+                }
+            }
+        }
+        .task(id: text) {
+            let result = await Self.split(text)
+            guard !Task.isCancelled else { return }
+            lines = result
+            revision += 1
+        }
+        .onChange(of: revision) { _, _ in didUpdate() }
+    }
+
+    private nonisolated static func split(_ text: String) async -> [Substring] {
+        text.split(whereSeparator: \.isNewline)
+    }
+}
+
+struct SpokenTurnView: View {
+    let line: Substring
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let turn = SpokenTurn(line)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            if let time = turn.time {
+                Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("At \(time)")
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if !turn.confirmed.isEmpty { Text(turn.confirmed) }
+                if let provisional = turn.provisional {
+                    Text(provisional).foregroundStyle(.secondary).italic()
+                    Label("Unconfirmed", systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .lineSpacing(4)
+            .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
