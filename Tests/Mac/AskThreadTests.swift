@@ -478,6 +478,27 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         #expect(back.disclosure.older == 1)
     }
 
+    @Test func consentRequiresTheProviderShownWhenTheUserAgreed() throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        let dir = try folder.meeting("legacy", transcription: nil, summary: nil)
+        let settings = AskSettings()
+        let environment = AskEnvironment(state: { settings.state }, answerer: { _, _ in nil })
+        let single = AskThread(scope: scope(dir), environment: environment)
+        let all = library(folder, [dir])
+        let libraryThread = AskThread(scope: all, environment: environment)
+        settings.state = .ready(.xai, model: "grok-test")
+        single.allow()
+        libraryThread.includesOlder = true
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("consent.json").path))
+        #expect(all.olderMeetings == nil)
+        #expect(single.provider == settings.state && libraryThread.provider == settings.state)
+        single.allow()
+        libraryThread.includesOlder = true
+        #expect(single.access == .allowed(pinned: false))
+        #expect(all.olderMeetings == "xai")
+    }
+
     @Test func confirmingAfterSettingsChangeSendsNothingOnTheOldApproval() async throws {
         let folder = try AskFolder()
         defer { folder.clean() }
