@@ -11,6 +11,8 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     /// that showing, sorting and matching thousands of titles never re-derives one.
     var named: MeetingTitle.Resolved?
     var pinned = false
+    /// Action items the user ticked off, by `ActionItem.key`.
+    var done: Set<String> = []
 
     var interrupted: Bool { capture != .clear }
 
@@ -67,6 +69,7 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
             let user = MeetingUserData.read(in: dir)
             meeting.named = MeetingTitle.resolve(in: dir, started: meeting.started, user: user)
             meeting.pinned = user.pinned
+            meeting.done = user.done
             result.append(meeting)
         }
         return result.sorted {
@@ -190,7 +193,7 @@ final class MeetingLibrary {
     private(set) var sections: [LibrarySection] = []
     /// The row whose title is being edited in place.
     var renaming: URL? {
-        didSet { if renaming != nil { readerRename = nil } }
+        didSet { if renaming == readerRename { readerRename = nil } }
     }
     private(set) var readerRename: URL?
 
@@ -204,6 +207,35 @@ final class MeetingLibrary {
     }
     /// The meeting waiting for the user to confirm moving it to the Trash.
     var trashing: LocalMeeting?
+    /// What people agreed to do, across every listed meeting, newest meeting first, once the index has
+    /// read the summaries. `done` reflects the user's ticks.
+    private(set) var actionItems: [ActionItem] = []
+    /// The right-hand side shows the action items instead of one meeting.
+    var showingActions = false
+    @ObservationIgnored private var recorded: [String: [ActionItem]] = [:]
+    /// Folders that hold audio but never got their details, so they are not listed: a recording that was
+    /// cut off before its first clean stop, or one left by an older version. Found after each listing.
+    private(set) var unlisted: [MeetingRecovery.Candidate] = []
+    var showingUnlisted = false
+    /// The unlisted folder being added to the library right now, and what went wrong with the last one.
+    private(set) var recovering: URL?
+    var recoveryFailure: String?
+    var recoveryNotice: String?
+    @ObservationIgnored var findUnlisted: @Sendable (URL) -> [MeetingRecovery.Candidate] = { root in
+        // Interrupted first recordings are already listed, with their own notice.
+        MeetingRecovery.candidates(in: root).filter { candidate in
+            !candidate.interrupted && candidate.audio.allSatisfy { file in
+                guard let modified = try? candidate.dir.appendingPathComponent(file)
+                    .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+                return modified.timeIntervalSinceNow < -180
+            }
+        }
+    }
+    @ObservationIgnored var rebuild: @Sendable (URL) throws -> [String] = {
+        try MeetingRecovery.rebuild($0, liveTranscript: false).unreadableTracks
+    }
+    @ObservationIgnored private var unlistedTask: Task<Void, Never>?
+    @ObservationIgnored private var openWhenListed: (dir: URL, unreadable: [String])?
     /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
     @ObservationIgnored var restoring: String?
     @ObservationIgnored var remember: (String?) -> Void = { _ in }
@@ -320,10 +352,26 @@ final class MeetingLibrary {
                 unreadable = false
                 reposition()
                 regroup()
+                tally()
                 reindex()
+                lookForUnlisted()
                 let restored = restoring.flatMap { positions[$0] }.map { meetings[$0].id }
                 restoring = nil
-                if !isLive, !meetings.contains(where: { $0.id == selection }) {
+                if let (added, unreadable) = openWhenListed, let row = positions[added.lastPathComponent] {
+                    openWhenListed = nil
+                    select(added)
+                    let seconds = meetings[row].duration
+                    if !unreadable.isEmpty {
+                        let tracks = unreadable.joined(separator: ", ")
+                        let estimate = seconds > 0 ? " The estimated duration (\(Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)))) may include missing audio." : ""
+                        recoveryNotice = "Added to the library, but Quilla couldn’t read \(tracks).\(estimate) Check the audio in Finder. Saved live words are still in the folder."
+                    } else if seconds == 0 {
+                        recoveryNotice = "Added to the library, but the audio may be damaged. Check the files in Finder."
+                    } else if MeetingSidecar.missing("transcript.json", in: added) {
+                        let duration = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
+                        recoveryNotice = "Added to the library. The full recording (\(duration)) still needs transcription. No audio was sent."
+                    }
+                } else if !isLive, !meetings.contains(where: { $0.id == selection }) {
                     select(live?.meeting.id ?? restored ?? meetings.first?.id)
                 } else {
                     read()
@@ -338,6 +386,8 @@ final class MeetingLibrary {
     }
 
     func select(_ dir: URL?, fromSearch: Bool = false) {
+        recoveryNotice = nil
+        if dir != nil { showingActions = false }
         openWhenReady = false
         copied = false
         focusFind = false
@@ -383,12 +433,17 @@ final class MeetingLibrary {
             if recording, var meeting = live?.meeting {
                 // The meeting being recorded is not in the list, but it can be renamed all the same.
                 meeting.pinned = user.pinned
+                meeting.done = user.done
                 meeting.named = MeetingTitle.resolve(in: dir, started: meeting.started, user: user)
                 live?.meeting = meeting
                 return
             }
             guard let index = positions[dir.lastPathComponent], meetings.indices.contains(index) else { return }
             let before = meetings[index].title
+            if meetings[index].done != user.done {
+                meetings[index].done = user.done
+                tally()
+            }
             meetings[index].pinned = user.pinned
             meetings[index].named = MeetingTitle.resolve(in: dir, started: meetings[index].started, user: user)
             if let row = ranked?.firstIndex(where: { $0.id == dir }) { ranked?[row] = meetings[index] }
@@ -402,6 +457,39 @@ final class MeetingLibrary {
         } catch {
             failure = "Couldn’t save that change. Check access to your recordings folder."
         }
+    }
+
+    /// The listed meeting in this folder of the recordings folder, if there is one.
+    func meeting(inFolder folder: String) -> LocalMeeting? {
+        positions[folder].flatMap { meetings.indices.contains($0) ? meetings[$0] : nil }
+    }
+
+    /// Tick an action item off, or put it back. Remembered in that meeting's user.json; the summary is not edited.
+    func setDone(_ item: ActionItem, _ done: Bool) {
+        guard let original = recorded[item.folder]?.first(where: { $0.key == item.key }) else { return }
+        let key = original.done ? "open:" + item.key : item.key
+        change(root.appendingPathComponent(item.folder, isDirectory: true)) {
+            if original.done == done { $0.done.remove(key) } else { $0.done.insert(key) }
+        }
+    }
+
+    /// Put the recorded action items of the listed meetings in list order, with the user's ticks.
+    private func tally() {
+        guard !recorded.isEmpty else {
+            if !actionItems.isEmpty { actionItems = [] }
+            return
+        }
+        var all = [ActionItem]()
+        for meeting in meetings {
+            guard let items = recorded[meeting.id.lastPathComponent] else { continue }
+            all += items.map { item in
+                var item = item
+                item.done = meeting.done.contains(item.key) || (item.done && !meeting.done.contains("open:" + item.key))
+                return item
+            }
+        }
+        if all != actionItems { actionItems = all }
+        if all.isEmpty { showingActions = false }
     }
 
     /// Why this meeting cannot go to the Trash right now, or nil when it can.
@@ -463,6 +551,46 @@ final class MeetingLibrary {
         select(dir, fromSearch: true)
     }
 
+    private func lookForUnlisted() {
+        unlistedTask?.cancel()
+        let root = root, find = findUnlisted
+        unlistedTask = Task {
+            let found = await Task.detached(priority: .utility) { find(root) }.value
+            guard !Task.isCancelled else { return }
+            let listed = Set(meetings.map(\.id)).union([startingDir, live?.meeting.id].compactMap { $0 })
+            let fresh = found.filter { !listed.contains($0.dir) }
+            if fresh != unlisted { unlisted = fresh }
+            if fresh.isEmpty { showingUnlisted = false }
+        }
+    }
+
+    /// Add one unlisted recording to the library, because the user asked for that folder: its missing
+    /// details are written beside the audio, which is not changed, and nothing is sent anywhere.
+    func recover(_ candidate: MeetingRecovery.Candidate) {
+        guard recovering == nil, unlisted.contains(candidate), candidate.dir != startingDir,
+              candidate.dir != live?.meeting.id else { return }
+        guard !readOnly else {
+            recoveryFailure = "Quilla is read-only right now, so nothing was added."
+            return
+        }
+        let dir = candidate.dir, rebuild = rebuild
+        recovering = dir
+        recoveryFailure = nil
+        Task {
+            do {
+                let unreadable = try await Task.detached { try rebuild(dir) }.value
+                unlisted.removeAll { $0.dir == dir }
+                showingUnlisted = false
+                openWhenListed = (dir, unreadable)
+                refresh()
+            } catch {
+                recoveryFailure = (error as? LocalizedError)?.errorDescription
+                    ?? "Couldn’t add that recording. Check access to your recordings folder."
+            }
+            recovering = nil
+        }
+    }
+
     /// Take a meeting whose folder is no longer there (removed or renamed in Finder) out of the list and
     /// open its neighbour. False when it was not listed.
     @discardableResult
@@ -473,6 +601,7 @@ final class MeetingLibrary {
         let position = listed.firstIndex { $0.id == dir }
         meetings.remove(at: index)
         reposition()
+        tally()
         ranked?.removeAll { $0.id == dir }
         hits[dir] = nil
         matches[dir] = nil
@@ -541,6 +670,10 @@ final class MeetingLibrary {
                 }
             }
             if changed || previews.isEmpty, let lines = try? await index.previews(), lines != previews { previews = lines }
+            if changed || recorded.isEmpty, let items = try? await index.actions(), items != recorded {
+                recorded = items
+                tally()
+            }
             indexing -= 1
         }
     }

@@ -39,7 +39,7 @@ struct ReaderTitle: View {
                     .onExitCommand { finish(saving: false) }
                     .onChange(of: focused) { if !focused { finish(saving: true) } }
                     .onChange(of: library.renaming) {
-                        if library.renaming != nil { finish(saving: false) }
+                        if library.renaming == meeting.id { finish(saving: false) }
                     }
                     .onChange(of: draft) {
                         if draft.count > MeetingTitle.limit { draft = String(draft.prefix(MeetingTitle.limit)) }

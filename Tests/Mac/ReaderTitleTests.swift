@@ -25,10 +25,14 @@ import Testing
     #expect(library.readerRename == nil && library.renaming == dir)
     library.renaming = nil
     library.beginReaderRename(dir)
-    library.endReaderRename(fixture.root)
+    let other = try fixture.add("Garden review", 2)
+    library.renaming = other
+    #expect(library.readerRename == dir && library.renaming == other)
+    library.endReaderRename(other)
     #expect(library.readerRename == dir)
     library.endReaderRename(dir)
-    #expect(library.readerRename == nil)
+    #expect(library.readerRename == nil && library.renaming == other)
+    library.renaming = nil
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("user.json").path))
     library.rename(dir, to: try #require(ReaderTitle.change(from: automatic, to: " Opening night plan ")))
     #expect(library.selected?.title == "Opening night plan" && dir.lastPathComponent.hasSuffix("courtyard-cinema-planning"))
