@@ -22,6 +22,7 @@ final class StreamingSession: @unchecked Sendable {
     private let meet: Bool
     private let previousVoices: Int
     private let canStream: @Sendable () -> Bool
+    private let now: @Sendable () -> Date
     private let queue = DispatchQueue(label: "com.swarajban.quill.streaming")
     private let lock = NSLock()
     private var clients: [String: StreamingSttClient] = [:]
@@ -33,10 +34,12 @@ final class StreamingSession: @unchecked Sendable {
     /// reads this; the JSONL stays the durable record.
     private var words: [String: [TimedWord]] = [:]
 
-    init(dir: URL, meet: Bool, previousVoices: Int, canStream: @escaping @Sendable () -> Bool) {
+    init(dir: URL, meet: Bool, previousVoices: Int, now: @escaping @Sendable () -> Date = { Date() },
+         canStream: @escaping @Sendable () -> Bool) {
         self.dir = dir
         self.meet = meet
         self.previousVoices = previousVoices
+        self.now = now
         self.canStream = canStream
     }
 
@@ -68,7 +71,7 @@ final class StreamingSession: @unchecked Sendable {
     func attach(track: String, sampleRate: @escaping @Sendable () -> Int) -> (Data) -> Void {
         lock.lock()
         rateSources[track] = sampleRate
-        lastSpeechAt[track] = Date()
+        lastSpeechAt[track] = now()
         lock.unlock()
         return { [weak self] data in
             guard let self else { return }
@@ -93,11 +96,7 @@ final class StreamingSession: @unchecked Sendable {
 
         let client = StreamingSttClient(sampleRate: rate, diarize: meet && track.hasPrefix("system."))
         client.onLocked = { [weak self] base, words in
-            guard let self else { return }
-            self.lock.lock()
-            self.words[track, default: []].append(contentsOf: words.map { $0.shifted(by: base) })
-            self.lock.unlock()
-            self.append(try? JSONEncoder().encode(StreamRecord(track: track, base: base, words: words)))
+            self?.locked(words, base: base, track: track)
         }
         client.onGap = { [weak self] from, to in
             self?.append(try? JSONEncoder().encode(StreamRecord(track: track, gap: [from, to])))
@@ -111,6 +110,17 @@ final class StreamingSession: @unchecked Sendable {
         lock.unlock()
         client.start()
         return client
+    }
+
+    /// The provider confirmed words for `track`. Words are speech whatever
+    /// the level meter thinks: a quiet room or a far microphone must not
+    /// look idle while people are being transcribed.
+    func locked(_ words: [TimedWord], base: Double, track: String) {
+        lock.lock()
+        self.words[track, default: []].append(contentsOf: words.map { $0.shifted(by: base) })
+        if !words.isEmpty { lastSpeechAt[track] = now() }
+        lock.unlock()
+        append(try? JSONEncoder().encode(StreamRecord(track: track, base: base, words: words)))
     }
 
     /// RMS over pcm16le samples; updates the track's last-speech clock.
@@ -135,7 +145,7 @@ final class StreamingSession: @unchecked Sendable {
         let rms = (sumSquares / Double(count)).squareRoot()
         if rms > Self.speechRMS {
             lock.lock()
-            lastSpeechAt[track] = Date()
+            lastSpeechAt[track] = now()
             lock.unlock()
         }
     }
@@ -146,9 +156,8 @@ final class StreamingSession: @unchecked Sendable {
     var idleSeconds: TimeInterval? {
         lock.lock()
         defer { lock.unlock() }
-        guard !lastSpeechAt.isEmpty else { return nil }
-        let mostRecent = lastSpeechAt.values.max()!
-        return Date().timeIntervalSince(mostRecent)
+        guard let mostRecent = lastSpeechAt.values.max() else { return nil }
+        return now().timeIntervalSince(mostRecent)
     }
 
     /// Live transcript snapshot for the floating panel: locked words run
@@ -328,6 +337,7 @@ final class StreamingSttClient: @unchecked Sendable {
         lock.unlock()
         current?.cancel()
         clearDoneContinuation()
+        session.invalidateAndCancel()
     }
 
     /// Feed pcm16le audio. Counts toward the position even while disconnected
@@ -359,6 +369,11 @@ final class StreamingSttClient: @unchecked Sendable {
     /// 5s safety timeout), so short dictations don't pay a fixed grace.
     func finish() async {
         let current = prepareFinish()
+        // `finishing` is set, so no connection is opened after this point:
+        // the session can go. Without it every client (two per meeting, one
+        // per dictation) kept its URLSession and delegate for the life of
+        // the process.
+        defer { session.finishTasksAndInvalidate() }
         guard let current else { return }
         await withCheckedContinuation { cont in
             setDoneContinuation(cont)
@@ -452,7 +467,9 @@ final class StreamingSttClient: @unchecked Sendable {
             FileHandle.standardError.write(Data("streaming: no xai API key — track stays batch\n".utf8))
             lock.lock()
             state = .closed
+            finishing = true
             lock.unlock()
+            session.finishTasksAndInvalidate()
             return
         }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
