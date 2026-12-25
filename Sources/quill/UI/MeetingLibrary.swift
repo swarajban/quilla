@@ -210,7 +210,19 @@ final class MeetingLibrary {
     /// What the sidebar lists, in order: date groups with pinned meetings first or, while searching, the results.
     private(set) var sections: [LibrarySection] = []
     /// The row whose title is being edited in place.
-    var renaming: URL?
+    var renaming: URL? {
+        didSet { if renaming == readerRename { readerRename = nil } }
+    }
+    private(set) var readerRename: URL?
+
+    func beginReaderRename(_ dir: URL) {
+        readerRename = dir
+        renaming = nil
+    }
+
+    func endReaderRename(_ dir: URL) {
+        if readerRename == dir { readerRename = nil }
+    }
     /// The meeting waiting for the user to confirm moving it to the Trash.
     var trashing: LocalMeeting?
     /// What people agreed to do, across every listed meeting, newest meeting first, once the index has

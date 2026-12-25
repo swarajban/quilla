@@ -548,7 +548,9 @@ private struct RenameField: View {
             .onDisappear {
                 // Not if the title changed under the field meanwhile (renamed in the reader, or a new
                 // title arrived): the later edit wins over what was typed here before it.
-                if !cancelled, title != original, meeting.title == original { library.rename(meeting.id, to: title) }
+                if !cancelled, library.readerRename != meeting.id, title != original, meeting.title == original {
+                    library.rename(meeting.id, to: title)
+                }
             }
             .accessibilityLabel("Meeting title")
             .help("Clear the title to go back to the automatic one")
