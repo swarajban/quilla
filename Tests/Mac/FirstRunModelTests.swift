@@ -259,7 +259,7 @@ final class SetupFixture {
     window.prepare(model)
     let panel = try #require(window.window)
     let view = try #require(panel.contentView)
-    func render(_ name: String, dark: Bool) async throws {
+    func renderAppearance(_ name: String, dark: Bool) async throws {
         panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         try await Task.sleep(for: .milliseconds(200))
         view.layoutSubtreeIfNeeded()
@@ -269,6 +269,10 @@ final class SetupFixture {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(name).png"))
     }
+    func render(_ name: String) async throws {
+        try await renderAppearance("\(name)-light", dark: false)
+        try await renderAppearance("\(name)-dark", dark: true)
+    }
 
     let old = fixture.root.appendingPathComponent("old.json")
     try JSONSerialization.data(withJSONObject: [
@@ -277,13 +281,12 @@ final class SetupFixture {
         "transcription": ["key_terms": ["Quilla", "Plume"]], "summary": ["provider": "anthropic"],
         "dictation": ["enabled": true],
     ]).write(to: old)
-    try await render("setup-welcome", dark: false)
+    try await render("setup-welcome")
     fixture.file = old
     model.chooseImport()
-    try await render("setup-import", dark: false)
-    try await render("setup-import-dark", dark: true)
+    try await render("setup-import")
     model.applyImport()
-    try await render("setup-folders", dark: false)
+    try await render("setup-folders")
     let recordings = fixture.root.appendingPathComponent("Recordings")
     for index in 1...3 {
         let dir = recordings.appendingPathComponent("2026-01-0\(index)-0900")
@@ -292,23 +295,21 @@ final class SetupFixture {
     }
     fixture.folder = recordings
     model.pick("recordings_dir")
-    try await render("setup-folders-chosen-dark", dark: true)
+    try await render("setup-folders-chosen")
     model.advance()
     #expect(model.step == .processing)
-    try await render("setup-processing", dark: false)
+    try await render("setup-processing")
     model.typed[.anthropic] = "not an anthropic key"
-    try await render("setup-processing-invalid-dark", dark: true)
+    try await render("setup-processing-invalid")
     model.typed[.anthropic] = "sk-ant-synthetic-0123456789abcdef"
     model.advance()
     #expect(model.step == .permissions)
-    try await render("setup-permissions", dark: false)
-    try await render("setup-permissions-dark", dark: true)
+    try await render("setup-permissions")
     model.advance()
-    try await render("setup-login", dark: false)
+    try await render("setup-login")
     model.advance()
     #expect(model.step == .done)
-    try await render("setup-done", dark: false)
-    try await render("setup-done-dark", dark: true)
+    try await render("setup-done")
     panel.close()
     #expect(window.window == nil)
 }
