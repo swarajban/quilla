@@ -139,6 +139,14 @@ final class MeetingPlayer {
     private(set) var turn: Int?
     /// Counts the times the user chose where to listen, so the transcript can return there.
     private(set) var jumps = 0
+    @ObservationIgnored private var focusedJump = 0
+
+    func takeKeyboardRequest() -> Bool {
+        guard focusedJump != jumps else { return false }
+        focusedJump = jumps
+        return true
+    }
+
     /// A turn another part of the app asked the reader to show, such as one an answer cites.
     private(set) var spotlight: Int?
     /// Counts those requests, so asking for the same turn twice shows it twice.
@@ -230,6 +238,7 @@ final class MeetingPlayer {
         placed = false
         if spotlight != nil { spotlight = nil }
         if jumps != 0 { jumps = 0 }
+        focusedJump = 0
         move(to: 0)
     }
 

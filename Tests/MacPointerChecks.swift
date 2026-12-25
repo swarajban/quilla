@@ -140,11 +140,13 @@ struct MacPointerChecks {
             try await Task.sleep(for: .milliseconds(250))
         }
         expect("Playback loaded", player.available && player.dir == dir)
+        let initialQuery = library.query
         player.seek(to: 5)
         try await Task.sleep(for: .milliseconds(300))
         expect("Choosing a place to listen gives the player the keyboard", player.position == 5 && !(window.firstResponder is NSText))
         try await press(" ", 49)
         expect("Space starts playback", player.jumps == 2 && player.playing != player.failed)
+        expect("Space did not edit library search", library.query == initialQuery)
         if player.playing {
             try await press(" ", 49)
             expect("Space pauses playback", !player.playing && player.jumps == 2)
@@ -153,7 +155,7 @@ struct MacPointerChecks {
         try await press("\u{F703}", 124, [.numericPad, .function])
         expect("Right arrow skips forward", abs(player.position - place - 10) < 0.5)
         try await press("\u{F702}", 123, [.numericPad, .function])
-        expect("Left arrow skips back", abs(player.position - place) < 0.5)
+        expect("Left arrow skips back", abs(player.position - place) < 0.5 && player.jumps == 4)
         var jumps = player.jumps
         library.showTranscript = true
         library.focusFind = true
