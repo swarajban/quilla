@@ -364,6 +364,22 @@ struct AskCitationTests {
         ])
     }
 
+    @Test func copiesAnAnswerWithoutItsTags() {
+        let answer = "Rows are **held** [T4][T5].\n- Doors open early [M2.T14]\n- A [draft] stays"
+        #expect(AskMarkup.plain(answer) == "Rows are **held**.\n- Doors open early\n- A [draft] stays")
+    }
+
+    @Test func aCitationFindsItsTurnAfterTheTranscriptShifts() {
+        let dir = URL(fileURLWithPath: "/tmp/meeting")
+        let starts = [9_000, 18_600, 31_000, 41_000, 49_000]
+        #expect(AskJump(meeting: dir, turn: 3, startMs: 41_000).index(in: starts) == 3)
+        // The transcript was published again with a turn inserted earlier.
+        #expect(AskJump(meeting: dir, turn: 2, startMs: 41_000).index(in: starts) == 3)
+        // The exact start is gone: the nearest turn, never out of range.
+        #expect(AskJump(meeting: dir, turn: 9, startMs: 40_000).index(in: starts) == 3)
+        #expect(AskJump(meeting: dir, turn: 0, startMs: 0).index(in: []) == nil)
+    }
+
     @Test func buildsBlocksForThePanel() {
         let answer = """
         ## Decisions

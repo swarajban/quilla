@@ -13,6 +13,21 @@ struct AskDisclosure: Equatable, Sendable {
     var turnsSent = 0
     var turnsTotal = 0
 
+    /// What a library question is about to send, for the confirmation.
+    func headline(provider: SummaryDestination) -> String {
+        "Excerpts from \(sources.count) \(sources.count == 1 ? "meeting" : "meetings") will be sent to \(provider.askName)."
+    }
+
+    /// What was searched and what was left out, in a sentence or three.
+    var detail: String {
+        var parts = ["Searched \(searched) \(searched == 1 ? "meeting" : "meetings") on this Mac."]
+        if !excluded.isEmpty { parts.append("Left out: \(exclusions).") }
+        if older > 0 {
+            parts.append("\(older) older \(older == 1 ? "meeting" : "meetings") recorded before Quilla saved a text policy \(older == 1 ? "is" : "are") not searched.")
+        }
+        return parts.joined(separator: " ")
+    }
+
     /// "2 recorded with transcription off, 1 recorded with summaries off".
     var exclusions: String {
         excluded.sorted { $0.value == $1.value ? $0.key.short < $1.key.short : $0.value > $1.value }

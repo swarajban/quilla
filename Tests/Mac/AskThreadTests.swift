@@ -45,6 +45,9 @@ final class AskScript: AskAnswering, @unchecked Sendable {
     }
 
     func send(_ text: String) { _ = lock.withLock { held }?.yield(.text(text)) }
+
+    /// Add a step once the test knows what the answer should cite.
+    func then(_ step: Step) { lock.withLock { steps.append(step) } }
 }
 
 @MainActor private func eventually(_ ready: () -> Bool) async throws {
@@ -307,6 +310,8 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         #expect(disclosure.excluded == [.recordOnly: 1, .summariesOff: 1, .pinned(to: .xai): 1])
         #expect(disclosure.sources == [.init(number: 1, folder: "lighthouse", title: "Shown lighthouse")])
         #expect(disclosure.exclusions == "1 recorded for xAI, 1 recorded with summaries off, 1 recorded with transcription off")
+        #expect(disclosure.headline(provider: .anthropic) == "Excerpts from 1 meeting will be sent to Anthropic.")
+        #expect(disclosure.detail == "Searched 2 meetings on this Mac. Left out: \(disclosure.exclusions). 1 older meeting recorded before Quilla saved a text policy is not searched.")
         ask.ask("another")
         #expect(script.sent.isEmpty)
         ask.confirm()
