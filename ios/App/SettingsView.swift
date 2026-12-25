@@ -1,5 +1,23 @@
 import SwiftUI
+import UserNotifications
 
+@MainActor
+enum RecordingAlerts {
+    static let preference = "alertOnRecordingInterruption"
+    static let identifier = "recording-interrupted"
+
+    static func interrupted() {
+        guard UserDefaults.standard.bool(forKey: preference),
+              UIApplication.shared.applicationState != .active else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Recording isn’t running"
+        content.body = "Open Quilla to check the microphone and continue."
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+}
+
+@MainActor
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var connection: Connection?
@@ -8,6 +26,9 @@ struct SettingsView: View {
     @State private var token = ""
     @State private var key = ""
     @State private var error: String?
+    @AppStorage(RecordingAlerts.preference) private var interruptionAlerts = false
+    @State private var requestingAlerts = false
+    @State private var alertsDenied = false
 
     var body: some View {
         NavigationStack {
@@ -39,7 +60,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Meeting library (optional)")
                 } footer: {
-                    Text("Only for syncing text and requesting summaries. Use a trusted HTTPS server and its device token, never an API key. Enter a new token to change servers.")
+                    Text("Use a trusted HTTPS server and its device token, never an API key. Saving text and requesting summaries are optional. Browsing needs a read-enabled token. Enter a new token to change servers.")
                 }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -57,6 +78,19 @@ struct SettingsView: View {
                         Text("Disconnecting doesn’t delete local drafts or saved meetings.")
                     }
                 }
+                Section {
+                    Toggle("Recording interruption alerts", isOn: Binding(
+                        get: { interruptionAlerts },
+                        set: changeAlerts
+                    )).disabled(requestingAlerts)
+                    if alertsDenied {
+                        Button("Allow notifications in iPhone Settings") {
+                            UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                        }
+                    }
+                } footer: {
+                    Text("If the microphone stops while Quilla is in the background, show a local alert without meeting details. Recording never restarts automatically.")
+                }
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -64,6 +98,24 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
             }
             .onAppear { server = connection?.base.absoluteString ?? "" }
+        }
+    }
+
+    private func changeAlerts(_ enable: Bool) {
+        let center = UNUserNotificationCenter.current()
+        if !enable {
+            interruptionAlerts = false
+            alertsDenied = false
+            center.removeDeliveredNotifications(withIdentifiers: [RecordingAlerts.identifier])
+            return
+        }
+        requestingAlerts = true
+        Task {
+            defer { requestingAlerts = false }
+            do {
+                interruptionAlerts = try await center.requestAuthorization(options: [.alert])
+                alertsDenied = !interruptionAlerts
+            } catch { self.error = "Couldn’t enable notifications. Check iPhone Settings." }
         }
     }
 
