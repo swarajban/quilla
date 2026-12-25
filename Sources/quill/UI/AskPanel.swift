@@ -46,6 +46,7 @@ private struct AskPanelHost: ViewModifier {
                 .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
         .environment(center)
+        .onChange(of: library.document == nil ? nil : library.selection) { center.revealCitation() }
     }
 }
 
