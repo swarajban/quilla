@@ -140,7 +140,7 @@ function initialize(db, path) {
       if (more) row.text = characters.slice(0, limit).join("");
       return { ...row, offset, nextOffset: more ? offset + limit : null };
     },
-    search: args => queue && args.query ? queue.run(args) : list(args),
+    search: (args, signal) => queue && args.query ? queue.run(args, signal) : list(args),
     close() {
       db.close();
       return queue?.close();

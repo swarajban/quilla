@@ -32,8 +32,9 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
     server.close();
+    server.closeAllConnections();
     await once(server, "close");
-    library.close();
+    await library.close();
   });
   function send(path, headers = {}, body = {}) {
     return fetch(base + path, {
@@ -157,6 +158,27 @@ test("concurrent file-backed HTTP searches signal overload with retry guidance a
   assert.equal(unavailable.status, 503);
   assert.equal(unavailable.headers.get("retry-after"), "1");
   assert.equal(await unavailable.text(), "Service Unavailable");
+});
+
+test("abandoning a browser search cancels its wait for the worker", { timeout: 5000 }, async t => {
+  const { library, base, login } = await fixture(t);
+  const ready = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  library.search = async (_, signal) => {
+    ready.resolve();
+    await once(signal, "abort");
+    cancelled.resolve();
+    signal.throwIfAborted();
+  };
+  const controller = new AbortController();
+  const response = fetch(base + "/owner/list", {
+    method: "POST", signal: controller.signal, headers: { ...await login(), "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "stale" }),
+  });
+  await ready.promise;
+  controller.abort();
+  await assert.rejects(response, { name: "AbortError" });
+  await cancelled.promise;
 });
 
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {

@@ -62,6 +62,33 @@ test("worker bounds outstanding work, preserves FIFO replies and accepts another
   assert.equal((await library.search(args)).meetings.length, 1);
 });
 
+test("cancelled waiting searches free slots immediately without shifting active replies", async t => {
+  const library = fixture(t);
+  library.save(randomUUID(), meeting);
+  const active = new AbortController();
+  const queued = new AbortController();
+  const inFlight = library.search(args, active.signal);
+  const stale = library.search({ ...args, query: "absent" }, queued.signal);
+  const pages = Array.from({ length: 6 }, (_, i) => library.search({ ...args, query: i % 2 ? "team" : "absent" }));
+  queued.abort();
+  active.abort();
+  const replacement = library.search(args);
+  await Promise.all([inFlight, stale, library.search(args, queued.signal)].map(p => assert.rejects(p, { name: "AbortError" })));
+  assert.deepEqual((await Promise.all(pages)).map(page => page.meetings.length), [0, 1, 0, 1, 0, 1]);
+  assert.equal((await replacement).meetings.length, 1);
+});
+
+test("a failed queued message does not drop later searches", async t => {
+  const library = fixture(t);
+  library.save(randomUUID(), meeting);
+  const first = library.search(args);
+  const invalid = library.search({ ...args, invalid: () => {} });
+  const last = library.search({ ...args, query: "absent" });
+  await assert.rejects(invalid, { status: 503 });
+  assert.equal((await first).meetings.length, 1);
+  assert.equal((await last).meetings.length, 0);
+});
+
 test("canonical prefix forms find decomposed non-Latin text without rewriting existing documents", async t => {
   const library = fixture(t);
   const id = randomUUID();
