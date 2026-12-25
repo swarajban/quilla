@@ -13,6 +13,7 @@ import Testing
         == "Audio is transcribed on this Mac. xAI receives the transcript for a summary.")
 }
 
+#if canImport(AppKit)
 @MainActor @Test func lastMicrophoneChoiceWinsAcrossTheMenuAndPanel() {
     let options = RecordingPrompt.Options()
     options.selectedFromMenu("built-in")
@@ -26,6 +27,7 @@ import Testing
     options.mic = "headset"
     #expect(options.mic != options.openedWithMic)
 }
+#endif
 
 @MainActor @Test func recordingHooksDoNothingUntilInstalled() {
     #expect(RecordingHooks.templates().isEmpty && RecordingHooks.defaultTemplate() == nil)
