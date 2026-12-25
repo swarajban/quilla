@@ -28,6 +28,9 @@ struct MacPointerChecks {
         let dir = try fixture.add("Courtyard cinema planning", meet: true)
         try fixture.save(turns, in: dir)
         try summary.write(to: dir.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
+        try fixture.tone("mic.caf", in: dir, seconds: 56)
+        try fixture.tone("system.caf", in: dir, seconds: 55.5, hertz: 330)
+        try fixture.tracks(in: dir, mic: ["mic.caf"], system: ["system.caf"], micOffsets: [0], systemOffsets: [120])
         for (index, name) in ["Wayfinding and signage", "Weekly studio sync", "Exhibition walkthrough",
                               "Poster series critique", "Field notes waterfront", "Summer programme review",
                               "Materials library", "Volunteer briefing", "Lighting review"].enumerated() {
@@ -36,6 +39,7 @@ struct MacPointerChecks {
         let library = MeetingLibrary(root: fixture.root)
         let delegate = MacApplication(library: library, background: true)
         NSApp.delegate = delegate
+        delegate.installMenus()
         defer { delegate.window?.close() }
         delegate.showLibrary()
         let window = delegate.window!
@@ -117,6 +121,54 @@ struct MacPointerChecks {
         try await Task.sleep(for: .milliseconds(300))
         try await move("Scrolled meeting row", 120, 560)
         try await move("Outside window", -16, 300, .arrow)
+        library.select(dir)
+        let player = library.player
+        for _ in 0..<50 where !(player.available && player.dir == dir) { try await Task.sleep(for: .milliseconds(100)) }
+        func expect(_ name: String, _ passed: Bool) {
+            let responder = window.firstResponder.map { "\(type(of: $0))" } ?? "none"
+            print("\(name): \(passed ? "pass" : "FAIL") (first responder \(responder))")
+            if !passed { failures.append(name) }
+        }
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async throws {
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                NSApp.postEvent(NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        expect("Playback loaded", player.available && player.dir == dir)
+        window.makeFirstResponder(nil)
+        try await press(" ", 49)
+        expect("Space starts playback", player.jumps == 1 && player.playing != player.failed)
+        if player.playing {
+            try await press(" ", 49)
+            expect("Space pauses playback", !player.playing && player.jumps == 1)
+        }
+        let place = player.position
+        try await press("\u{F703}", 124, [.numericPad, .function])
+        expect("Right arrow skips forward", abs(player.position - place - 10) < 0.5)
+        try await press("\u{F702}", 123, [.numericPad, .function])
+        expect("Left arrow skips back", abs(player.position - place) < 0.5)
+        if player.playing { player.pause() }
+        let jumps = player.jumps
+        library.showTranscript = true
+        library.focusFind = true
+        try await Task.sleep(for: .milliseconds(400))
+        try await press("a", 0)
+        try await press(" ", 49)
+        try await press("b", 11)
+        try await press("\u{F702}", 123, [.numericPad, .function])
+        expect("Typing in Find is not taken for playback", library.find == "a b" && player.jumps == jumps && !player.playing)
+        player.seek(to: 20)
+        try await Task.sleep(for: .milliseconds(300))
+        expect("Choosing a place to listen ends typing", !(window.firstResponder is NSText))
+        try await press(" ", 49)
+        expect("Space plays after choosing a place", player.jumps == jumps + 2)
+        player.pause()
+        library.find = ""
+        library.showTranscript = false
         if !failures.isEmpty { throw Failure.unexpectedPointers(failures) }
     }
 }
