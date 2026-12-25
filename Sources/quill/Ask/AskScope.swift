@@ -162,11 +162,14 @@ struct AskLibraryScope: AskScope {
         let history = chat.history(for: provider)
         if let ranked, allowed.count > Self.small {
             let words = AskText.keywords(([question] + history.suffix(1).map(\.question)).joined(separator: " "))
-            if let folders = await ranked(words, 600) {
+            let limit = 600
+            if let folders = await ranked(words, limit) {
                 var keep = Set<String>()
                 let eligible = Set(allowed.filter { window?.contains($0.started) ?? true }.map(\.dir.lastPathComponent))
                 for folder in folders where keep.count < Self.shortlist && eligible.contains(folder) { keep.insert(folder) }
-                if window != nil {
+                if keep.isEmpty && folders.count == limit {
+                    keep = eligible
+                } else if window != nil {
                     // A question about a time, not a topic, still looks at that time's newest meetings.
                     let newest = allowed.filter { eligible.contains($0.dir.lastPathComponent) }
                         .sorted { $0.started > $1.started }.prefix(8)

@@ -35,7 +35,7 @@ enum RecordingDisclosure {
         guard transcription else { return "Transcription is off." }
         var text = engine == "xai" ? "Audio goes to xAI for transcription." : "Audio is transcribed on this Mac."
         if summary {
-            text += " \(provider == "xai" ? "xAI" : provider.capitalized) receives the transcript for a summary."
+            text += " \(provider == "xai" ? "xAI" : provider.capitalized) receives the transcript and any meeting notes for a summary."
         }
         return text
     }

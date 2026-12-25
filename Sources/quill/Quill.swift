@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Meeting recorder + transcriber. Records mic and system audio as two tracks, transcribes via xAI cloud (default) or on-device parakeet, then summarizes with an LLM.",
-        subcommands: [Run.self, Doctor.self, Install.self, MCPCommand.self],
+        subcommands: [Run.self, Doctor.self, Install.self, MCPCommand.self, SummaryEval.self],
         defaultSubcommand: Run.self
     )
 }
@@ -226,6 +226,20 @@ final class AppController {
         library.review = { [weak self] in self?.editMeet($0) }
         library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
+        library.removed = { [weak self] dir in
+            guard let self, self.resumable?.dir.standardizedFileURL == dir.standardizedFileURL else { return }
+            self.resumable = nil
+            self.library.resumable = nil
+        }
+        library.busy = { [weak self] name in
+            guard let self else { return true }
+            return self.pendingTasks > 0 || self.transcription.isProcessing ||
+                ActiveCaptures.contains(self.root.appendingPathComponent(name, isDirectory: true))
+        }
+        library.titleChanged = { [transcription] dir, _ in
+            let title = Notify.title(of: dir)
+            Task { await transcription.titleChanged(dir, to: title) }
+        }
         Notify.onOpen = { [weak self] in self?.onShow?() }
         Notify.onOpenMeeting = { [weak self] dir in self?.open(dir) }
         Notify.register(category: Self.silenceCategory, action: "keepRecording", title: "Keep Recording") { [weak self] _ in
@@ -276,7 +290,7 @@ final class AppController {
         }
         // Optional features (calendar, templates) install their recording
         // hooks and notification actions here, one line each.
-
+        SummaryFeature.install()
         Notify.configure()
 
         pendingTasks += 1

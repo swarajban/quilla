@@ -135,11 +135,16 @@ struct SettingsView: View {
                 }
                 Divider()
                 HStack(spacing: 12) {
-                    hint("Save between meetings.")
-                    Spacer()
-                    Button("Cancel", action: editor.close).pointingHand().keyboardShortcut(.cancelAction)
-                    Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent).pointingHand()
-                        .tint(Color.clay).keyboardShortcut("s").disabled(editor.draft == doc.initial)
+                    if editor.draft == doc.initial && (editor.pane == .diagnostics || editor.pane == .about) {
+                        Spacer()
+                        Button("Done", action: editor.close).pointingHand().keyboardShortcut(.cancelAction)
+                    } else {
+                        hint("Save between meetings.")
+                        Spacer()
+                        Button("Cancel", action: editor.close).pointingHand().keyboardShortcut(.cancelAction)
+                        Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent).pointingHand()
+                            .tint(Color.clay).keyboardShortcut("s").disabled(editor.draft == doc.initial)
+                    }
                 }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
             }
         }
@@ -182,7 +187,7 @@ struct SettingsView: View {
                 credential(.xai, "xAI API key")
             }
             group("Anthropic") {
-                hint("Claude summaries from your meeting transcripts.")
+                hint("Claude summaries from your transcripts and meeting notes.")
                 credential(.anthropic, "Anthropic API key")
             }
             Label {
@@ -295,7 +300,7 @@ struct SettingsView: View {
         Group {
             group("Speech to text") {
                 toggle("Transcribe meetings", $editor.draft.transcribe)
-                hint("When this is off, new meetings are recorded only. Turning it back on won’t transcribe those recordings.")
+                hint("While off, new meetings stay audio-only even if you turn this back on.")
                 Picker("Engine", selection: $editor.draft.engine) {
                     Text("xAI · Cloud").tag("xai")
                     Text("Parakeet · On device").tag("parakeet")
@@ -308,7 +313,9 @@ struct SettingsView: View {
                 } else {
                     hint("English only. The first use downloads a model (about 600 MB). Turn off summaries and library sync for local processing.")
                 }
-                if !doc.sandboxed { hint("Dictation uses this engine even when meeting transcription is off.") }
+                if !doc.sandboxed && editor.draft.dictate {
+                    hint("Dictation uses this engine even when meeting transcription is off.")
+                }
             }
             group("xAI options") {
                 toggle("Stream live transcripts", $editor.draft.stream)
@@ -333,7 +340,7 @@ struct SettingsView: View {
         Group {
             group("After transcription") {
                 toggle("Generate a summary", $editor.draft.summarize)
-                hint("Sends the transcript to your provider. Usage may incur charges. Resume requires the original provider and summary setting.")
+                hint("Sends the transcript and any meeting notes to your provider. Usage may incur charges. Resume requires the original provider and summary setting.")
                 Picker("Provider", selection: $editor.draft.provider) {
                     Text("xAI").tag("xai")
                     Text("Anthropic").tag("anthropic")
@@ -412,8 +419,11 @@ struct SettingsView: View {
                 }
             }
             group("Privacy & permissions") {
-                hint("Diagnostics shows what Quilla is allowed to do, what is missing, and where to change it in System Settings.")
-                Button("Open Diagnostics") { editor.pane = .diagnostics }.pointingHand()
+                HStack {
+                    hint("Check access to your microphone and system audio.")
+                    Spacer()
+                    Button("Open Diagnostics") { editor.pane = .diagnostics }.pointingHand()
+                }
             }
         }
     }

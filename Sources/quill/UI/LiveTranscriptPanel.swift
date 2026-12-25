@@ -38,6 +38,12 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         level = .floating
         contentView = scroll
         delegate = self
+        scroll.contentView.postsBoundsChangedNotifications = true
+        textView.postsFrameChangedNotifications = true
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(geometryChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        center.addObserver(self, selector: #selector(geometryChanged), name: NSView.frameDidChangeNotification, object: textView)
+        center.addObserver(self, selector: #selector(readerScrolled), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         setFrameAutosaveName("quill.liveTranscript")
     }
 
@@ -61,7 +67,9 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
             ))
         }
         guard let storage = textView.textStorage, storage.string != out.string else { return }
-        let following = storage.length == 0 || atEnd
+        following = following || storage.length == 0 || atEnd
+        updating = true
+        defer { updating = false }
         let selection = textView.selectedRange()
         let offset = textView.enclosingScrollView?.contentView.bounds.origin
         if out.string.utf16.starts(with: storage.string.utf16) {
@@ -83,7 +91,34 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
     /// The text on screen, for checks.
     var shown: String { textView.string }
 
-    private var pinned = false
+    private var following = true
+    private var updating = false
+
+    @objc private func readerScrolled() { following = false }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .scrollWheel, .keyDown:
+            readerScrolled()
+        case .leftMouseDown:
+            if let contentView, contentView.frame.contains(event.locationInWindow) { readerScrolled() }
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    @objc private func geometryChanged() {
+        guard !updating, following else { return }
+        if textView.selectedRange().length > 0 {
+            following = false
+            return
+        }
+        guard !atEnd else { return }
+        updating = true
+        pinToBottom()
+        updating = false
+    }
+
     private var atEnd: Bool {
         guard let scroll = textView.enclosingScrollView else { return true }
         return scroll.documentVisibleRect.maxY >= textView.bounds.maxY - 24
@@ -94,14 +129,18 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         scroll.layoutSubtreeIfNeeded()
         textView.layoutManager?.ensureLayout(for: container)
         textView.sizeToFit()
+        pinToBottom()
+    }
+
+    private func pinToBottom() {
+        guard let scroll = textView.enclosingScrollView else { return }
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, textView.bounds.height - scroll.contentView.bounds.height)))
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     // Resizing keeps the newest words in view when they were in view before.
-    func windowWillStartLiveResize(_ notification: Notification) { pinned = atEnd }
-    func windowDidResize(_ notification: Notification) { if pinned { scrollToLatest() } }
-    func windowDidEndLiveResize(_ notification: Notification) { pinned = false }
+    func windowWillStartLiveResize(_ notification: Notification) { following = atEnd }
+    func windowDidResize(_ notification: Notification) { if following { scrollToLatest() } }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()

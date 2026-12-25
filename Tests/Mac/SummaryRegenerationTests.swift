@@ -152,8 +152,12 @@ struct SummaryRegenerationTests {
         defer { pinned.remove() }
         let plan = try pinned.plan(current: .anthropic)
         #expect(plan == .init(destination: .anthropic, model: "synthetic-model", pinned: true, consent: nil, replaces: false,
-                              revision: pinned.revision))
+                              revision: pinned.revision, notes: false))
         #expect(plan.confirmation == "Sends this meeting’s transcript to Anthropic (synthetic-model).")
+        var withCalendar = plan
+        withCalendar.calendar = true
+        #expect(withCalendar.confirmation.contains("event title and guest names"))
+        #expect(!withCalendar.matches(plan))
         try pinned.write("## Summary\nOld.")
         #expect(try pinned.plan(current: .anthropic).confirmation
             == "Sends this meeting’s transcript to Anthropic (synthetic-model). The current summary is kept as summary.previous.md.")
@@ -278,6 +282,39 @@ struct SummaryRegenerationTests {
         #expect(insights.gist == "Third." && insights.title == nil && insights.action_items.isEmpty)
     }
 
+    @Test func yourNotesGoWithTheTranscriptAndThePlanSaysSo() async throws {
+        let meeting = try RecordedMeeting()
+        defer { meeting.remove() }
+        let withoutNotes = try meeting.plan()
+        #expect(!withoutNotes.notes)
+        let file = "# Harbor St pilot <!-- 0:05 -->\n- export = 3 hrs every Friday!! <!-- 0:10 -->\n\nfollow up w/ hardware\n"
+        try Data(file.utf8).write(to: meeting.dir.appendingPathComponent("notes.md"))
+        let refused = await meeting.run(withoutNotes, generate: { _ in
+            Issue.record("Sent notes that were not in the confirmation")
+            throw CancellationError()
+        })
+        #expect(!refused.written)
+        let plan = try meeting.plan()
+        #expect(plan.notes && plan.confirmation == "Sends this meeting’s transcript and your notes to xAI (synthetic-model).")
+
+        let provider = ScriptedProvider(reply: SummaryFixtures.customerReply)
+        let result = await meeting.run(plan, generate: { request in
+            try await Summarizer.summarize(request, using: provider)
+        })
+        #expect(result.written)
+        let call = try #require(await provider.calls.first)
+        #expect(call.system.contains(SummaryPrompt.notesRule))
+        #expect(call.user.contains("<my_notes>\n[0:05] # Harbor St pilot\n[0:10] - export = 3 hrs every Friday!!\n\nfollow up w/ hardware\n</my_notes>"))
+        #expect(!call.user.contains("<!--"))
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: meeting.dir.appendingPathComponent("summary.json"))) as? [String: Any]
+        #expect(stored?["notes"] as? Bool == true)
+        // The notes are read, never written.
+        #expect(meeting.text("notes.md") == file)
+
+        try Data(" \n\n".utf8).write(to: meeting.dir.appendingPathComponent("notes.md"))
+        #expect(try !meeting.plan().notes)
+    }
+
     @Test func aFailedAttemptLeavesTheCurrentSummaryExactlyAsItWas() async throws {
         let meeting = try RecordedMeeting()
         defer { meeting.remove() }
@@ -395,6 +432,20 @@ struct SummaryTemplatesTests {
         #expect(system.contains("## Summary\nTwo sentences.") && system.contains(SummaryPrompt.grounding))
         #expect(system.contains(SummaryPrompt.titleLine) && system.contains(SummaryPrompt.actionItemFormat))
         #expect(system.hasSuffix(SummaryPrompt.safetyClause) && !system.contains("## Open questions"))
+    }
+
+    @Test func aStarterTemplateIsReadyToUseAndNeverOverwritesOne() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("templates")
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let first = try SummaryTemplates.createStarter(in: dir)
+        try Data("# Edited\nMine now.".utf8).write(to: first)
+        let second = try SummaryTemplates.createStarter(in: dir)
+        #expect(first.lastPathComponent == "my-template.md" && second.lastPathComponent == "my-template-2.md")
+        #expect(try String(contentsOf: first, encoding: .utf8) == "# Edited\nMine now.")
+        let templates = SummaryTemplates.custom(in: dir)
+        #expect(templates.map(\.id) == ["my-template", "my-template-2"] && templates.map(\.name) == ["Edited", "My template"])
+        #expect(templates[1].detail == "One line that describes it in menus" && templates[1].sections.hasPrefix("## Summary\n"))
+        #expect(templates[1].sections.contains("## Action items"))
     }
 
     @Test func aMeetingUsesItsOwnChoiceThenTheDefaultThenGeneral() throws {

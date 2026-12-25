@@ -102,7 +102,7 @@ struct DiagnosticsView: View {
                 Label(Self.verdict(diagnostics.needsAttention),
                       systemImage: diagnostics.needsAttention == 0 ? "checkmark.seal" : "exclamationmark.triangle")
                     .foregroundStyle(diagnostics.needsAttention == 0 ? Color.sage : Color.rust)
-                ForEach(diagnostics.sections.filter { !$0.rows.isEmpty }) { section in
+                ForEach(diagnostics.displaySections) { section in
                     SettingsCard(section.title) {
                         ForEach(section.rows) { row in
                             line(row)
@@ -217,11 +217,11 @@ struct AboutView: View {
                 }
             }
             SettingsCard("Setup") {
-                SettingsHint("Walk through folders, providers, keys and permissions again. Your current settings are shown and nothing changes until you continue past a step.")
+                SettingsHint("Review folders, providers, keys and permissions. Setup starts with your saved settings. Permission and login changes take effect immediately.")
                 Button("Run Setup Again…", action: setup).pointingHand()
             }
             SettingsCard("Where your meetings go") {
-                SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")
+                SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts and meeting notes only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")
             }
         }
     }
