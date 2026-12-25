@@ -10,6 +10,10 @@ struct Transcript: Codable, Equatable {
         let text: String
         var voice: Int?
         var individual: Bool?
+        /// True when this microphone segment very probably only repeats what
+        /// the other side said through the speakers. A hint for display: the
+        /// text is kept, and absent means no such finding.
+        var echo: Bool?
     }
 
     let engine: String
