@@ -105,11 +105,9 @@ struct LiveCapture: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if recorder.meeting.hasText {
-                    Text(recorder.meeting.annotatedTranscript)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .lineSpacing(6)
-                        .textSelection(.enabled)
-                        .padding()
+                    MeetingTextRows(text: recorder.meeting.annotatedTranscript, kind: .transcript) {
+                        if following { proxy.scrollTo("end", anchor: .bottom) }
+                    }.padding()
                 } else {
                     VStack(spacing: 12) {
                         Image(systemName: "waveform").font(.title).foregroundStyle(Color.rust)
@@ -122,9 +120,6 @@ struct LiveCapture: View {
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { value in
                 if value.translation.height > 12 { following = false }
             })
-            .onChange(of: recorder.meeting.transcript, initial: true) { _, _ in
-                if following { proxy.scrollTo("end", anchor: .bottom) }
-            }
             .onChange(of: following) { _, follow in
                 if follow { proxy.scrollTo("end", anchor: .bottom) }
             }

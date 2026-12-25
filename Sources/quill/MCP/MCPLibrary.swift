@@ -64,7 +64,7 @@ final class MCPLibrary {
               let started = MCPArguments.date(meta.started),
               (0...9_007_199_254_740).contains(meta.duration_seconds) else { return nil }
         var meeting = LocalMeeting(id: dir, started: started, duration: meta.duration_seconds, meet: false)
-        meeting.named = MeetingTitle.resolve(in: dir, started: started)
+        meeting.named = MeetingTitle.forSync(in: dir, started: started)
         let id = ids[dir] ?? UUID().uuidString.lowercased()
         ids[dir] = id
         return Entry(meeting: meeting, revision: meta.recordingRevision, snapshot: data, id: id)

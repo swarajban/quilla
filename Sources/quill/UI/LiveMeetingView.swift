@@ -43,6 +43,7 @@ struct LiveMeetingView: View {
                 }
                 .accessibilityElement(children: .ignore).accessibilityLabel("Recording, \(live.elapsed) elapsed")
                 Spacer()
+                AskButton().buttonStyle(.bordered).controlSize(.small)
                 Button("Stop", systemImage: "stop.fill") { library.record() }
                     .buttonStyle(.bordered).controlSize(.small).pointingHand().help("Stop recording (⌘R)")
             }
@@ -108,9 +109,16 @@ private struct TranscriptDocument: NSViewRepresentable {
 
 @MainActor
 final class LiveTurns: NSView {
+    private final class JumpButton: NSButton {
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, !isHidden, let action else { return false }
+            return sendAction(action, to: target)
+        }
+    }
+
     let scroll = NSScrollView()
     let text = NSTextView()
-    let jump = NSButton(title: "Jump to latest", target: nil, action: nil)
+    let jump: NSButton = JumpButton(title: "Jump to latest", target: nil, action: nil)
     private var shown = [Transcript.Segment]()
     private var starts = [Int]()
 

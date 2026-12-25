@@ -6,6 +6,7 @@ extension AskEnvironment {
     /// uses the summary provider, or nothing.
     static let live = AskEnvironment(
         state: {
+            guard !EngineAccess.browseOnly else { return .off }
             let destination = Config.summaryDestination()
             guard destination != .disabled else { return .off }
             guard Config.apiKey(destination.rawValue) != nil else { return .missingKey(destination) }
@@ -106,6 +107,9 @@ final class AskCenter {
         })
         scope.older = olderMeetings.get
         scope.setOlder = olderMeetings.set
+        scope.ranked = { [weak library] words, passages in
+            await library?.rankedFolders(for: words, limit: passages)
+        }
         let thread = AskThread(scope: scope, environment: environment)
         everything = thread
         return thread

@@ -153,6 +153,22 @@ final class MeetingLibrary {
 
     let root: URL
     let player = MeetingPlayer.forRecordings()
+    @ObservationIgnored private weak var samplePlayer: MeetingPlayer?
+
+    func beginSpeakerReview() -> MeetingPlayer {
+        player.pause()
+        samplePlayer?.held = true
+        let sample = MeetingPlayer.forRecordings()
+        samplePlayer = sample
+        updatePlaybackHold()
+        return sample
+    }
+
+    private func updatePlaybackHold() {
+        let held = startingDir != nil || live != nil
+        player.held = held
+        samplePlayer?.held = held
+    }
     var record: () -> Void = {}
     var recordNow: () -> Void = {}
     var generateSummary: (@MainActor (URL, String?, SummaryRegeneration.Plan) async throws -> Void)?
@@ -168,12 +184,12 @@ final class MeetingLibrary {
     /// not even a rename or a pin.
     var readOnly = false
     var startingDir: URL? {
-        didSet { player.held = startingDir != nil || live != nil }
+        didSet { updatePlaybackHold() }
     }
     var starting: Bool { startingDir != nil }
     var failure: String?
     var live: Live? {
-        didSet { player.held = startingDir != nil || live != nil }
+        didSet { updatePlaybackHold() }
     }
     var processing = Set<String>()
     var failed = Set<String>()
@@ -348,13 +364,14 @@ final class MeetingLibrary {
     /// Rename a meeting for display. The folder and its recording are left
     /// alone; an empty title returns to the automatic one.
     func rename(_ dir: URL, to title: String) {
-        func shown() -> String? {
-            if live?.meeting.id == dir { return live?.meeting.title }
-            return positions[dir.lastPathComponent].flatMap { meetings.indices.contains($0) ? meetings[$0].title : nil }
+        let meeting = live?.meeting.id == dir ? live?.meeting : positions[dir.lastPathComponent].flatMap {
+            meetings.indices.contains($0) ? meetings[$0] : nil
         }
-        let before = shown()
+        guard let meeting, meeting.id == dir else { return }
+        let before = MeetingTitle.forSync(in: dir, started: meeting.started).text
         change(dir) { $0.title = title }
-        if let after = shown(), after != before { titleChanged(dir, after) }
+        let after = MeetingTitle.forSync(in: dir, started: meeting.started).text
+        if after != before { titleChanged(dir, after) }
     }
 
     func setPinned(_ dir: URL, _ pinned: Bool) {
@@ -533,6 +550,15 @@ final class MeetingLibrary {
             if changed || previews.isEmpty, let lines = try? await index.previews(), lines != previews { previews = lines }
             indexing -= 1
         }
+    }
+
+    func rankedFolders(for words: String, limit: Int) async -> [String]? {
+        guard let index else { return nil }
+        if indexing > 0 { await indexTask?.value }
+        guard !Task.isCancelled, await index.populated,
+              let hits = try? await index.passages(words, any: true, limit: limit) else { return nil }
+        var seen = Set<String>()
+        return hits.map(\.folder).filter { seen.insert($0).inserted }
     }
 
     /// Throw the search index away and read every meeting again. Only on request; the index is a cache.
