@@ -14,6 +14,7 @@ const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
 let current, nextOffset, lastDay, searchTimer, noticeTimer, listing, reading;
 let openFirst = false;
 let filters = {};
+let searchAvailableAt = 0;
 
 async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -26,8 +27,8 @@ async function post(path, data, signal) {
 }
 
 async function load(path, data, signal) {
-  const response = await post(path, data, signal);
-  if (!response.ok) throw new Error("Library unavailable");
+  const response = await post(path, data, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
+  if (!response.ok) throw response;
   return response.json();
 }
 
@@ -93,9 +94,17 @@ async function list(offset = 0) {
   $("#more").hidden = true;
   $("#retry-list").hidden = true;
   $("#status").textContent = "Loading meetings…";
+  results.ariaBusy = "true";
+  if (searchAvailableAt > Date.now()) {
+    $("#status").textContent = "Waiting for the library…";
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => list(offset), searchAvailableAt - Date.now());
+    return;
+  }
   try {
     const page = await load("list", { query: input.value, offset, ...filters }, controller.signal);
     if (controller.signal.aborted) return;
+    results.ariaBusy = "false";
     if (!offset) {
       results.replaceChildren();
       lastDay = null;
@@ -111,21 +120,28 @@ async function list(offset = 0) {
         : input.value.trim() ? "No matches. Try another word."
         : "No meetings yet. Upload a meeting from your Mac or iPhone to see it here.";
     }
+    if (location.hash) markSelection();
     if (offset) {
       results.querySelectorAll("a")[previousCount]?.focus();
     } else if (openFirst && results.querySelector("a") && document.activeElement === input) {
       results.querySelector("a").click();
-    } else {
+    } else if (!location.hash) {
       select();
     }
     openFirst = false;
-  } catch {
+  } catch (error) {
     if (controller.signal.aborted) return;
     openFirst = false;
-    $("#status").textContent = "Can’t load meetings.";
+    results.ariaBusy = "false";
+    if ([429, 503].includes(error.status)) {
+      const seconds = Number(error.headers.get("Retry-After")) || 1;
+      searchAvailableAt = Date.now() + Math.min(60, Math.max(1, seconds)) * 1000;
+      $("#status").textContent = "Library busy. Try again shortly.";
+    } else {
+      $("#status").textContent = "Can’t load meetings.";
+    }
     $("#retry-list").hidden = false;
     $("#retry-list").onclick = () => list(offset);
-    if (!offset && location.hash) select();
   }
 }
 
@@ -172,17 +188,24 @@ function switchView(transcript, { target, match } = {}) {
   }
 }
 
+function markSelection() {
+  const id = location.hash.slice(1).split("/")[0] || (wide.matches && results.querySelector("a")?.hash.slice(1));
+  results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
+  return id;
+}
+
 async function select() {
   actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
   const [selected, kind, line, timecode] = location.hash.slice(1).split("/");
   document.body.classList.toggle("reading", !!selected);
-  const id = selected || (wide.matches && results.querySelector("a")?.hash.slice(1));
-  results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
+  const id = markSelection();
   $("article").hidden = true;
   $("#retry-read").hidden = true;
   $("#notice").textContent = id ? "Opening meeting…" : "";
+  reader.ariaBusy = String(!!id);
+  reader.scrollTop = 0;
   if (!id) return;
   if (selected && (!wide.matches || document.activeElement === input)) reader.focus({ preventScroll: true });
   try {
@@ -209,10 +232,13 @@ async function select() {
     const terms = prefixes(input.value);
     const match = transcriptMatch(current, terms) ?? null;
     switchView(!!target || opensTranscript(current, terms, match), { target, match });
-  } catch {
+  } catch (error) {
     if (controller.signal.aborted) return;
-    $("#notice").textContent = "Can’t open this meeting.";
-    $("#retry-read").hidden = false;
+    $("#notice").textContent = error.status === 404 ? "This meeting is no longer in your library."
+      : "Can’t open this meeting.";
+    $("#retry-read").hidden = error.status === 404;
+  } finally {
+    if (!controller.signal.aborted) reader.ariaBusy = "false";
   }
 }
 
@@ -221,6 +247,8 @@ function refresh(delay) {
   reading?.abort();
   openFirst = false;
   results.replaceChildren();
+  results.ariaBusy = "true";
+  reader.ariaBusy = "false";
   for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, article")) node.hidden = true;
   $("#notice").textContent = "";
   $("#status").textContent = "Searching…";
@@ -301,5 +329,8 @@ window.addEventListener("hashchange", () => {
   if (!location.hash && !wide.matches && document.activeElement !== input) (previous ?? input).focus();
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-wide.addEventListener("change", select);
+wide.addEventListener("change", () => {
+  if (!location.hash) select();
+});
+if (location.hash) select();
 list();
