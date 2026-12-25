@@ -234,23 +234,31 @@ enum DoctorReport {
 
     /// What the library says while recording works but something beside it
     /// is off: nil when all is well. The most consequential reason wins.
-    static func notice(root: URL) -> String? {
+    /// `notesUsable` is the verdict on the optional notes folder, which is
+    /// only probed when the caller can afford to wait for a network volume.
+    static func notice(root: URL, notesUsable: Bool? = nil) -> String? {
         if let problem = Config.problem() { return problem.notice(recordings: root) }
         if let guidance = Config.folders?.guidance { return guidance }
-        if let dir = Config.notesDir(), !canUse(folder: dir) {
+        if let dir = Config.notesDir(), !(notesUsable ?? canUse(folder: dir)) {
             return "Summary copies are paused: Quilla can’t write to \(dir.lastPathComponent). Recording works. Check the folder in Settings → Recording."
         }
         return nil
     }
 
     @MainActor private static var standing: String?
+    @MainActor private static var notesWereUsable = true
 
     /// The notice to show now. It stands until its cause is repaired: it is
     /// read again at launch, at every recording start and after Settings is
     /// saved, so a file that breaks while Quilla runs is reported too. A
     /// message about something else (a failed recording) is left in place.
-    @MainActor static func standingNotice(replacing current: String?, root: URL) -> String? {
-        let notice = notice(root: root)
+    ///
+    /// A recording start passes `probeNotes: false`: pressing Record must
+    /// never wait on an unresponsive notes volume, so it reuses the verdict
+    /// from launch or the last Settings save.
+    @MainActor static func standingNotice(replacing current: String?, root: URL, probeNotes: Bool = true) -> String? {
+        if probeNotes { notesWereUsable = Config.notesDir().map(canUse(folder:)) ?? true }
+        let notice = notice(root: root, notesUsable: notesWereUsable)
         defer { standing = notice }
         return current == nil || current == standing ? notice : current
     }
