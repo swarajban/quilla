@@ -66,7 +66,17 @@ export function createApp(library, env, request = fetch) {
   async function listMeetings(req, res) {
     const args = search.safeParse(req.body);
     if (!args.success) return res.sendStatus(400);
-    res.json(await library.search(args.data));
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    try {
+      const page = await library.search(args.data, controller.signal);
+      if (!res.destroyed) res.json(page);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      res.off("close", cancel);
+    }
   }
   function readMeeting(req, res) {
     const args = read.safeParse(req.body);
