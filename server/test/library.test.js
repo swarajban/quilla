@@ -55,7 +55,7 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
 
 test("device reads require a separate explicit scope and return text, never owner HTML", async t => {
   for (const key of [owner, phone, agent, ""]) {
-    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }));
+    assert.throws(() => createApp(null, { ...env, LIBRARY_DEVICE_TOKENS: key }), /Configure a unique owner key/);
   }
   const reader = token();
   const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });
@@ -282,10 +282,71 @@ test("fail closed on absent, weak or overlapping credentials, or insecure origin
     { OWNER_KEY: undefined }, { OWNER_KEY: "password" }, { DEVICE_TOKENS: `${device},` },
     { AGENT_TOKENS: phone }, { AGENT_TOKENS: owner }, { OPENAI_API_KEY: device },
     { PUBLIC_ORIGIN: "http://example.org" }, { FLY_APP_NAME: "test", PUBLIC_ORIGIN: "http://localhost" },
-  ]) assert.throws(() => createApp(null, { ...env, ...config }));
+    { PERSIST_SESSIONS: "yes" },
+  ]) assert.throws(() => createApp(null, { ...env, ...config }), /Configure a unique owner key|PUBLIC_ORIGIN|PERSIST_SESSIONS/);
   const { send } = await fixture(t, { config: { DEVICE_TOKENS: undefined, AGENT_TOKENS: undefined } });
   assert.equal((await send(upload, bearer(device), meeting)).status, 401);
   assert.equal((await send("/mcp", bearer(agent))).status, 401);
+});
+
+test("browser session persistence is opt-in, hashed, bounded, revocable and tied to the owner", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-sessions-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "meetings.sqlite");
+  const config = { PERSIST_SESSIONS: "1" };
+  const status = async (send, headers) => (await send("/owner/list", headers)).status;
+  let session, expired, loggedOut;
+  await t.test("default sign-in", async t => {
+    session = await (await fixture(t, { path })).login();
+  });
+  await t.test("default restart signs out; no accidental carry-over", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    const first = await login();
+    for (let i = 0; i < 30; i++) await login();
+    session = await login();
+    assert.equal(await status(send, first), 200);
+    loggedOut = await login();
+    assert.equal(await status(send, first), 401);
+    expired = await login();
+    const db = new DatabaseSync(path);
+    try {
+      const rows = db.prepare("SELECT * FROM owner_sessions ORDER BY rowid").all();
+      assert.equal(rows.length, 32);
+      const raw = session.cookie.split("=")[1];
+      assert.ok(!JSON.stringify(rows).includes(raw));
+      assert.ok(!JSON.stringify(rows).includes(owner));
+      assert.equal(await status(send, { origin, cookie: `__Host-quilla=${rows.at(-3).digest}` }), 401);
+      db.prepare("UPDATE owner_sessions SET expires=0 WHERE digest=?").run(rows.at(-1).digest);
+    } finally {
+      db.close();
+    }
+    assert.equal(await status(send, expired), 401);
+    assert.equal((await send("/owner/logout", loggedOut)).status, 303);
+  });
+  await t.test("enabled restart preserves only active cookies", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 200);
+    assert.equal(await status(send, loggedOut), 401);
+    assert.equal(await status(send, expired), 401);
+  });
+  await t.test("owner key change revokes old sessions", async t => {
+    const { send } = await fixture(t, { path, config: { ...config, OWNER_KEY: token() } });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("returning to the old key cannot resurrect a session", async t => {
+    const { send, login } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+    session = await login();
+  });
+  await t.test("disabling persistence clears saved sessions", async t => {
+    const { send } = await fixture(t, { path });
+    assert.equal(await status(send, session), 401);
+  });
+  await t.test("reenabling does not undo revocation", async t => {
+    const { send } = await fixture(t, { path, config });
+    assert.equal(await status(send, session), 401);
+  });
 });
 
 test("cookies, device, owner and read-only agent credentials do not cross roles", async t => {
