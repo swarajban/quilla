@@ -37,9 +37,19 @@ enum SummaryRun {
         if let template { request.template = template }
         request.progress = draft.update
         var result = Result()
+        // If the app quits while the provider is still writing, nothing else
+        // would say why this meeting has no summary. The note is replaced by
+        // the real outcome below.
+        let interrupted = SummaryFailure(message: "Quilla quit before this summary was finished.",
+                                         kind: "interrupted", recordingRevision: revision)
+        let before = SummaryFailure.read(in: dir, revision: revision)
+        interrupted.write(to: dir)
         do {
             let output = try await generate(request)
-            guard isCurrent() else { return result }
+            guard isCurrent() else {
+                SummaryFailure.restore(before, replacing: interrupted, in: dir)
+                return result
+            }
             if archive { result.replaced = SummaryDocument.archive(in: dir) }
             try SummaryDocument.write(output, to: dir, revision: revision)
             SummaryFailure.clear(in: dir)
@@ -51,7 +61,10 @@ enum SummaryRun {
         } catch is CancellationError {
             result.log = ["summary cancelled after \(took)"]
         } catch {
-            guard isCurrent() else { return result }
+            guard isCurrent() else {
+                SummaryFailure.restore(before, replacing: interrupted, in: dir)
+                return result
+            }
             let known = error as? Summarizer.SummaryError
             let failure = SummaryFailure(
                 message: known?.advice ?? "The summary request failed. See transcribe.log in the meeting folder.",
@@ -75,13 +88,14 @@ struct SummaryFailure: Codable, Equatable, Sendable {
     static let file = "summary.error.json"
 
     var message: String
-    /// "key", "model", "busy", "offline", "empty", "too_short" or "failed".
+    /// "key", "model", "busy", "offline", "empty", "too_short", "interrupted"
+    /// or "failed".
     var kind: String
     var created_at = ISO8601DateFormatter().string(from: Date())
     var recordingRevision: UUID?
 
     /// Whether trying again without changing anything could work.
-    var retryable: Bool { ["busy", "offline", "empty", "failed"].contains(kind) }
+    var retryable: Bool { ["busy", "offline", "empty", "interrupted", "failed"].contains(kind) }
 
     static func kind(_ error: Summarizer.SummaryError) -> String {
         switch error {
@@ -110,6 +124,13 @@ struct SummaryFailure: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try? encoder.encode(self).write(to: dir.appendingPathComponent(Self.file), options: .atomic)
+    }
+
+    /// Put back what was there before a run that ended without an outcome,
+    /// unless something else has written the note since.
+    static func restore(_ before: Self?, replacing placeholder: Self, in dir: URL) {
+        guard read(in: dir, revision: placeholder.recordingRevision) == placeholder else { return }
+        if let before { before.write(to: dir) } else { clear(in: dir) }
     }
 
     static func clear(in dir: URL) {

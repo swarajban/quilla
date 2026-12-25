@@ -147,9 +147,6 @@ struct ChatProvider: TextCompleting {
         if stream {
             body["stream"] = true
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            // Between pieces of a stream a healthy provider is never silent
-            // for minutes; a whole reply can take that long to arrive.
-            request.timeoutInterval = 180
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return request
@@ -168,7 +165,9 @@ struct ChatProvider: TextCompleting {
             response = try await transport.send(request, onData: stream ? onData : nil)
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
-            throw Failure(.unreachable(error.localizedDescription), retry: true)
+            // A request that sat silent for the whole timeout is not asked
+            // again: the queue behind this meeting should not wait three times.
+            throw Failure(.unreachable(error.localizedDescription), retry: error.code != .timedOut)
         }
         guard response.status == 200 else {
             throw Failure(status: response.status, body: response.body, retryAfter: response.retryAfter)
@@ -181,6 +180,9 @@ struct ChatProvider: TextCompleting {
             let completion = read.completion
             if let failure = read.failure { throw Failure(status: failure.status, body: failure.body, retryAfter: nil) }
             if read.events > 0 {
+                // A stream that just stops, with no sign-off from the
+                // provider, may be half a summary. Ask for a whole reply.
+                guard read.finished else { throw UnreadableStream() }
                 guard !completion.text.isEmpty else { throw Failure(completion.truncated ? .outOfTokens : .emptyResponse) }
                 return completion
             }
@@ -202,6 +204,8 @@ struct StreamReader: Sendable {
     let api: ChatProvider.API
     private(set) var completion = Completion(text: "")
     private(set) var events = 0
+    /// Whether the provider said the reply was complete (or cut off).
+    private(set) var finished = false
     /// An error the provider sent in place of the rest of the stream.
     private(set) var failure: (status: Int, body: Data)?
     private var pending = Data()
@@ -220,6 +224,10 @@ struct StreamReader: Sendable {
             if line.last == 0x0D { line = line.dropLast() }
             guard line.starts(with: Data("data:".utf8)) else { continue }
             let payload = Data(line.dropFirst(5).drop { $0 == 0x20 })
+            if payload == Data("[DONE]".utf8) {
+                finished = true
+                continue
+            }
             guard let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { continue }
             events += 1
             event(json)
@@ -240,14 +248,21 @@ struct StreamReader: Sendable {
         case .xai:
             guard let choice = (json["choices"] as? [[String: Any]])?.first else { return }
             if let text = (choice["delta"] as? [String: Any])?["content"] as? String { completion.text += text }
-            if choice["finish_reason"] as? String == "length" { completion.truncated = true }
+            if let reason = choice["finish_reason"] as? String {
+                finished = true
+                if reason == "length" { completion.truncated = true }
+            }
         case .anthropic:
             let delta = json["delta"] as? [String: Any]
             switch json["type"] as? String {
             case "content_block_delta":
                 if delta?["type"] as? String == "text_delta", let text = delta?["text"] as? String { completion.text += text }
             case "message_delta":
-                if delta?["stop_reason"] as? String == "max_tokens" { completion.truncated = true }
+                if let reason = delta?["stop_reason"] as? String {
+                    finished = true
+                    if reason == "max_tokens" { completion.truncated = true }
+                }
+            case "message_stop": finished = true
             default: break
             }
         }

@@ -154,6 +154,32 @@ import Testing
         #expect(patient.values == [30, 8])
     }
 
+    @Test func aStreamThatJustStopsIsNotTakenForAWholeSummary() async throws {
+        let whole = ScriptedTransport.Reply.json(200, ["content": [["type": "text", "text": Self.text]], "stop_reason": "end_turn"])
+        let transport = ScriptedTransport { call in call == 1 ? .stream(Array(Self.anthropicStream.prefix(4))) : whole }
+        let completion = try await provider(.anthropic, transport).complete(system: "S", user: "U", progress: nil)
+        #expect(completion == Completion(text: Self.text) && transport.streamed == [true, false])
+        ChatProvider.setStreams(true, for: .anthropic)
+
+        for lines in [Array(Self.xaiStream.dropLast()), Array(Self.xaiStream.prefix(3)) + ["data: [DONE]"]] {
+            let complete = ScriptedTransport { _ in .stream(lines) }
+            #expect(try await provider(.xai, complete).complete(system: "S", user: "U", progress: nil).text == Self.text)
+            #expect(complete.requests.count == 1)
+        }
+    }
+
+    @Test func aRequestThatTimedOutIsNotSentAgain() async throws {
+        let sleeps = Recorder<Double>()
+        let transport = ScriptedTransport { _ in throw URLError(.timedOut) }
+        do {
+            _ = try await provider(.xai, transport, sleeps: sleeps).complete(system: "S", user: "U", progress: nil)
+            Issue.record("expected a failure")
+        } catch let error as Summarizer.SummaryError {
+            guard case .unreachable = error else { Issue.record("\(error)"); return }
+        }
+        #expect(transport.requests.count == 1 && sleeps.values.isEmpty)
+    }
+
     @Test func aMidStreamErrorIsRetriedFromTheStart() async throws {
         let sleeps = Recorder<Double>()
         let transport = ScriptedTransport { call in
@@ -385,6 +411,31 @@ struct SummaryRunTests {
         #expect(request.started == ISO8601DateFormatter().date(from: "2026-06-04T16:00:00Z"))
         #expect(request.destination == .anthropic && request.model == "m")
         #expect(request.notes == nil && request.context == nil && request.progress != nil)
+    }
+
+    @Test func aSummaryCutOffByQuittingLeavesAReasonBehind() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let transcript = SummaryFixtures.transcript(SummaryFixtures.customer)
+        let revision = UUID()
+        let during = Recorder<SummaryFailure?>()
+        let result = await SummaryRun.run(transcript, in: dir, meta: nil, revision: revision, destination: .xai, model: "m",
+                                          generate: { _ in
+                                              // What is on disk if the process dies right here.
+                                              during.add(SummaryFailure.read(in: dir, revision: revision))
+                                              return .init(text: "Done", provider: "mock", model: "mock")
+                                          }, isCurrent: { true })
+        let note = try #require(during.values.first ?? nil)
+        #expect(note.kind == "interrupted" && note.retryable && note.message == "Quilla quit before this summary was finished.")
+        #expect(result.written && SummaryFailure.read(in: dir, revision: revision) == nil)
+
+        // A run that ends with nothing to say puts back what was there before it.
+        _ = await SummaryRun.run(transcript, in: dir, meta: nil, revision: revision, destination: .xai, model: "m",
+                                 generate: { _ in throw Summarizer.SummaryError.requestFailed(401, "") }, isCurrent: { true })
+        #expect(SummaryFailure.read(in: dir, revision: revision)?.kind == "key")
+        _ = await SummaryRun.run(transcript, in: dir, meta: nil, revision: revision, destination: .xai, model: "m",
+                                 generate: { _ in .init(text: "Late", provider: "mock", model: "mock") }, isCurrent: { false })
+        #expect(SummaryFailure.read(in: dir, revision: revision)?.kind == "key")
     }
 
     @Test func oneMeetingNeverHasTwoSummariesInFlight() async throws {
