@@ -120,33 +120,29 @@ private extension NSView {
     #expect(LiveSignals.shared.stopsIn == nil && LiveSignals.shared.microphone == 0)
 
     library.live?.segments = Array(repeating: turns, count: 40).flatMap { $0 }
-    let transcript = try #require(host.all(NSScrollView.self).filter { !($0.documentView is NotesTextView) }
-        .max { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+    let view = try #require(host.all(LiveTurns.self).first)
+    let transcript = view.scroll
     try await eventually("the newest words") { remaining(transcript) < 2 && (transcript.documentView?.frame.height ?? 0) > 2000 }
     scroll(transcript, toLatest: false)
+    view.text.setSelectedRange(NSRange(location: 0, length: 3))
     try await Task.sleep(for: .milliseconds(600))
     library.live?.segments += turns
     library.live?.stream = "reconnecting…"
     try await Task.sleep(for: .milliseconds(500))
     #expect(remaining(transcript) > 1000)
+    #expect(view.text.selectedRange() == NSRange(location: 0, length: 3))
+    #expect(!view.jump.isHidden)
     try await render("live-reading-back-dark", dark: true)
-    if press("Jump to latest", in: host) {
-        print("Jump to latest pressed through accessibility")
-    } else {
-        print("Jump to latest not reachable in this test host; scrolling to the end instead")
-        scroll(transcript, toLatest: true)
-    }
+    #expect(press("Jump to latest", in: view.jump))
     try await eventually("the jump to the newest words") { remaining(transcript) < 2 }
+    let before = view.text.string.utf16.count
     library.live?.segments += turns
-    try await eventually("following again") { remaining(transcript) < 2 }
+    try await eventually("following again") { view.text.string.utf16.count > before && remaining(transcript) < 2 }
     scroll(transcript, toLatest: false)
     try await Task.sleep(for: .milliseconds(600))
     #expect(remaining(transcript) > 1000)
-    // Scroll back down the way a reader does: keep going until the end is reached.
-    try await eventually("the end of the transcript") {
-        scroll(transcript, toLatest: true)
-        return remaining(transcript) < 2
-    }
+    scroll(transcript, toLatest: true)
+    try await eventually("the end of the transcript") { remaining(transcript) < 2 && view.jump.isHidden }
     try await Task.sleep(for: .milliseconds(600))
     library.live?.segments += turns
     try await Task.sleep(for: .milliseconds(600))
@@ -164,6 +160,9 @@ private extension NSView {
     #expect(editor.stamps.last == .some(nil) && editor.stamps.dropLast().allSatisfy { $0 != nil })
     try await render("notes-light", dark: false)
     try await render("notes-dark", dark: true)
+    library.readOnly = true
+    try await eventually("read-only notes") { !editor.isEditable && editor.isSelectable }
+    library.readOnly = false
     library.select(library.results.last?.id)
     #expect(!library.showNotes)
     try await eventually("leaving the notes") { host.all(NotesTextView.self).isEmpty }
