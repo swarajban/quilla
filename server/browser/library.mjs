@@ -50,9 +50,11 @@ async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
       ...(i ? {} : firstDetails),
     });
   }
-  const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ timezoneId: "UTC", reducedMotion: "reduce" });
+  const context = await chromium.launchPersistentContext("", {
+    executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", timezoneId: "UTC", reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const page = await context.newPage();
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.name));
@@ -119,6 +121,44 @@ async function render(page, name) {
     if (process.env.RENDERS) await page.screenshot({ path: `${process.env.RENDERS}/${name}-${colorScheme}.png` });
   }
 }
+
+test("home-screen metadata starts at the library, not the current meeting, and uses no offline storage", async t => {
+  const page = await fixture(t);
+  const client = await page.context().newCDPSession(page);
+  await client.send("Page.enable");
+  async function checkManifest() {
+    const { data, errors } = await client.send("Page.getAppManifest");
+    assert.deepEqual(errors, []);
+    const installability = await client.send("Page.getInstallabilityErrors");
+    assert.deepEqual(installability.installabilityErrors, []);
+    const manifest = JSON.parse(data);
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.id, "/");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.name, "Quilla");
+    const apple = await page.locator("link[rel=apple-touch-icon]").getAttribute("href");
+    const icons = [{ src: apple, sizes: "180x180" }, ...manifest.icons];
+    for (const { src, sizes } of icons) {
+      const img = await page.request.get(new URL(src, page.url()).href);
+      assert.equal(img.headers()["content-type"], "image/png");
+      const png = await img.body();
+      assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes);
+    }
+    assert.deepEqual(await page.evaluate(async () => [
+      (await navigator.serviceWorker.getRegistrations()).length, (await caches.keys()).length,
+      localStorage.length, sessionStorage.length,
+    ]), [0, 0, 0, 0]);
+  }
+  await page.click("#results a");
+  await page.waitForURL(/#/);
+  await checkManifest();
+  await page.click("footer button");
+  await page.waitForSelector("#key");
+  await checkManifest();
+  await render(page, "login");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await render(page, "login-phone");
+});
 
 test("desktop: keyboard search, pagination, matching transcript and retry", async t => {
   const page = await fixture(t);
