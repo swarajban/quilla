@@ -30,6 +30,8 @@ import Testing
     view.setSelectedRange(NSRange(location: 10, length: 20))
     scroll.contentView.scroll(to: .zero)
     scroll.reflectScrolledClipView(scroll.contentView)
+    panel.setContentSize(NSSize(width: 420, height: 520))
+    #expect(scroll.documentVisibleRect.minY < 5)
     segments[199].text += " And one more thing."
     segments.append((speaker: "them", start: 200, text: "A new turn."))
     panel.render(segments)
