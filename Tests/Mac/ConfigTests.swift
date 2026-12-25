@@ -1,0 +1,197 @@
+import Foundation
+import Testing
+@testable import quill
+
+private struct FixedStore: CredentialStore {
+    func read(_ id: UUID, for name: String) -> String? { "stored-\(name)" }
+    func add(_ value: String, id: UUID, for name: String) throws {}
+    func remove(_ id: UUID, for name: String) throws {}
+}
+
+private final class ConfigFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var url: URL { root.appendingPathComponent("config.json") }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    var snapshot: ConfigSnapshot { ConfigSnapshot(state: ConfigState(contentsOf: url)) }
+
+    func snapshot(_ text: String?) throws -> ConfigSnapshot {
+        try? FileManager.default.removeItem(at: url)
+        if let text { try Data(text.utf8).write(to: url) }
+        return snapshot
+    }
+}
+
+@Suite struct ConfigTests {
+    private let environment = ["XAI_API_KEY": "synthetic-x", "ANTHROPIC_API_KEY": "synthetic-a",
+                               "OPENAI_API_KEY": "synthetic-o", "QUILL_LIBRARY_TOKEN": "synthetic-token"]
+    private let everythingOn = #""transcription":{"enabled":true,"engine":"xai"},"summary":{"enabled":true},"#
+        + #""dictation":{"enabled":true},"on_stop":"hook","notes_dir":"/Notes","recordings_dir":"/Meetings","#
+        + #""api_keys":{"xai":"file-x","anthropic":"file-a"},"#
+        + #""library":{"enabled":true,"base_url":"https://library.invalid","device_token":"file-token"}"#
+
+    @Test func fileThatCannotBeUsedTurnsProcessingOff() throws {
+        let fixture = try ConfigFixture()
+        let cases: [(String, ConfigProblem)] = [
+            ("", .syntax), ("{", .syntax), ("[]", .syntax), (#""text""#, .syntax),
+            ("{\(everythingOn)", .syntax),
+            (#"{"transcription":{"enabled":"false"}}"#, .value("transcription.enabled")),
+            (#"{"transcription":{"engine":7}}"#, .value("transcription.engine")),
+            (#"{"transcription":{"key_terms":"Quilla"}}"#, .value("transcription.key_terms")),
+            (#"{"summary":false}"#, .value("summary")),
+            (#"{"summary":{"enabled":0}}"#, .value("summary.enabled")),
+            (#"{"library":{"enabled":1,"base_url":"https://library.invalid"}}"#, .value("library.enabled")),
+            (#"{"api_keys":{"xai":["key"]}}"#, .value("api_keys.xai")),
+            (#"{"on_stop":["hook"]}"#, .value("on_stop")),
+            (#"{"mac_keychain":{"xai":"not-a-uuid"}}"#, .value("mac_keychain.xai")),
+            ("{\(everythingOn),\"meeting_detect\":\"yes\"}", .value("meeting_detect")),
+        ]
+        for (text, problem) in cases {
+            let config = try fixture.snapshot(text)
+            #expect(config.problem == problem, "\(text)")
+            #expect(!config.transcriptionEnabled && !config.summaryEnabled && !config.dictationEnabled, "\(text)")
+            #expect(config.summaryDestination == .disabled)
+            #expect(config.onStop == nil && config.folder("notes_dir") == nil && config.folder("recordings_dir") == nil)
+            for provider in ["xai", "XAI", "anthropic", "openai"] {
+                #expect(config.apiKey(provider, environment: environment, store: FixedStore()) == nil, "\(text)")
+            }
+            #expect(config.library(environment: environment, store: FixedStore()).destination == nil)
+        }
+        let repaired = try fixture.snapshot("{\(everythingOn)}")
+        #expect(repaired.problem == nil && repaired.transcriptionEnabled && repaired.dictationEnabled)
+        #expect(repaired.summaryDestination == .xai && repaired.onStop == "hook")
+        #expect(repaired.apiKey("anthropic", environment: [:], store: FixedStore()) == "file-a")
+        #expect(repaired.library(environment: [:], store: FixedStore()).destination?.host == "library.invalid")
+    }
+
+    @Test func missingFileKeepsDocumentedDefaults() throws {
+        let config = try ConfigFixture().snapshot(nil)
+        #expect(config.problem == nil)
+        #expect(config.transcriptionEnabled && config.transcriptionEngine == "xai" && config.transcriptionStreaming)
+        #expect(config.transcriptionLanguage == "en" && config.transcriptionKeyTerms.isEmpty)
+        #expect(config.summaryEnabled && config.summaryDestination == .xai && config.summaryModel == nil)
+        #expect(config.meetingDetect && !config.micVoiceProcessing && !config.dictationEnabled)
+        #expect(config.onStop == nil && config.folder("recordings_dir") == nil && config.folder("notes_dir") == nil)
+        #expect(config.apiKey("xai", environment: environment, store: FixedStore()) == "synthetic-x")
+        #expect(config.apiKey("xai", environment: [:], store: FixedStore()) == nil)
+        #expect(config.library(environment: environment, store: FixedStore()).destination == nil)
+    }
+
+    @Test func usableFileIsReadAsWritten() throws {
+        let id = UUID().uuidString
+        let config = try ConfigFixture().snapshot("""
+            {"recordings_dir":"/Volumes/Meetings","notes_dir":"","meeting_detect":false,"mic_voice_processing":true,
+             "transcription":{"enabled":false,"engine":"parakeet","language":"fr","streaming":false,"key_terms":["Quilla"]},
+             "summary":{"provider":"anthropic","model":"custom","prompt":"  "},"dictation":{"enabled":true,"hotkey":"f5"},
+             "on_stop":"hook","api_keys":{"openai":"file-o"},"mac_keychain":{"xai":"\(id)","later":7},
+             "future":{"anything":[1,2]},"library":{"unknown":1}}
+            """)
+        #expect(config.problem == nil)
+        #expect(config.folder("recordings_dir")?.path == "/Volumes/Meetings" && config.folder("notes_dir") == nil)
+        #expect(!config.meetingDetect && config.micVoiceProcessing)
+        #expect(!config.transcriptionEnabled && config.transcriptionEngine == "parakeet" && !config.transcriptionStreaming)
+        #expect(config.transcriptionLanguage == "fr" && config.transcriptionKeyTerms == ["Quilla"])
+        #expect(config.summaryDestination == .anthropic && config.summaryModel == "custom" && config.summaryPrompt == nil)
+        #expect(config.dictationEnabled && config.dictationHotkey == "f5" && config.onStop == "hook")
+        #expect(config.apiKey("xai", environment: [:], store: FixedStore()) == "stored-xai")
+        #expect(config.apiKey("xai", environment: environment, store: FixedStore()) == "synthetic-x")
+        #expect(config.apiKey("openai", environment: [:], store: FixedStore()) == "file-o")
+        #expect(config.apiKey("anthropic", environment: [:], store: FixedStore()) == nil)
+    }
+
+    @Test func unreadableFilesAreNotMissingFiles() throws {
+        let fixture = try ConfigFixture()
+        let files = FileManager.default
+        try files.createSymbolicLink(at: fixture.url, withDestinationURL: fixture.root.appendingPathComponent("gone"))
+        #expect(fixture.snapshot.problem == .unreadable)
+        try files.removeItem(at: fixture.url)
+        try files.createDirectory(at: fixture.url, withIntermediateDirectories: false)
+        #expect(fixture.snapshot.problem == .unreadable)
+        try files.removeItem(at: fixture.url)
+        let real = fixture.root.appendingPathComponent("real.json")
+        try Data(#"{"transcription":{"enabled":false}}"#.utf8).write(to: real)
+        try files.createSymbolicLink(at: fixture.url, withDestinationURL: real)
+        #expect(fixture.snapshot.problem == nil && !fixture.snapshot.transcriptionEnabled)
+        if geteuid() != 0 {
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: real.path)
+            #expect(fixture.snapshot.problem == .unreadable)
+            #expect(fixture.snapshot.apiKey("xai", environment: environment, store: FixedStore()) == nil)
+        }
+    }
+
+    @Test func startingFreshKeepsTheOldFileUnchanged() throws {
+        let fixture = try ConfigFixture()
+        let broken = Data("{ not json".utf8)
+        try broken.write(to: fixture.url)
+        #expect(throws: SettingsError.malformed) { _ = try SettingsFile(url: fixture.url) }
+        let moment = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = try SettingsFile.setAside(fixture.url, now: moment)
+        #expect(first.lastPathComponent.hasPrefix("config.unusable-") && first.pathExtension == "json")
+        #expect(first.deletingLastPathComponent().path == fixture.url.deletingLastPathComponent().path)
+        #expect(try Data(contentsOf: first) == broken)
+        #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
+        #expect(throws: SettingsError.file) { _ = try SettingsFile.setAside(fixture.url, now: moment) }
+        let other = Data("[]".utf8)
+        try other.write(to: fixture.url)
+        let second = try SettingsFile.setAside(fixture.url, now: moment)
+        #expect(second != first)
+        #expect(try Data(contentsOf: first) == broken)
+        #expect(try Data(contentsOf: second) == other)
+        #expect(fixture.snapshot.problem == nil)
+        let fresh = try SettingsFile(url: fixture.url)
+        #expect(fresh.original == nil)
+        try fresh.write(["meeting_detect": false])
+        #expect(fixture.snapshot.problem == nil && !fixture.snapshot.meetingDetect)
+        #expect(try Data(contentsOf: first) == broken)
+    }
+
+    @Test func savingClearsTemporaryFilesFromInterruptedSaves() throws {
+        let fixture = try ConfigFixture()
+        let files = FileManager.default
+        let stale = fixture.root.appendingPathComponent(".settings-\(UUID().uuidString)")
+        let kept = fixture.root.appendingPathComponent("config.unusable-20260101-000000.json")
+        try Data("{}".utf8).write(to: stale)
+        try Data("kept".utf8).write(to: kept)
+        try SettingsFile(url: fixture.url).write(["meeting_detect": true])
+        #expect(try files.contentsOfDirectory(atPath: fixture.root.path).sorted() == [kept.lastPathComponent, "config.json"].sorted())
+        #expect(try Data(contentsOf: kept) == Data("kept".utf8))
+        #expect(try files.attributesOfItem(atPath: fixture.url.path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func everyKeySettingsWritesPassesTheSchema() throws {
+        let fixture = try ConfigFixture()
+        let document = try SettingsDocument(url: fixture.url, mic: nil, environment: [:], vault: FixedStore(), sandboxed: false)
+        var draft = document.initial
+        draft.recordings = "~/Meetings"
+        draft.notes = "/Volumes/Notes"
+        draft.voice = true
+        draft.detection = false
+        draft.transcribe = false
+        draft.engine = "parakeet"
+        draft.language = "fr"
+        draft.stream = false
+        draft.terms = "Quilla\nPlume"
+        draft.summarize = false
+        draft.provider = "anthropic"
+        draft.model = "custom"
+        draft.prompt = "Decisions first."
+        draft.sync = true
+        draft.endpoint = "https://library.invalid"
+        draft.dictate = true
+        draft.hotkey = "f5"
+        draft.hook.value = "hook"
+        draft.credentials = [.xai: SecretEdit(value: "one"), .anthropic: SecretEdit(value: "two"),
+                             .device_token: SecretEdit(value: "three")]
+        _ = try document.save(draft, currentMic: nil, idle: true) { _ in }
+        let config = fixture.snapshot
+        #expect(config.problem == nil)
+        #expect(!config.transcriptionEnabled && config.summaryDestination == .disabled && config.dictationEnabled)
+        #expect(config.folder("notes_dir")?.path == "/Volumes/Notes" && config.onStop == "hook")
+        #expect(config.library(environment: [:], store: FixedStore()).destination?.host == "library.invalid")
+    }
+}

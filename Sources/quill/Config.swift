@@ -42,6 +42,190 @@ enum LibraryConfig: Sendable {
     }
 }
 
+/// Why the settings file can't be used. While one of these holds, nothing is
+/// transcribed, summarized, synced or dictated and no stop command runs:
+/// a file Quilla can't trust must never fall back to cloud defaults.
+enum ConfigProblem: Equatable, Sendable {
+    case unreadable
+    case syntax
+    case value(String)
+
+    var explanation: String {
+        switch self {
+        case .unreadable: "Quilla can’t read its settings file."
+        case .syntax: "Quilla’s settings file isn’t valid JSON."
+        case .value(let key): "Quilla’s settings file has an unexpected value for “\(key)”."
+        }
+    }
+
+    var notice: String {
+        "\(explanation) Recordings stay on this Mac, untranscribed, until it’s repaired in Settings (⌘,)."
+    }
+}
+
+enum ConfigState {
+    case missing
+    case ready([String: Any])
+    case broken(ConfigProblem)
+
+    init(contentsOf url: URL) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A link that points nowhere is a file that exists and can't be used.
+            let dangling = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+            self = dangling ? .broken(.unreadable) : .missing
+            return
+        } catch {
+            self = .broken(.unreadable)
+            return
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            self = .broken(.syntax)
+            return
+        }
+        if let key = ConfigSchema.invalidKey(in: json) {
+            self = .broken(.value(key))
+        } else {
+            self = .ready(json)
+        }
+    }
+}
+
+/// The JSON types of every key Quilla reads. Unknown keys are left alone.
+enum ConfigSchema {
+    private enum Kind { case string, bool, strings }
+
+    private static let groups = ["transcription", "summary", "library", "dictation", "api_keys",
+                                 "mac_keychain", "mac_bookmarks"]
+    private static let keys: [(group: String?, key: String, kind: Kind)] = [
+        (nil, "recordings_dir", .string), (nil, "notes_dir", .string), (nil, "on_stop", .string),
+        (nil, "mic_voice_processing", .bool), (nil, "meeting_detect", .bool),
+        ("transcription", "enabled", .bool), ("transcription", "engine", .string),
+        ("transcription", "language", .string), ("transcription", "streaming", .bool),
+        ("transcription", "key_terms", .strings),
+        ("summary", "enabled", .bool), ("summary", "provider", .string),
+        ("summary", "model", .string), ("summary", "prompt", .string),
+        ("library", "enabled", .bool), ("library", "base_url", .string), ("library", "device_token", .string),
+        ("dictation", "enabled", .bool), ("dictation", "hotkey", .string),
+        ("api_keys", "xai", .string), ("api_keys", "anthropic", .string),
+    ]
+
+    static func isBool(_ value: Any) -> Bool {
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    /// The first known key whose value has the wrong type, as a dotted path
+    /// such as `summary.enabled`, or nil when the document can be trusted.
+    static func invalidKey(in json: [String: Any]) -> String? {
+        for group in groups {
+            if let value = json[group], !(value is [String: Any]) { return group }
+        }
+        for (group, key, kind) in keys {
+            let container = group.map { json[$0] as? [String: Any] ?? [:] } ?? json
+            guard let value = container[key] else { continue }
+            let valid = switch kind {
+            case .string: value is String
+            case .bool: isBool(value)
+            case .strings: value is [String]
+            }
+            if !valid { return group.map { "\($0).\(key)" } ?? key }
+        }
+        for (key, value) in (json["mac_keychain"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key })
+        where Credential(rawValue: key) != nil && (value as? String).flatMap(UUID.init(uuidString:)) == nil {
+            return "mac_keychain.\(key)"
+        }
+        return nil
+    }
+}
+
+/// The settings file as read at one moment. Everything that can send audio or
+/// text off this Mac is decided here, so a file that can't be used turns all
+/// of it off together. A missing file keeps the documented defaults.
+struct ConfigSnapshot {
+    let state: ConfigState
+
+    var problem: ConfigProblem? {
+        if case .broken(let problem) = state { return problem }
+        return nil
+    }
+
+    /// The settings to read: empty when there is no file, nil when the file
+    /// can't be used.
+    var json: [String: Any]? {
+        switch state {
+        case .missing: [:]
+        case .ready(let json): json
+        case .broken: nil
+        }
+    }
+
+    private func group(_ name: String) -> [String: Any]? {
+        json?[name] as? [String: Any]
+    }
+
+    private func text(_ value: Any?) -> String? {
+        guard let text = value as? String, !text.isEmpty else { return nil }
+        return text
+    }
+
+    func folder(_ key: String) -> URL? {
+        guard let path = text(json?[key]) else { return nil }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    var onStop: String? { text(json?["on_stop"]) }
+    var meetingDetect: Bool { json?["meeting_detect"] as? Bool ?? true }
+    var micVoiceProcessing: Bool { json?["mic_voice_processing"] as? Bool ?? false }
+
+    var transcriptionEnabled: Bool {
+        guard json != nil else { return false }
+        return group("transcription")?["enabled"] as? Bool ?? true
+    }
+    var transcriptionEngine: String { group("transcription")?["engine"] as? String ?? "xai" }
+    var transcriptionLanguage: String { group("transcription")?["language"] as? String ?? "en" }
+    var transcriptionStreaming: Bool { group("transcription")?["streaming"] as? Bool ?? true }
+    var transcriptionKeyTerms: [String] { group("transcription")?["key_terms"] as? [String] ?? [] }
+
+    var summaryEnabled: Bool {
+        guard json != nil else { return false }
+        return group("summary")?["enabled"] as? Bool ?? true
+    }
+    var summaryProvider: String { group("summary")?["provider"] as? String ?? "xai" }
+    var summaryDestination: SummaryDestination {
+        guard summaryEnabled else { return .disabled }
+        return SummaryDestination(rawValue: summaryProvider) ?? .disabled
+    }
+    var summaryModel: String? { group("summary")?["model"] as? String }
+    var summaryPrompt: String? {
+        guard let prompt = group("summary")?["prompt"] as? String,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return prompt
+    }
+
+    var dictationEnabled: Bool { group("dictation")?["enabled"] as? Bool == true }
+    var dictationHotkey: String { group("dictation")?["hotkey"] as? String ?? "right_option" }
+
+    func library(environment: [String: String], store: any CredentialStore) -> LibraryConfig {
+        guard let json else { return .disabled }
+        return Config.library(json: json, environment: environment, store: store)
+    }
+
+    /// A provider key, or nil. No key resolves while the file can't be used,
+    /// including one from the environment: the provider choices that go with
+    /// it are unknown.
+    func apiKey(_ name: String, environment: [String: String], store: any CredentialStore) -> String? {
+        guard let json else { return nil }
+        if let key = Credential(rawValue: name.lowercased()), key != .device_token {
+            return key.resolve(in: json, environment: environment, store: store)
+        }
+        if let value = environment[name.uppercased() + "_API_KEY"], !value.isEmpty { return value }
+        return text((json["api_keys"] as? [String: Any])?[name.lowercased()])
+    }
+}
+
 /// Optional user config at ~/.config/quill/config.json:
 ///
 ///     {
@@ -65,6 +249,10 @@ enum LibraryConfig: Sendable {
 /// config file rather than the environment alone so the LaunchAgent works
 /// without hand-editing its plist; keep the file readable only by you
 /// (chmod 600 ~/.config/quill/config.json).
+///
+/// A file that exists but can't be read, isn't a JSON object, or gives a
+/// known key the wrong type is never replaced by these defaults: see
+/// `ConfigProblem`.
 enum Config {
     static let path = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/quill/config.json")
@@ -72,17 +260,33 @@ enum Config {
     static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Recordings", isDirectory: true)
 
-    static let folders = MacKeychain.sandboxed ? FolderAccess(json: load() ?? [:]) : nil
+    static let folders = MacKeychain.sandboxed ? FolderAccess(json: current().json ?? [:]) : nil
+
+    /// Read the settings file now. A file that can't be used is reported once
+    /// on stderr and in the app; it is never silently replaced by defaults.
+    static func current() -> ConfigSnapshot {
+        let snapshot = ConfigSnapshot(state: ConfigState(contentsOf: path))
+        if snapshot.problem != nil { _ = warned }
+        return snapshot
+    }
+
+    private static let warned: Void = FileHandle.standardError.write(Data(
+        "warning: \(path.path) can’t be used — transcription, summaries, sync and dictation are off until it’s repaired\n".utf8
+    ))
+
+    /// Why the settings file can't be used, or nil.
+    static func problem() -> ConfigProblem? {
+        current().problem
+    }
 
     /// The configured recordings root, or nil if no config file / no key.
     static func recordingsDir() -> URL? {
         if let folders { return folders.recordings }
-        guard let dir = load()?["recordings_dir"] as? String, !dir.isEmpty else { return nil }
-        return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        return current().folder("recordings_dir")
     }
 
     static func library() -> LibraryConfig {
-        library(json: load() ?? [:], environment: ProcessInfo.processInfo.environment, store: MacKeychain())
+        current().library(environment: ProcessInfo.processInfo.environment, store: MacKeychain())
     }
 
     static func library(json: [String: Any], environment: [String: String], store: any CredentialStore) -> LibraryConfig {
@@ -102,34 +306,32 @@ enum Config {
     /// Shell command to spawn after each session's transcript is written (or
     /// after recording, if transcription is disabled), or nil.
     static func onStop() -> String? {
-        guard !MacKeychain.sandboxed else { return nil }
-        guard let cmd = load()?["on_stop"] as? String, !cmd.isEmpty else { return nil }
-        return cmd
+        MacKeychain.sandboxed ? nil : current().onStop
     }
 
     /// Whether finished recordings are transcribed automatically. Default on.
     static func transcriptionEnabled() -> Bool {
-        transcription()?["enabled"] as? Bool ?? true
+        current().transcriptionEnabled
     }
 
     /// Configured engine name: "xai" (cloud, default) or "parakeet" (local).
     /// Anything else gets a warning and the parakeet fallback.
     static func transcriptionEngine() -> String {
-        transcription()?["engine"] as? String ?? "xai"
+        current().transcriptionEngine
     }
 
     /// Language hint for the xAI STT "format" (inverse text normalization)
     /// pass. The model transcribes any language; this only formats numbers and
     /// currency. Parakeet ignores it.
     static func transcriptionLanguage() -> String {
-        transcription()?["language"] as? String ?? "en"
+        current().transcriptionLanguage
     }
 
     /// Notify when another app holds the mic for a sustained stretch while
     /// quill is idle — the calendar-free "looks like you're in a meeting"
     /// signal. Default on.
     static func meetingDetectEnabled() -> Bool {
-        load()?["meeting_detect"] as? Bool ?? true
+        current().meetingDetect
     }
 
     /// Stream audio to xAI's WebSocket STT while recording, so stop-time
@@ -137,7 +339,7 @@ enum Config {
     /// tracks. Default on; only used with the xai engine. Reconnect gaps are
     /// batch-filled from the local recordings at stop.
     static func transcriptionStreaming() -> Bool {
-        transcription()?["streaming"] as? Bool ?? true
+        current().transcriptionStreaming
     }
 
     /// Key terms/concepts (names, jargon, project codewords) passed to the
@@ -145,31 +347,28 @@ enum Config {
     /// 100 terms of 50 chars each (enforced with a 400; XAISttEngine clamps).
     /// Empty when unset. Parakeet cannot accept hints and ignores this.
     static func transcriptionKeyTerms() -> [String] {
-        transcription()?["key_terms"] as? [String] ?? []
+        current().transcriptionKeyTerms
     }
 
     /// Whether transcripts are summarized by an LLM after transcription.
     /// Default on — set false to skip the (optional, billed) API call.
     static func summaryEnabled() -> Bool {
-        guard let summary else { return true }
-        return summary["enabled"] as? Bool ?? true
+        current().summaryEnabled
     }
 
     /// Summarization provider: "xai" (default) or "anthropic".
     static func summaryProvider() -> String {
-        summary?["provider"] as? String ?? "xai"
+        current().summaryProvider
     }
 
     static func summaryDestination() -> SummaryDestination {
-        let settings = summary
-        guard settings?["enabled"] as? Bool != false else { return .disabled }
-        return SummaryDestination(rawValue: settings?["provider"] as? String ?? "xai") ?? .disabled
+        current().summaryDestination
     }
 
     /// Optional per-provider model override. Defaults: grok-4.5 (xai),
     /// claude-sonnet-5 (anthropic).
     static func summaryModel() -> String? {
-        summary?["model"] as? String
+        current().summaryModel
     }
 
     /// The model actually used for summarization: configured model or the
@@ -182,18 +381,7 @@ enum Config {
     /// (transcript is untrusted data) is always appended — a custom prompt
     /// can't waive it. Unset by default.
     static func summaryPrompt() -> String? {
-        guard let prompt = summary?["prompt"] as? String,
-              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return prompt
-    }
-
-    private static func transcription() -> [String: Any]? {
-        load()?["transcription"] as? [String: Any]
-    }
-
-    private static var summary: [String: Any]? {
-        load()?["summary"] as? [String: Any]
+        current().summaryPrompt
     }
 
     /// Optional vault folder for meeting summaries. When set, a copy of
@@ -205,25 +393,14 @@ enum Config {
     /// recordings.
     static func notesDir() -> URL? {
         if let folders { return folders.notes }
-        guard let dir = load()?["notes_dir"] as? String, !dir.isEmpty else { return nil }
-        return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        return current().folder("notes_dir")
     }
 
     /// API key for a provider ("xai", "anthropic"). Environment variable
     /// (XAI_API_KEY / ANTHROPIC_API_KEY) wins over the config file, so
     /// terminal runs can override what the LaunchAgent uses.
     static func apiKey(_ name: String) -> String? {
-        if let key = Credential(rawValue: name.lowercased()), key != .device_token {
-            return key.resolve(in: load() ?? [:], environment: ProcessInfo.processInfo.environment, store: MacKeychain())
-        }
-        let envName = name.uppercased() + "_API_KEY"
-        if let env = ProcessInfo.processInfo.environment[envName], !env.isEmpty {
-            return env
-        }
-        guard let keys = load()?["api_keys"] as? [String: Any],
-              let value = keys[name.lowercased()] as? String, !value.isEmpty
-        else { return nil }
-        return value
+        current().apiKey(name, environment: ProcessInfo.processInfo.environment, store: MacKeychain())
     }
 
     /// Push-to-talk dictation: hold right option to capture, release to paste
@@ -231,17 +408,13 @@ enum Config {
     /// Requires Input Monitoring (global hotkey) and Accessibility (consuming
     /// the key + synthetic ⌘V paste).
     static func dictationEnabled() -> Bool {
-        !MacKeychain.sandboxed && dictation()?["enabled"] as? Bool == true
+        !MacKeychain.sandboxed && current().dictationEnabled
     }
 
     /// Dictation hotkey name. Only "right_option" is supported — hold to
     /// talk, release to paste. The key is consumed (left option is unchanged).
     static func dictationHotkey() -> String {
-        dictation()?["hotkey"] as? String ?? "right_option"
-    }
-
-    private static func dictation() -> [String: Any]? {
-        load()?["dictation"] as? [String: Any]
+        current().dictationHotkey
     }
 
     /// Apple voice processing (acoustic echo cancellation) on the mic, so
@@ -250,24 +423,7 @@ enum Config {
     /// and on headphones there's no echo to cancel anyway. Set true when
     /// recording meetings through the speakers.
     static func micVoiceProcessing() -> Bool {
-        load()?["mic_voice_processing"] as? Bool ?? false
-    }
-
-    /// Parse the config file. A malformed config is reported on stderr rather
-    /// than silently ignored — recordings landing in an unexpected place is
-    /// worse than a warning.
-    private static func load() -> [String: Any]? {
-        guard FileManager.default.fileExists(atPath: path.path) else { return nil }
-        guard
-            let data = try? Data(contentsOf: path),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            FileHandle.standardError.write(Data(
-                "warning: \(path.path) is not valid JSON — ignoring config\n".utf8
-            ))
-            return nil
-        }
-        return json
+        current().micVoiceProcessing
     }
 
     /// Resolve the recordings root from an optional CLI override.

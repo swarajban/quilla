@@ -24,6 +24,9 @@ enum DoctorReport {
             checkTranscription(),
             checkSummary(),
         ]
+        if let configuration = checkConfiguration(Config.problem()) {
+            checks.insert(configuration, at: 0)
+        }
         if let notes = checkNotes() {
             checks.append(notes)
         }
@@ -44,6 +47,17 @@ enum DoctorReport {
             checks.append(Check(name: "library sync configuration", status: .ok, remediation: nil))
         }
         return checks
+    }
+
+    /// A settings file that can't be used turns processing off rather than
+    /// falling back to defaults; say so before anything else.
+    static func checkConfiguration(_ problem: ConfigProblem?) -> Check? {
+        guard let problem else { return nil }
+        return Check(
+            name: "configuration",
+            status: .warn("\(problem.explanation) Transcription, summaries, sync, dictation and the stop command are off."),
+            remediation: "repair \(Config.path.path), or choose Start Fresh in Quilla → Settings to keep it as a backup and begin again"
+        )
     }
 
     static func checkFolderAccess(_ folders: FolderAccess?) -> Check? {

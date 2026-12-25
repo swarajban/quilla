@@ -122,6 +122,14 @@ the repo root — the JSON above is that file rendered inline.
 For fully-local operation set `"transcription": { "engine": "parakeet" }` and
 `"summary": { "enabled": false }`.
 
+**A file that can't be used is never replaced by those defaults.** If the
+config exists but can't be read, isn't a JSON object, or gives a known key the
+wrong type (`"enabled": "false"`), Quilla keeps recording to the default folder
+and turns transcription, summaries, sync, dictation and the stop command off —
+environment keys included — until it's repaired. The library, `quill doctor`
+and Settings name the problem; Settings can keep the file as a backup and
+start fresh.
+
 - `recordings_dir` — where sessions land. Resolution order: `--out` flag >
   config > `~/Recordings`.
 - `transcription.enabled` — set `false` to just record.

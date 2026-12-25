@@ -227,6 +227,18 @@ private final class SettingsFixture {
         #expect(fixture.vault.items.withLock { $0.count } == 1)
     }
 
+    @Test func doctorReportsASettingsFileItCannotUse() throws {
+        #expect(DoctorReport.checkConfiguration(nil) == nil)
+        let check = try #require(DoctorReport.checkConfiguration(.value("summary.enabled")))
+        #expect(DoctorReport.allOK([check]))
+        guard case .warn(let message) = check.status else {
+            Issue.record("A settings problem must be reported without blocking recording")
+            return
+        }
+        #expect(message.contains("summary.enabled") && message.contains("off"))
+        #expect(ConfigProblem.syntax.notice.contains("Recordings stay on this Mac"))
+    }
+
     @Test func sandboxFolders() throws {
         let fixture = try SettingsFixture()
         let doc = try fixture.open(sandbox: true)
