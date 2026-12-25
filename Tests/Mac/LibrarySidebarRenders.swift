@@ -22,13 +22,24 @@ import Testing
     try summary.write(to: cinema.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
     let signage = try meeting("Wayfinding and signage", 3, 22, notes: "Agreed the brass arrows stay; the projector room gets a new door sign.")
     _ = try meeting("", 6, 48, meet: true, notes: "Walked through the lighting rig and the projector mount for the east wall.")
-    _ = try meeting("Weekly studio sync", 22, 45, notes: "Three poster directions reviewed. Lee will tighten the second one.")
+    let weekly = try meeting("Weekly studio sync", 22, 45, notes: "Three poster directions reviewed. Lee will tighten the second one.")
+    try Data(#"{"action_items":[{"text":"Send the print quote to the studio","owner":"You","mine":true,"due":"Friday"},{"text":"Tighten the second poster direction","owner":"Lee"}]}"#.utf8)
+        .write(to: weekly.appendingPathComponent(MeetingSidecar.insights))
     let walkthrough = try meeting("Exhibition walkthrough", 27, 58, meet: true)
     _ = try meeting("Poster series critique", 24 * 3, 36, notes: "The serif option reads best from across the courtyard.")
     _ = try meeting("Field notes waterfront", 24 * 5, 28)
     _ = try meeting("Summer programme review", 24 * 12, 62, notes: "June is confirmed; July depends on the gallery schedule.")
     let materials = try meeting("Materials library", 24 * 45, 12, notes: "Catalogue the oak and brass samples before the move.")
     _ = try meeting("Volunteer briefing", 24 * 400, 40)
+    for (name, files) in [("2026-11-02-0915-lost-recording", ["mic.caf", "system.caf"]), ("2026-10-19-1400", ["mic.caf"])] {
+        let lost = fixture.root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: lost, withIntermediateDirectories: false)
+        for file in files {
+            let url = lost.appendingPathComponent(file)
+            try Data("synthetic".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: url.path)
+        }
+    }
     try MeetingUserData.update(in: materials) { $0.pinned = true }
     try MeetingUserData.update(in: walkthrough) { $0.title = "Exhibition walkthrough with the lighting team" }
 
@@ -72,7 +83,25 @@ import Testing
     try await settle { !library.loading && library.document != nil && library.previews.count == 7 }
     #expect(library.sections.map(\.title).prefix(5) == ["Pinned", "Today", "Yesterday", "Previous 7 Days", "Previous 30 Days"])
     #expect(library.selection == cinema && library.results.first?.id == materials)
+    try await settle { library.unlisted.count == 2 }
+    #expect(library.unlisted.map(\.audio.count) == [2, 1] && library.results.count == 10)
     try await render("grouped")
+    let sheet = NSHostingView(rootView: UnlistedRecordings(library: library))
+    let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    panel.contentView = sheet
+    panel.setContentSize(sheet.fittingSize)
+    panel.orderFront(nil)
+    for dark in [false, true] {
+        panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        try await Task.sleep(for: .milliseconds(300))
+        sheet.layoutSubtreeIfNeeded()
+        sheet.displayIfNeeded()
+        let bitmap = try #require(sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds))
+        sheet.cacheDisplay(in: sheet.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:]))
+            .write(to: output.appendingPathComponent("sidebar-unlisted-\(dark ? "dark" : "light").png"))
+    }
+    panel.orderOut(nil)
 
     library.query = "projector"
     try await settle { !library.searching }
@@ -97,6 +126,15 @@ import Testing
     library.rename(signage, to: "Signage sign-off")
     library.renaming = nil
     #expect(library.selected?.title == "Signage sign-off")
+
+    try await settle { library.actionItems.count == 5 }
+    library.setDone(library.actionItems[1], true)
+    library.showingActions = true
+    #expect(library.actionItems.map(\.done) == [false, true, false, false, false] && library.actionItems[3].mine)
+    try await render("actions")
+    library.setDone(library.actionItems[1], false)
+    library.select(cinema)
+    #expect(!library.showingActions && MeetingSidecar.missing(MeetingSidecar.user, in: cinema))
 
     palette.open()
     #expect(palette.items.count == 9)

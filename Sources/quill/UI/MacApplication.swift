@@ -135,11 +135,21 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         library.trashing = past
     }
     /// The selected meeting when it is a finished one in the list, which is what Rename, Pin and Trash act on.
-    private var past: LocalMeeting? { library.isLive ? nil : library.selected }
+    private var past: LocalMeeting? { library.isLive || library.showingActions ? nil : library.selected }
     /// The same, when its folder may be written to.
     private var editable: LocalMeeting? { library.readOnly ? nil : past }
-    @objc private func showSummary() { library.showTranscript = false }
-    @objc private func showTranscript() { library.showTranscript = true }
+    @objc private func showSummary() {
+        library.showingActions = false
+        library.showTranscript = false
+    }
+    @objc private func showTranscript() {
+        library.showingActions = false
+        library.showTranscript = true
+    }
+    @objc private func showActions() {
+        if window?.isKeyWindow != true { showLibrary() }
+        library.showingActions = true
+    }
     @objc private func previous() { library.move(-1) }
     @objc private func nextMeeting() { library.move(1) }
     @objc private func search() {
@@ -175,8 +185,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
                           }),
             PaletteAction(id: "search", title: "Search Meetings", symbol: "magnifyingglass", shortcut: "⇧⌘F", keywords: "filter",
                           run: { [weak self] in self?.search() }),
+            PaletteAction(id: "actions", title: "Show Action Items", symbol: "checklist", shortcut: "⌥⌘3", keywords: "todo tasks next steps",
+                          enabled: { !library.actionItems.isEmpty }, run: { [weak self] in self?.showActions() }),
             PaletteAction(id: "find", title: "Find in Transcript", symbol: "text.magnifyingglass", shortcut: "⌘F",
-                          enabled: { library.selected != nil }, run: { [weak self] in self?.find() }),
+                          enabled: { !library.showingActions && library.selected != nil }, run: { [weak self] in self?.find() }),
             PaletteAction(id: "copy", title: "Copy Summary or Transcript", symbol: "doc.on.doc", shortcut: "⇧⌘C",
                           enabled: { [weak self] in self.map { _ in allows(#selector(MacApplication.copyContent)) } ?? false },
                           run: { library.copyContent() }),
@@ -185,7 +197,7 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             PaletteAction(id: "pin", title: pinned ? "Unpin Meeting" : "Pin Meeting", symbol: pinned ? "pin.slash" : "pin",
                           shortcut: "⇧⌘P", enabled: { [weak self] in self?.editable != nil }, run: { [weak self] in self?.pin() }),
             PaletteAction(id: "reveal", title: "Show in Finder", symbol: "folder", shortcut: "⇧⌘R", keywords: "reveal files",
-                          enabled: { library.selected != nil }, run: { [weak self] in self?.reveal() }),
+                          enabled: { !library.showingActions && library.selected != nil }, run: { [weak self] in self?.reveal() }),
             PaletteAction(id: "trash", title: "Move to Trash…", symbol: "trash", shortcut: "⌘⌫", keywords: "delete remove",
                           enabled: { [weak self] in self?.past.map { library.trashBlocker($0) == nil } ?? false },
                           run: { [weak self] in self?.trash() }),
@@ -210,15 +222,18 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
         case #selector(recordNow):
             return !library.readOnly && !library.starting && library.live == nil && NSApp.modalWindow == nil
-        case #selector(find): return library.selected != nil
+        case #selector(find): return !library.showingActions && library.selected != nil
         case #selector(copyContent):
-            return window?.isKeyWindow == true && (library.transcriptVisible
+            return !library.showingActions && window?.isKeyWindow == true && (library.transcriptVisible
                 ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)
-        case #selector(reveal): return library.selected != nil
+        case #selector(reveal): return !library.showingActions && library.selected != nil
         case #selector(showSummary), #selector(showTranscript):
             let transcript = item.action == #selector(showTranscript)
-            item.state = library.selected != nil && library.transcriptVisible == transcript ? .on : .off
+            item.state = library.selected != nil && !library.showingActions && library.transcriptVisible == transcript ? .on : .off
             return library.selected != nil && !library.isLive && window?.isKeyWindow == true
+        case #selector(showActions):
+            item.state = library.showingActions ? .on : .off
+            return !library.actionItems.isEmpty
         case #selector(previous), #selector(nextMeeting): return window?.isKeyWindow == true
         case #selector(rename): return editable != nil
         case #selector(pin):
@@ -292,6 +307,10 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         let transcript = view.addItem(withTitle: "Transcript", action: #selector(showTranscript), keyEquivalent: "2")
         transcript.keyEquivalentModifierMask = [.command, .option]
         transcript.target = self
+        view.addItem(.separator())
+        let actions = view.addItem(withTitle: "Action Items", action: #selector(showActions), keyEquivalent: "3")
+        actions.keyEquivalentModifierMask = [.command, .option]
+        actions.target = self
         let windows = section("Window")
         windows.addItem(withTitle: "Previous Meeting", action: #selector(previous), keyEquivalent: "[").target = self
         windows.addItem(withTitle: "Next Meeting", action: #selector(nextMeeting), keyEquivalent: "]").target = self
