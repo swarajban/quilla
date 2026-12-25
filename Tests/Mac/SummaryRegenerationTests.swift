@@ -424,6 +424,20 @@ struct SummaryTemplatesTests {
         #expect(system.hasSuffix(SummaryPrompt.safetyClause) && !system.contains("## Open questions"))
     }
 
+    @Test func aStarterTemplateIsReadyToUseAndNeverOverwritesOne() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("templates")
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let first = try SummaryTemplates.createStarter(in: dir)
+        try Data("# Edited\nMine now.".utf8).write(to: first)
+        let second = try SummaryTemplates.createStarter(in: dir)
+        #expect(first.lastPathComponent == "my-template.md" && second.lastPathComponent == "my-template-2.md")
+        #expect(try String(contentsOf: first, encoding: .utf8) == "# Edited\nMine now.")
+        let templates = SummaryTemplates.custom(in: dir)
+        #expect(templates.map(\.id) == ["my-template", "my-template-2"] && templates.map(\.name) == ["Edited", "My template"])
+        #expect(templates[1].detail == "One line that describes it in menus" && templates[1].sections.hasPrefix("## Summary\n"))
+        #expect(templates[1].sections.contains("## Action items"))
+    }
+
     @Test func aMeetingUsesItsOwnChoiceThenTheDefaultThenGeneral() throws {
         let templates = try folder(["weekly.md": "# Weekly staff\nBody"])
         let meeting = try folder([:])
