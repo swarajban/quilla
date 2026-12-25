@@ -18,6 +18,8 @@
     <string>1</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Quilla reads upcoming events to suggest meeting titles and attendees on this Mac. It never changes your calendars.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Quilla records your microphone for meetings. Cloud transcription sends audio to your configured provider.</string>
     <key>NSAudioCaptureUsageDescription</key>

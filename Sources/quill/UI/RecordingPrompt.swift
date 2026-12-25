@@ -12,9 +12,25 @@ final class RecordingStart {
     /// Escape always dismisses, whatever has focus inside the panel.
     private final class Panel: NSPanel {
         var cancel: () -> Void = {}
+        var opened = Date()
 
         override func cancelOperation(_ sender: Any?) {
             cancel()
+        }
+
+        /// A menu that asked for the panel can hand the keyboard back to the
+        /// window that had it as it closes. Losing it in the first moments is
+        /// that, not the user choosing another window, so take it again:
+        /// the name field must be typed into and Return must start.
+        override func resignKey() {
+            super.resignKey()
+            guard isVisible, Date().timeIntervalSince(opened) < 0.5 else { return }
+            RunLoop.main.perform { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isVisible, !self.isKeyWindow, NSApp.modalWindow == nil else { return }
+                    self.makeKeyAndOrderFront(nil)
+                }
+            }
         }
     }
 
@@ -78,15 +94,9 @@ final class RecordingStart {
         panel.setContentSize(view.fittingSize)
         panel.center()
         self.panel = panel
+        panel.opened = Date()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
-        // A menu that asked for the panel can hand the keyboard back to the
-        // window that had it as it closes; take it again once it has.
-        RunLoop.main.perform { [weak self] in
-            MainActor.assumeIsolated {
-                if self?.panel === panel, !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
-            }
-        }
     }
 
     func close() {
