@@ -24,6 +24,9 @@ struct Run: ParsableCommand {
     @Flag(help: "Run without opening the meetings window at login.")
     var background = false
 
+    @Flag(help: "Open the meeting library for reading only: no recording, processing, syncing or changes to the recordings folder.")
+    var browse = false
+
     static func startsHidden(background: Bool, arguments: [String], parent: pid_t) -> Bool {
         background || (parent == 1 && Array(arguments.dropFirst()) == ["run"])
     }
@@ -45,11 +48,13 @@ struct Run: ParsableCommand {
             FileHandle.standardError.write(Data("quill is already running; using the existing recorder\n".utf8))
             return
         }
+        if browse { EngineAccess.enterBrowseOnly() }
         let root = Config.resolveRoot(cliOverride: out)
 
         // Non-blocking: permissions prompt on first recording, so warnings at
-        // startup are informational, not fatal.
-        let checks = DoctorReport.run(recordingsRoot: root)
+        // startup are informational, not fatal. Browsing skips them: they
+        // create the configured folders.
+        let checks = browse ? [] : DoctorReport.run(recordingsRoot: root)
         if !DoctorReport.allOK(checks) {
             FileHandle.standardError.write(Data("startup checks failed:\n".utf8))
             DoctorReport.print(checks)
@@ -58,7 +63,7 @@ struct Run: ParsableCommand {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let controller = AppController(root: root, ready: DoctorReport.allOK(checks))
+        let controller = AppController(root: root, ready: !browse && DoctorReport.allOK(checks))
         let delegate = MacApplication(library: controller.library, background: hidden)
         let settings = SettingsWindow(rootOverride: out != nil)
         settings.canSave = { [weak controller] in controller?.canSaveSettings == true }
@@ -118,6 +123,15 @@ final class AppController {
     func settingsSaved() {
         dictation.resetEngine()
         library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
+        // Work that was waiting on a setting (an upload the server refused
+        // with the old token, sync that was off) gets another try without a
+        // relaunch. Only this install's own outstanding work is looked at.
+        guard !library.readOnly else { return }
+        pendingTasks += 1
+        Task { [self, transcription, root] in
+            defer { pendingTasks -= 1 }
+            await transcription.resumePending(root: root)
+        }
     }
     var libraryVisible: () -> Bool = { false }
     private let root: URL
@@ -192,7 +206,9 @@ final class AppController {
         menuBar.onQuit = { NSApp.terminate(nil) }
         guard ready else {
             library.readOnly = true
-            library.failure = Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
+            library.failure = EngineAccess.browseOnly
+                ? "Browsing only. Nothing here is recorded, processed, synced or changed. Quit and open Quilla normally to record."
+                : Config.folders?.recordingsUnavailable == true ? Config.folders?.guidance
                 : "Read-only. Check permissions and folders in Quilla → Settings (⌘,), then restart Quilla."
             menuBar.show(RecorderStatus(phase: .unavailable))
             return

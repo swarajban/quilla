@@ -150,10 +150,11 @@ enum MeetingPolicy {
     /// The person confirmed `ask`. Recorded in the meeting's consent.json,
     /// which only ever gains entries; nothing else in the folder changes.
     static func grant(_ ask: Ask) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try gate.withLock { _ in
             var json = consent(in: ask.dir) ?? [:]
             var kind = json[ask.kind.rawValue] as? [String: Any] ?? [:]
-            guard kind[ask.provider] == nil else { return }
+            guard !(kind[ask.provider] is String) else { return }
             kind[ask.provider] = ISO8601DateFormatter().string(from: Date())
             json[ask.kind.rawValue] = kind
             let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
@@ -192,13 +193,38 @@ enum MeetingPolicy {
 /// Folders a recording is being captured into right now, in this process.
 /// Nothing else may treat such a folder as a finished or abandoned meeting.
 enum ActiveCaptures {
-    private static let folders = Mutex(Set<String>())
+    /// One registration, ended at most once however often `end` is called
+    /// (at stop, on a failed start and again when the session goes away), so
+    /// a finished session can never unregister a newer one in the same
+    /// folder.
+    final class Hold: Sendable {
+        private let key: String
+        private let ended = Atomic(false)
+
+        fileprivate init(key: String) { self.key = key }
+
+        func end() {
+            guard !ended.exchange(true, ordering: .relaxed) else { return }
+            ActiveCaptures.folders.withLock { folders in
+                let count = folders[key, default: 0] - 1
+                folders[key] = count > 0 ? count : nil
+            }
+        }
+
+        deinit { end() }
+    }
+
+    private static let folders = Mutex([String: Int]())
 
     private static func key(_ dir: URL) -> String {
         dir.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    static func begin(_ dir: URL) { folders.withLock { _ = $0.insert(key(dir)) } }
-    static func end(_ dir: URL) { folders.withLock { _ = $0.remove(key(dir)) } }
-    static func contains(_ dir: URL) -> Bool { folders.withLock { $0.contains(key(dir)) } }
+    static func begin(_ dir: URL) -> Hold {
+        let key = key(dir)
+        folders.withLock { $0[key, default: 0] += 1 }
+        return Hold(key: key)
+    }
+
+    static func contains(_ dir: URL) -> Bool { folders.withLock { $0[key(dir)] != nil } }
 }
