@@ -323,7 +323,7 @@ actor TranscriptionCoordinator {
         // earlier leg stay exactly as they are.
         let cleaned = TranscriptCleanup.apply(fresh)
         if cleaned.echoes > 0 {
-            log(dir, "left out \(cleaned.echoes) microphone segment(s) that repeated the other side (speaker bleed)")
+            log(dir, "marked \(cleaned.echoes) microphone segment(s) as probably repeating the other side (speaker bleed); nothing was removed")
         }
         merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }

@@ -6,7 +6,7 @@ private func turn(_ speaker: String, _ start: Int, _ end: Int, _ text: String, v
     .init(speaker: speaker, start_ms: start, end_ms: end, text: text, voice: voice)
 }
 
-@Test func microphoneEchoOfTheOtherSideIsDroppedAndRealSpeechIsKept() {
+@Test func microphoneEchoOfTheOtherSideIsMarkedAndNothingIsRemoved() throws {
     let remote = "We measured the courtyard yesterday and eighty chairs fit along the brick wall."
     let transcript = [
         turn("them", 10_000, 15_000, remote),
@@ -29,9 +29,11 @@ private func turn(_ speaker: String, _ start: Int, _ end: Int, _ text: String, v
         turn("me", 100_500, 106_000, "Hang on, before the film starts can we confirm who brings the projector and the cables?"),
     ]
     let cleaned = TranscriptCleanup.apply(transcript)
-    #expect(cleaned.echoes == 2)
-    #expect(cleaned.segments.map(\.start_ms) == [10_000, 16_500, 20_000, 30_000, 30_200, 40_000, 43_400, 90_000, 100_000, 100_500])
-    #expect(cleaned.segments.filter { $0.speaker == "me" }.count == 5)
+    // Nothing is removed or reworded: the two echoes are only marked.
+    #expect(cleaned.echoes == 2 && cleaned.segments.count == transcript.count)
+    #expect(cleaned.segments.map(\.text) == transcript.sorted { $0.start_ms < $1.start_ms }.map(\.text))
+    #expect(cleaned.segments.filter { $0.echo == true }.map(\.start_ms) == [10_400, 20_300])
+    #expect(cleaned.segments.filter { $0.echo == true }.allSatisfy { $0.speaker == "me" })
 
     // With nobody on the other track nothing can be an echo, and the result
     // is the input.
@@ -40,6 +42,16 @@ private func turn(_ speaker: String, _ start: Int, _ end: Int, _ text: String, v
     #expect(TranscriptCleanup.apply([]).segments.isEmpty)
     // Running it again changes nothing.
     #expect(TranscriptCleanup.apply(cleaned.segments).segments == cleaned.segments)
+
+    // The mark is one optional key: older readers ignore it, and a segment
+    // without a finding is written exactly as before.
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let plain = String(decoding: try encoder.encode(cleaned.segments[0]), as: UTF8.self)
+    let marked = String(decoding: try encoder.encode(cleaned.segments[1]), as: UTF8.self)
+    #expect(!plain.contains("echo") && marked.contains(#""echo":true"#))
+    let old = #"{"speaker":"me","start_ms":0,"end_ms":10,"text":"x"}"#
+    #expect(try JSONDecoder().decode(Transcript.Segment.self, from: Data(old.utf8)).echo == nil)
 }
 
 @Test func segmentsComeOutInStartOrderOnTheClock() {
