@@ -32,6 +32,21 @@ import UserNotifications
     #expect(Notify.title(of: named) == "Courtyard pilot review")
 }
 
+@Test func completionBannerOnlyPromisesNotesForTheCurrentRecording() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let revision = UUID().uuidString
+    try Data("{\"recordingRevision\":\"\(revision)\"}".utf8).write(to: dir.appendingPathComponent("meta.json"))
+    #expect(Notify.completionTitle(in: dir) == "Transcript ready")
+    try Data("Courtyard".utf8).write(to: dir.appendingPathComponent("summary.md"))
+    for id in [UUID().uuidString, revision] {
+        let data = try JSONEncoder().encode(["recordingRevision": id, "summary": "Courtyard"])
+        try data.write(to: dir.appendingPathComponent("summary.json"))
+        #expect(Notify.completionTitle(in: dir) == (id == revision ? "Notes ready" : "Transcript ready"))
+    }
+}
+
 @MainActor @Test func statusMenuFollowsTheRecorder() throws {
     guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
     _ = NSApplication.shared
@@ -102,6 +117,31 @@ import UserNotifications
     }
     levels.show(microphone: 0, system: 0)
     #expect(levels.accessibilityLabel() == "Input levels. Microphone is quiet. Mac audio is quiet.")
+}
+
+@MainActor @Test func recordingStatusButtonAppearance() async throws {
+    guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
+    _ = NSApplication.shared
+    let output = URL(fileURLWithPath: destination, isDirectory: true)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    let bar = MenuBarController()
+    defer { NSStatusBar.system.removeStatusItem(bar.statusItem) }
+    guard let button = bar.statusItem.button else { return }
+    let states: [(String, RecorderStatus.Phase)] = [
+        ("starting", .starting), ("recording", .recording(seconds: 754)), ("saving", .finishing)
+    ]
+    for (name, phase) in states {
+        bar.show(RecorderStatus(phase: phase))
+        for dark in [false, true] {
+            button.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await Task.sleep(for: .milliseconds(150))
+            button.layoutSubtreeIfNeeded()
+            guard !button.bounds.isEmpty, let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { continue }
+            button.cacheDisplay(in: button.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: output.appendingPathComponent("menu-\(name)-\(dark ? "dark" : "light").png"))
+        }
+    }
 }
 
 @MainActor @Test func globalShortcutMenuShowsTheChoice() throws {

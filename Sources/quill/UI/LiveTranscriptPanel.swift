@@ -21,7 +21,11 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         textView.font = .systemFont(ofSize: 13)
         textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = false
+        textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = false
+        textView.textContainer?.size.height = CGFloat.greatestFiniteMagnitude
         textView.minSize = .zero
         // Classic layout: the document height is exact, so "at the end" is too.
         _ = textView.layoutManager
@@ -80,8 +84,9 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
             storage.replaceCharacters(in: NSRange(location: prefix, length: storage.length - prefix), with: suffix)
             if selection.length > 0, NSMaxRange(selection) <= prefix { textView.setSelectedRange(selection) }
         }
+        fitDocument()
         if following {
-            scrollToLatest()
+            pinToBottom()
         } else if let offset, let scroll = textView.enclosingScrollView {
             scroll.contentView.scroll(to: offset)
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -124,12 +129,14 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
         return scroll.documentVisibleRect.maxY >= textView.bounds.maxY - 24
     }
 
-    private func scrollToLatest() {
-        guard let scroll = textView.enclosingScrollView, let container = textView.textContainer else { return }
+    private func fitDocument() {
+        guard let scroll = textView.enclosingScrollView, let container = textView.textContainer,
+              let layout = textView.layoutManager else { return }
         scroll.layoutSubtreeIfNeeded()
-        textView.layoutManager?.ensureLayout(for: container)
-        textView.sizeToFit()
-        pinToBottom()
+        textView.setFrameSize(NSSize(width: scroll.contentSize.width, height: textView.frame.height))
+        layout.ensureLayout(for: container)
+        let height = ceil(layout.usedRect(for: container).maxY) + 2 * textView.textContainerInset.height
+        textView.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(height, scroll.contentSize.height)))
     }
 
     private func pinToBottom() {
@@ -140,7 +147,13 @@ final class LiveTranscriptPanel: NSPanel, NSWindowDelegate {
 
     // Resizing keeps the newest words in view when they were in view before.
     func windowWillStartLiveResize(_ notification: Notification) { following = atEnd }
-    func windowDidResize(_ notification: Notification) { if following { scrollToLatest() } }
+    func windowDidResize(_ notification: Notification) {
+        guard !updating else { return }
+        updating = true
+        defer { updating = false }
+        fitDocument()
+        if following { pinToBottom() }
+    }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()

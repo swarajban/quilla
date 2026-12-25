@@ -29,10 +29,12 @@ struct SilenceWatch: Equatable, Sendable {
     /// How much silence had been heard when the countdown began.
     private var countingFrom: TimeInterval?
 
-    /// Call about once a second with the wall-clock time since anyone spoke.
+    /// Call about once a second with the duration of quiet audio.
     mutating func observe(silentFor seconds: TimeInterval, meetingAppOnMicrophone: Bool, now: Date) -> State {
         if seconds < lastSilence { away = 0 }
-        if let checked, now.timeIntervalSince(checked) > 10 { away += now.timeIntervalSince(checked) }
+        if let checked, now.timeIntervalSince(checked) > 10 {
+            away += max(0, seconds - lastSilence)
+        }
         checked = now
         lastSilence = seconds
         away = min(away, seconds)

@@ -105,8 +105,20 @@ private extension NSView {
     library.live?.elapsed = "12:41"
     library.live?.stream = "live"
     library.live?.segments = turns
+    (LiveSignals.shared.microphone, LiveSignals.shared.system) = (0.62, 0.28)
     try await render("live-light", dark: false)
     try await render("live-dark", dark: true)
+    library.live?.quiet = true
+    LiveSignals.shared.stopsIn = 45
+    try await render("live-stopping-light", dark: false)
+    try await render("live-stopping-dark", dark: true)
+    var kept = 0
+    LiveSignals.shared.keepRecording = { kept += 1 }
+    LiveSignals.shared.keepRecording()
+    #expect(kept == 1)
+    library.live?.quiet = false
+    LiveSignals.shared.reset()
+    #expect(LiveSignals.shared.stopsIn == nil && LiveSignals.shared.microphone == 0)
 
     library.live?.segments = Array(repeating: turns, count: 40).flatMap { $0 }
     let view = try #require(host.all(LiveTurns.self).first)

@@ -5,7 +5,10 @@ struct LiveMeetingView: View {
     let library: MeetingLibrary
     let live: MeetingLibrary.Live
 
-    private var status: LiveStatus { LiveStatus(stream: live.stream, quiet: live.quiet) }
+    private let signals = LiveSignals.shared
+    private var status: LiveStatus {
+        LiveStatus(stream: live.stream, quiet: live.quiet, stopsIn: signals.stopsIn, recordOnly: signals.recordOnly)
+    }
 
     var body: some View {
         content.onChange(of: library.focusFind, initial: true) { library.focusFind = false }
@@ -23,7 +26,7 @@ struct LiveMeetingView: View {
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 0) {
-                        title("Live transcript", symbol: "waveform").padding(.leading, 22)
+                        title(signals.recordOnly ? "Audio" : "Live transcript", symbol: "waveform").padding(.leading, 22)
                         state.padding(.horizontal, 22).padding(.bottom, 10)
                         LiveTranscript(segments: live.segments, status: status)
                     }
@@ -53,7 +56,7 @@ struct LiveMeetingView: View {
                 .lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
             HStack(spacing: 17) {
                 Text("Started \(live.meeting.time)")
-                Label("Mic + system audio", systemImage: "mic")
+                LiveLevels()
                 if live.meeting.meet { Label("Google Meet", systemImage: "video") }
             }.font(.system(size: 13)).foregroundStyle(Color.muted).lineLimit(1)
         }
@@ -74,9 +77,40 @@ struct LiveMeetingView: View {
                 if let detail = status.detail {
                     Text(detail).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
+                if signals.stopsIn != nil {
+                    Button("Keep Recording") { signals.keepRecording() }
+                        .buttonStyle(.bordered).controlSize(.small).pointingHand().padding(.top, 3)
+                        .help("Carry on through the silence; this recording will not stop by itself")
+                }
             }
         }
-        .font(.system(size: 12)).accessibilityElement(children: .combine)
+        .font(.system(size: 12))
+    }
+}
+
+/// A small meter for each recorded track, so it is plain that both the
+/// microphone and the Mac's own audio are arriving.
+private struct LiveLevels: View {
+    private let signals = LiveSignals.shared
+
+    var body: some View {
+        HStack(spacing: 14) {
+            meter("Mic", symbol: "mic", level: signals.microphone)
+            meter("Mac audio", symbol: "speaker.wave.2", level: signals.system)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Microphone \(signals.microphone > 0.05 ? "has sound" : "is quiet"). Mac audio \(signals.system > 0.05 ? "has sound" : "is quiet").")
+    }
+
+    private func meter(_ name: String, symbol: String, level: Float) -> some View {
+        HStack(spacing: 6) {
+            Label(name, systemImage: symbol)
+            Capsule().fill(Color.muted.opacity(0.22)).frame(width: 46, height: 5)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Color.sage)
+                        .frame(width: level > 0 ? max(5, 46 * CGFloat(min(1, level))) : 0, height: 5)
+                }
+        }
     }
 }
 

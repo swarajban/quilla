@@ -16,11 +16,16 @@ import Testing
          text: "Line \($0) about the courtyard seating plan and the rain cover.")
     }
     panel.render(segments)
-    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+    #expect(view.frame.height > 2000 && scroll.documentVisibleRect.maxY >= view.frame.height - 30)
     try await Task.sleep(for: .milliseconds(200))
     let first = panel.shown
     #expect(first.hasPrefix("me: Line 0 about") && first.hasSuffix("Line 199 about the courtyard seating plan and the rain cover."))
     #expect(view.frame.height > 2000 && scroll.documentVisibleRect.maxY >= view.frame.height - 30)
+    let originalHeight = view.frame.height
+    panel.setContentSize(NSSize(width: 230, height: 520))
+    scroll.layoutSubtreeIfNeeded()
+    #expect(view.frame.height > originalHeight)
+    #expect(scroll.documentVisibleRect.maxY >= view.frame.height - 30)
 
     scroll.contentView.scroll(to: .zero)
     scroll.reflectScrolledClipView(scroll.contentView)
@@ -34,6 +39,8 @@ import Testing
     view.setSelectedRange(NSRange(location: 10, length: 20))
     scroll.contentView.scroll(to: .zero)
     scroll.reflectScrolledClipView(scroll.contentView)
+    panel.setContentSize(NSSize(width: 420, height: 520))
+    #expect(scroll.documentVisibleRect.minY < 5)
     segments[199].text += " And one more thing."
     segments.append((speaker: "them", start: 200, text: "A new turn."))
     panel.render(segments)

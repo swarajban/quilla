@@ -3,7 +3,7 @@ import AppKit
 /// Quick controls for the same recording session as the meetings window.
 @MainActor
 final class MenuBarController: NSObject {
-    private let statusItem: NSStatusItem
+    let statusItem: NSStatusItem
     private let stateLabel: NSMenuItem
     private let transcriptionLabel: NSMenuItem
     private let dictationLabel: NSMenuItem

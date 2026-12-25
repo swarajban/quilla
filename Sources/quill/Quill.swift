@@ -272,6 +272,7 @@ final class AppController {
             }
         }
         menuBar.onKeepRecording = { [weak self] in self?.keepRecording() }
+        LiveSignals.shared.keepRecording = { [weak self] in self?.keepRecording() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -355,11 +356,11 @@ final class AppController {
                 let alert = NSAlert()
                 alert.messageText = "Quilla is still writing notes"
                 alert.informativeText = "\(status.pipelineLine ?? "A meeting is being processed"). "
-                    + "Quit when it is done, or quit now and Quilla picks the meeting up the next time it opens "
-                    + "(a summary that was being written may have to be made again)."
+                    + "Your recording is saved. If you quit now, the summary may be missing when you return."
                 alert.addButton(withTitle: "Quit When Done")
                 alert.addButton(withTitle: "Quit Now")
                 alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
                 let choice = alert.runModal()
                 // The notes may have been finished while the question was up.
                 let busy = transcription.isProcessing || pendingTasks > 0
@@ -569,6 +570,7 @@ final class AppController {
         nextSpaceCheck = .now
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
+        LiveSignals.shared.recordOnly = newSession.policy == .recordOnly
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
@@ -608,6 +610,7 @@ final class AppController {
         microphoneMeter.update(peak: session.mic.level.take())
         systemMeter.update(peak: session.system.level.take())
         menuBar.showLevels(microphone: microphoneMeter.value, system: systemMeter.value)
+        (LiveSignals.shared.microphone, LiveSignals.shared.system) = (microphoneMeter.value, systemMeter.value)
     }
 
     /// Bring one meeting forward in the library, as a notification click asks.
@@ -768,6 +771,9 @@ final class AppController {
             countdown = seconds
             if !silenceWarned {
                 silenceWarned = true
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: "Recording stops in one minute. Choose Keep Recording to continue.",
+                                                .priority: NSAccessibilityPriorityLevel.high.rawValue])
                 Notify.send(title: "Recording stops in one minute",
                             body: "There has been no sound for four minutes. Choose Keep Recording to carry on.",
                             category: Self.silenceCategory)
@@ -786,6 +792,7 @@ final class AppController {
         menuBar.setBlinking(state != .speaking)
         status.quiet = state != .speaking
         status.stopsIn = countdown
+        LiveSignals.shared.stopsIn = countdown
         library.live?.quiet = state != .speaking
     }
 
@@ -793,7 +800,7 @@ final class AppController {
     private func keepRecording() {
         guard session != nil else { return }
         silence.kept = true
-        (status.stopsIn, silenceWarned) = (nil, false)
+        (status.stopsIn, silenceWarned, LiveSignals.shared.stopsIn) = (nil, false, nil)
     }
 
     private func stopSession() {
@@ -815,6 +822,7 @@ final class AppController {
         levelTimer = nil
         (microphoneMeter, systemMeter) = (LevelMeter(), LevelMeter())
         menuBar.showLevels(microphone: 0, system: 0)
+        LiveSignals.shared.reset()
         menuBar.setBlinking(false)
         (status.stream, status.quiet, status.stopsIn) = (nil, false, nil)
         status.phase = saved ? .finishing : .idle
