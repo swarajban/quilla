@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum MicError: Error {
-    case denied, unavailable, interrupted
+    case denied, unavailable, interrupted, routeChanged
 }
 
 @MainActor
@@ -421,6 +421,7 @@ final class Recorder {
         switch error {
         case MicError.denied: "Microphone access is off. Allow it in iPhone Settings."
         case MicError.interrupted: "Recording interrupted. Check your microphone and continue when ready."
+        case MicError.routeChanged: "Audio input changed. Check your microphone and continue recording when ready."
         case is MicError: "Recording couldn’t start. Check your microphone."
         case TranscriptionError.configuration: "xAI transcription couldn’t start. Check your xAI key in Settings."
         case TranscriptionError.timeout: "Transcription timed out. The last words may be missing."

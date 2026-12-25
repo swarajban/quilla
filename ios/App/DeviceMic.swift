@@ -29,11 +29,15 @@ final class DeviceMic: Microphone {
             try engine.start()
             for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification,
                          Notification.Name.AVAudioEngineConfigurationChange] {
+                let configurationChange = name == .AVAudioEngineConfigurationChange
                 let observer = NotificationCenter.default.addObserver(
-                    forName: name, object: nil, queue: .main
-                ) { [weak self] _ in
+                    forName: name, object: configurationChange ? engine : nil, queue: .main
+                ) { [weak self] notification in
+                    if notification.name == AVAudioSession.interruptionNotification,
+                       let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                       type == AVAudioSession.InterruptionType.ended.rawValue { return }
                     Task { @MainActor in
-                        if self?.engine != nil { onFailure(MicError.interrupted) }
+                        if self?.engine != nil { onFailure(configurationChange ? MicError.routeChanged : MicError.interrupted) }
                     }
                 }
                 observers.append(observer)

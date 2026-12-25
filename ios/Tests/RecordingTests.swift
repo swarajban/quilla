@@ -410,6 +410,25 @@ private let done = event(#"{"type":"transcript.done","duration":2,"text":"","wor
     #expect(recorder.phase == .idle && recorder.inputLevel == 0)
 }
 
+@Test @MainActor func routeChangeRequiresExplicitResumeAndIgnoresStaleCallback() async throws {
+    let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let mic = MockMic()
+    let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .live }
+    let oldCallback = try #require(mic.failure)
+    oldCallback(MicError.routeChanged)
+    try await until { recorder.phase == .idle }
+    #expect(recorder.notice?.contains("input changed") == true && mic.starts == 1)
+    recorder.start { MockStream() }
+    try await until { recorder.phase == .live }
+    oldCallback(MicError.routeChanged)
+    #expect(recorder.phase == .live && mic.starts == 2)
+    recorder.stop()
+    try await until { recorder.phase == .idle }
+}
+
 @Test @MainActor func cancelAndRejectedHandshakeNeverStartMicOrExposeProviderErrors() async throws {
     let store = DraftStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.directory) }
