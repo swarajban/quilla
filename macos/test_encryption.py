@@ -67,8 +67,26 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("- Sources import Security in 1 file(s): Access.swift", lines)
         self.assertIn("- ITSAppUsesNonExemptEncryption in Info.plist: not set", lines)
 
+    def test_reads_the_flat_layout_of_an_iphone_app(self):
+        phone = self.root / "Phone.app"
+        phone.mkdir()
+        self.main = phone / "Quilla"
+        self.main.write_bytes(bytes.fromhex("cffaedfe") + b"synthetic executable")
+        (phone / "Assets.car").write_bytes(b"assets")
+        (phone / "Info.plist").write_bytes(plistlib.dumps(
+            {"CFBundleExecutable": "Quilla", "CFBundleIdentifier": "com.example.phone",
+             "CFBundleShortVersionString": "1.0", "CFBundleVersion": "4"}, fmt=plistlib.FMT_BINARY))
+        self.app = phone
+        self.assertEqual(self.inventory()[0],
+                         f"Encryption inventory for com.example.phone 1.0 (4), {self.main.stat().st_size} bytes")
+        (phone / "Frameworks").mkdir()
+        (phone / "Frameworks/Helper.dylib").write_bytes(bytes.fromhex("cffaedfe"))
+        with self.assertRaisesRegex(SystemExit, "Embedded code.*Frameworks/Helper.dylib"):
+            self.inventory()
+
     def test_checked_in_plists_set_no_export_compliance_key(self):
-        for plist in (SOURCE / "Info.plist", SOURCE.parent / "Sources/quill/Info.plist"):
+        for plist in (SOURCE / "Info.plist", SOURCE.parent / "Sources/quill/Info.plist",
+                      SOURCE.parent / "ios/App/Info.plist"):
             self.assertNotIn("ITSAppUsesNonExemptEncryption", plistlib.loads(plist.read_bytes()), plist)
 
     def test_new_encryption_calls_change_the_surface(self):
@@ -142,6 +160,9 @@ class InventoryTests(unittest.TestCase):
         with patch("builtins.print"):
             found = encryption.sources([SOURCE.parent / "Sources/quill"])
         self.assertEqual(found, {"Security": ["MacAccess.swift"]})
+        with patch("builtins.print"):
+            found = encryption.sources([SOURCE.parent / "ios/App", SOURCE.parent / "ios/Core"])
+        self.assertEqual(found, {"Security": ["Keychain.swift"]})
 
     @unittest.skipUnless(sys.platform == "darwin", "requires Apple clang, otool and nm")
     def test_real_binaries_are_read_with_apple_tools(self):

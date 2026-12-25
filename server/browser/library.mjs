@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t, firstTranscript = transcript) {
+async function fixture(t, firstTranscript = transcript, firstDetails = {}, device = {}) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -47,12 +47,15 @@ async function fixture(t, firstTranscript = transcript) {
       startedAt: new Date(Date.UTC(2026, 9, 14, 15 - 3 * i, 30)).toISOString(),
       durationMs: (38 - i) * 60000, source: i % 2 ? "ios" : "mac",
       summary: i === 1 ? null : summary, transcript: i ? transcript : firstTranscript,
+      ...(i ? {} : firstDetails),
     });
   }
-  const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ timezoneId: "UTC", reducedMotion: "reduce" });
-  page.setDefaultTimeout(4000);
+  const context = await chromium.launchPersistentContext("", {
+    executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", timezoneId: "UTC", reducedMotion: "reduce", ...device,
+  });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.name));
   page.on("console", message => {
@@ -67,6 +70,25 @@ async function fixture(t, firstTranscript = transcript) {
 }
 
 if (process.env.BENCH) {
+  test("open a private link on a delayed connection", async t => {
+    const page = await fixture(t);
+    await page.click("#results a");
+    await page.waitForURL(/#/);
+    for (const path of ["list", "read"]) {
+      await page.route(`**/owner/${path}`, async route => {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        await route.continue();
+      });
+    }
+    const times = [];
+    for (let i = 0; i < 7; i++) {
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector("article").hidden);
+      times.push(await page.evaluate(() => Math.round(performance.now())));
+    }
+    t.diagnostic(`Navigation to visible article (ms): ${times.join(", ")}; median ${times.sort((a, b) => a - b)[3]}`);
+  });
+
   for (const count of [5000, 15000]) {
     test(`open ${count} turns`, async t => {
       const text = Array.from({ length: count }, (_, i) =>
@@ -99,6 +121,44 @@ async function render(page, name) {
     if (process.env.RENDERS) await page.screenshot({ path: `${process.env.RENDERS}/${name}-${colorScheme}.png` });
   }
 }
+
+test("home-screen metadata starts at the library, not the current meeting, and uses no offline storage", async t => {
+  const page = await fixture(t);
+  const client = await page.context().newCDPSession(page);
+  await client.send("Page.enable");
+  async function checkManifest() {
+    const { data, errors } = await client.send("Page.getAppManifest");
+    assert.deepEqual(errors, []);
+    const installability = await client.send("Page.getInstallabilityErrors");
+    assert.deepEqual(installability.installabilityErrors, []);
+    const manifest = JSON.parse(data);
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.id, "/");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.name, "Quilla");
+    const apple = await page.locator("link[rel=apple-touch-icon]").getAttribute("href");
+    const icons = [{ src: apple, sizes: "180x180" }, ...manifest.icons];
+    for (const { src, sizes } of icons) {
+      const img = await page.request.get(new URL(src, page.url()).href);
+      assert.equal(img.headers()["content-type"], "image/png");
+      const png = await img.body();
+      assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes);
+    }
+    assert.deepEqual(await page.evaluate(async () => [
+      (await navigator.serviceWorker.getRegistrations()).length, (await caches.keys()).length,
+      localStorage.length, sessionStorage.length,
+    ]), [0, 0, 0, 0]);
+  }
+  await page.click("#results a");
+  await page.waitForURL(/#/);
+  await checkManifest();
+  await page.click("footer button");
+  await page.waitForSelector("#key");
+  await checkManifest();
+  await render(page, "login");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await render(page, "login-phone");
+});
 
 test("desktop: keyboard search, pagination, matching transcript and retry", async t => {
   const page = await fixture(t);
@@ -151,6 +211,140 @@ test("keyboard activation enters the reader, including reopening the active row"
   }
 });
 
+test("links open independently of the list and survive list retries and resizing", async t => {
+  const page = await fixture(t);
+  await page.locator("#results a").nth(2).click();
+  await page.waitForURL(/#/);
+  await page.locator("h1", { hasText: titles[2] }).waitFor();
+  const list = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/owner/list", async route => {
+    await list.promise;
+    await route.abort();
+  }, { times: 1 });
+  await page.route("**/owner/read", async route => {
+    reads++;
+    await read.promise;
+    await route.continue();
+  });
+  await page.reload();
+  await page.waitForSelector('#reader[aria-busy="true"]');
+  await render(page, "opening");
+  read.resolve();
+  await page.waitForSelector("#notes");
+  assert.equal(await page.textContent("h1"), titles[2]);
+  await page.click("#transcript");
+  list.resolve();
+  await page.click("#retry-list");
+  await page.waitForSelector('#results [aria-current="true"]');
+  assert.equal(await page.textContent('#results [aria-current="true"] strong'), titles[2]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector(".back");
+  await render(page, "resized");
+  assert.equal(await page.isVisible("#words"), true);
+  assert.equal(reads, 1);
+});
+
+test("search overload honors Retry-After and defers only the latest query", async t => {
+  const page = await fixture(t);
+  const sent = [];
+  let busy;
+  await page.route("**/owner/list", route => {
+    sent.push(route.request().postDataJSON().query);
+    if (sent.length > 1) return route.continue();
+    busy = performance.now();
+    return route.fulfill({ status: 503, headers: { "Retry-After": "1" } });
+  });
+  await page.fill("#query", "paper");
+  await page.getByText("Library busy. Try again shortly.").waitFor();
+  await page.click("#retry-list");
+  await page.fill("#query", "walkthrough");
+  await page.waitForSelector("#results a");
+  assert.ok(performance.now() - busy >= 950);
+  assert.deepEqual(sent, ["paper", "walkthrough"]);
+  assert.equal(await page.textContent("#results strong"), titles[3]);
+});
+
+test("a link to a removed meeting explains the missing copy and keeps the library reachable", async t => {
+  const page = await fixture(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${page.url()}#${randomUUID()}`);
+  await page.getByText("This meeting is no longer in your library.").waitFor();
+  assert.equal(await page.isVisible("#retry-read"), false);
+  await page.click(".back");
+  await page.waitForSelector("#results a");
+});
+
+test("find phrases locally across transcript parts, wrap and clear without changing the library query", async t => {
+  const lines = Array.from({ length: 550 }, (_, i) =>
+    `[${Math.floor(i / 60)}:${String(i % 60).padStart(2, "0")}] Studio: We have a few more proofs to check.`);
+  lines[41] = "[0:41] Studio: Shall we try the linen cover on this proof?";
+  lines[447] = "[7:27] Me: The Linen Cover looks best with a narrow spine.";
+  lines[448] = "[7:28] Studio: Right, the binding sits flat that way.";
+  const page = await fixture(t, lines.join("\n"));
+  await page.fill("#query", "linen");
+  await page.waitForSelector("#notes mark");
+  const opened = page.waitForResponse(response => response.url().endsWith("/owner/read"));
+  await page.click("#results a");
+  await page.waitForURL(/#/);
+  await opened;
+  await page.click("#transcript");
+  await page.waitForSelector(".passages");
+  const requests = [];
+  page.on("request", request => requests.push(request.method()));
+  const find = page.getByRole("searchbox", { name: "Find in transcript" });
+  await find.fill("linen cover");
+  await page.getByText("1 / 2", { exact: true }).waitFor();
+  await find.press("Enter");
+  await page.getByText("2 / 2", { exact: true }).waitFor();
+  assert.equal(await page.textContent(".passages mark.active"), "Linen Cover");
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await find.press("Shift+Enter");
+  await page.getByRole("button", { name: "Previous match" }).click();
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find-phone");
+  await page.getByRole("button", { name: "Next match" }).click();
+  assert.equal(await page.textContent(".parts span"), "1 / 3");
+  await find.fill("Studio");
+  await find.press("Enter");
+  await page.waitForSelector(".turn strong mark.active");
+  await find.fill("no/such-term");
+  await page.getByText("No matches", { exact: true }).waitFor();
+  await find.press("Escape");
+  assert.equal(await find.inputValue(), "");
+  assert.equal(await page.inputValue("#query"), "linen");
+  assert.deepEqual(requests, []);
+});
+
+test("short result previews and the opened reader both show late hits", async t => {
+  const text = `[0:03] Me: A new collection.\n${"[0:12] Studio: Collection. ".repeat(510)}\n[9:56] Me: Confirm the bindery reservation.`;
+  const page = await fixture(t, text, {
+    summary: `## Collection direction\n\n${"The first print run is on hold. ".repeat(10)}Review the **terracotta** cover at noon.`,
+  });
+  await page.fill("#query", "terracotta");
+  await page.waitForSelector("#results p mark");
+  const visible = await page.locator("#results p").first().evaluate(node => {
+    const match = node.querySelector("mark").getBoundingClientRect();
+    const preview = node.getBoundingClientRect();
+    return match.top >= preview.top && match.bottom <= preview.bottom + 1;
+  });
+  assert.ok(visible);
+  assert.doesNotMatch(await page.textContent("#results p"), /##|\*\*/);
+  await render(page, "snippet");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await render(page, "snippet-phone");
+  await page.fill("#query", "collection bindery");
+  await page.waitForSelector("#results a");
+  await page.click("#results a");
+  await page.waitForSelector("#words mark");
+  const hit = page.locator("#words mark", { hasText: "bindery" });
+  assert.ok((await hit.boundingBox()).y < 780);
+  assert.equal(await page.locator("#words mark").count(), 501);
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -166,6 +360,91 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("touch layouts expose one main landmark, named actions and result counts across rotation", async t => {
+  const page = await fixture(t, transcript, {}, {
+    isMobile: true, hasTouch: true, deviceScaleFactor: 2, viewport: { width: 320, height: 568 },
+  });
+  const main = page.getByRole("main");
+  assert.equal(await main.getAttribute("aria-label"), "Meeting library");
+  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Meeting library");
+  assert.equal(await page.textContent("#result-count"), "25 meetings shown. More available.");
+  await render(page, "touch-list");
+  await page.tap("#results a");
+  await page.waitForSelector("#notes");
+  assert.equal(await main.getAttribute("aria-label"), "Meeting reader");
+  await page.getByRole("button", { name: "Copy summary" }).waitFor();
+  await page.tap("#transcript");
+  const copy = page.getByRole("button", { name: "Copy transcript" });
+  assert.ok((await copy.boundingBox()).width >= 44);
+  await render(page, "touch-reader");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole("complementary", { name: "Meeting library" }).waitFor();
+  assert.equal(await main.count(), 1);
+  assert.equal(await page.locator("#query").evaluate(input => getComputedStyle(input).fontSize), "16px");
+  assert.equal(await page.isVisible("kbd"), false);
+  assert.ok((await page.locator(".turn p").first().boundingBox()).y < 350);
+  await render(page, "landscape");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.tap(".back");
+  await page.tap("#more");
+  await page.locator("#result-count", { hasText: "30 meetings shown" }).waitFor();
+  assert.equal(await main.getAttribute("aria-label"), "Meeting library");
+  await page.route("**/assets/library.css", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}\nhtml { text-size-adjust: 200%; }` });
+  });
+  await page.reload();
+  await page.waitForSelector("#results a");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "32px");
+  await render(page, "touch-large");
+});
+
+test("read and copy only uploaded actions and notes, independently of the summary", async t => {
+  const page = await fixture(t, transcript, {
+    actionItems: [
+      { text: "Send the revised proof to the printer.", owner: "You", due: "Thursday" },
+      { text: "Bring both paper samples to the studio.", owner: "Studio", due: "Friday" },
+      { text: "Confirm the foldout dimensions." },
+    ],
+    notes: "Look at the linen stock again. <!-- 0:05 -->\nCheck the margin on page 16.",
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details");
+  await page.getByText("Copy action items").click();
+  await page.getByText("Action items copied").waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /printer\. \(You · Due Thursday\)/);
+  await page.getByText("Copy notes").click();
+  await page.getByText("Notes copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Look at the linen stock again.\nCheck the margin on page 16.");
+  await page.click("#copy");
+  await page.getByText("Summary copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), summary);
+  await page.reload();
+  await page.waitForSelector("#notes");
+  await page.click("#results a");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector("#notes");
+  await page.locator("summary", { hasText: "Action items" }).click();
+  await page.getByText("Notes", { exact: true }).click();
+  await render(page, "details-phone");
+  await page.click(".back");
+  await page.locator("#results a").nth(1).click();
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#meeting-details details").count(), 0);
+});
+
+test("details without a summary or transcript are visible and treated as text", async t => {
+  const page = await fixture(t, "", {
+    summary: null, notes: "<img src='/invalid'>", actionItems: [{ text: "<b>Proof</b>", owner: "<svg>" }],
+  });
+  await page.waitForSelector("#meeting-details p");
+  assert.equal(await page.locator("#meeting-details details[open]").count(), 2);
+  assert.equal(await page.locator("#meeting-details img, #meeting-details b, #meeting-details svg").count(), 0);
+  assert.equal(await page.textContent("#meeting-details p"), "<img src='/invalid'>");
 });
 
 test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
