@@ -9,3 +9,5 @@ CHROME="$(command -v chromium)" node --test browser/library.mjs
 Optional: set `RENDERS` to a screenshot output directory. The tests use an ephemeral localhost server, synthetic SQLite meetings in memory and a disposable browser profile. No production credentials or external services are used. Playwright is test-only and not part of the deployed dependencies.
 
 Set `BENCH=1` to measure seven cold transcript switches at 5,000 and 15,000 synthetic turns. This measures synchronous click through forced layout, excluding download, JSON parsing and paint. Each sample reloads the page first.
+
+The same flag also measures seven navigations to an authenticated meeting link with a synthetic 250 ms delay before each list and read request. The reported time ends when the article is unhidden, not when the next frame is painted.
