@@ -236,6 +236,47 @@ test("a link to a removed meeting explains the missing copy and keeps the librar
   await page.waitForSelector("#results a");
 });
 
+test("find phrases locally across transcript parts, wrap and clear without changing the library query", async t => {
+  const lines = Array.from({ length: 550 }, (_, i) =>
+    `[${Math.floor(i / 60)}:${String(i % 60).padStart(2, "0")}] Studio: We have a few more proofs to check.`);
+  lines[41] = "[0:41] Studio: Shall we try the linen cover on this proof?";
+  lines[447] = "[7:27] Me: The Linen Cover looks best with a narrow spine.";
+  lines[448] = "[7:28] Studio: Right, the binding sits flat that way.";
+  const page = await fixture(t, lines.join("\n"));
+  await page.fill("#query", "linen");
+  await page.waitForSelector("#notes mark");
+  await page.click("#results a");
+  await page.waitForURL(/#/);
+  await page.click("#transcript");
+  await page.waitForSelector(".passages");
+  const requests = [];
+  page.on("request", request => requests.push(request.method()));
+  const find = page.getByRole("searchbox", { name: "Find in transcript" });
+  await find.fill("linen cover");
+  await page.getByText("1 / 2", { exact: true }).waitFor();
+  await find.press("Enter");
+  await page.getByText("2 / 2", { exact: true }).waitFor();
+  assert.equal(await page.textContent(".passages mark.active"), "Linen Cover");
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await find.press("Shift+Enter");
+  await page.getByRole("button", { name: "Previous match" }).click();
+  assert.equal(await page.textContent(".parts span"), "3 / 3");
+  await render(page, "find-phone");
+  await page.getByRole("button", { name: "Next match" }).click();
+  assert.equal(await page.textContent(".parts span"), "1 / 3");
+  await find.fill("Studio");
+  await find.press("Enter");
+  await page.waitForSelector(".turn strong mark.active");
+  await find.fill("no/such-term");
+  await page.getByText("No matches", { exact: true }).waitFor();
+  await find.press("Escape");
+  assert.equal(await find.inputValue(), "");
+  assert.equal(await page.inputValue("#query"), "linen");
+  assert.deepEqual(requests, []);
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });
