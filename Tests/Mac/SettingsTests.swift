@@ -374,6 +374,47 @@ private final class SettingsFixture {
         #expect(SettingsSections.all.allSatisfy { $0.id != id })
     }
 
+    @MainActor @Test func diagnosticsLeadToTheFix() async throws {
+        let fixture = try SettingsFixture()
+        let editor = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
+        let vault = fixture.vault
+        editor.diagnostics.gather = {
+            var facts = DiagnosticFacts()
+            facts.recordings = DiagnosticFacts.Folder(path: "/Recordings", usable: true)
+            facts.microphone = .denied
+            facts.read(ConfigSnapshot(state: .ready(["library": ["enabled": true]])), environment: [:], store: vault)
+            return facts
+        }
+        editor.diagnostics.usage = { (DiagnosticFacts.Storage(meetings: 3, bytes: 2_000_000), nil) }
+        await editor.diagnostics.refresh()
+        let diagnostics = try #require(editor.diagnostics.current)
+        #expect(diagnostics.needsAttention == 4)
+        let fixes = diagnostics.sections.flatMap(\.rows).compactMap(\.fix)
+        #expect(fixes.count == 5)
+        var opened: [String] = []
+        editor.openURL = { opened.append($0.absoluteString) }
+        for fix in fixes {
+            editor.pane = .diagnostics
+            editor.open(fix)
+            if case .pane(let title) = fix {
+                #expect(editor.pane == SettingsPane(rawValue: title) && editor.pane != .diagnostics)
+            } else {
+                #expect(editor.pane == .diagnostics)
+            }
+        }
+        #expect(opened == ["x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+                           "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+        editor.open(.notifications)
+        #expect(opened.last == "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
+        defer { pasteboard.releaseGlobally() }
+        editor.diagnostics.copy(to: pasteboard)
+        #expect(editor.diagnostics.copied)
+        let report = try #require(pasteboard.string(forType: .string))
+        #expect(report.hasPrefix("Quilla diagnostics\n") && report.contains("3 meetings"))
+        #expect(DiagnosticsView.verdict(0).contains("in place") && DiagnosticsView.verdict(2).hasPrefix("2 things"))
+    }
+
     @MainActor @Test func nativeSettings() async throws {
         guard let path = ProcessInfo.processInfo.environment["QUILL_SETTINGS_RENDER_DIR"] else { return }
         let directory = URL(fileURLWithPath: path)
@@ -391,6 +432,22 @@ private final class SettingsFixture {
         let delegate = MacApplication(library: library, background: true)
         delegate.installMenus()
         let editor = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
+        let vault = fixture.vault
+        editor.diagnostics.gather = {
+            var facts = DiagnosticFacts()
+            facts.version = "1.0"
+            facts.build = "42"
+            facts.system = "macOS 15.5"
+            facts.home = "/Users/example"
+            facts.microphone = .allowed
+            facts.notifications = .denied
+            facts.recordings = DiagnosticFacts.Folder(path: "/Users/example/Recordings", usable: true)
+            facts.notes = DiagnosticFacts.Folder(path: "/Users/example/Documents/Notes", usable: true)
+            let json: [String: Any] = ["api_keys": ["xai": "synthetic"], "summary": ["provider": "anthropic"]]
+            facts.read(ConfigSnapshot(state: .ready(json)), environment: [:], store: vault)
+            return facts
+        }
+        editor.diagnostics.usage = { (DiagnosticFacts.Storage(meetings: 128, bytes: 6_400_000_000), nil) }
         let settings = SettingsWindow(rootOverride: false)
         settings.readMic = { nil }
         settings.setMic = { _ in Issue.record("Unexpected microphone write") }
@@ -400,17 +457,22 @@ private final class SettingsFixture {
         #expect(app.sendAction(try #require(item.action), to: item.target, from: item))
         let window = try #require(settings.window)
         let view = try #require(window.contentView)
-        for pane in SettingsPane.allCases {
-            editor.pane = pane
-            window.appearance = NSAppearance(named: [.recording, .summary, .sync].contains(pane) ? .darkAqua : .aqua)
+        func render(_ name: String, dark: Bool) async throws {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             try await Task.sleep(for: .milliseconds(200))
             view.layoutSubtreeIfNeeded()
             view.displayIfNeeded()
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: directory.appendingPathComponent("\(pane).png"))
+            try png.write(to: directory.appendingPathComponent("\(name).png"))
         }
+        for pane in SettingsPane.allCases {
+            editor.pane = pane
+            try await render("\(pane)", dark: [.recording, .summary, .sync].contains(pane))
+            if [.diagnostics, .about].contains(pane) { try await render("\(pane)-dark", dark: true) }
+        }
+        #expect(editor.diagnostics.current?.needsAttention == 1)
         editor.draft.voice = true
         editor.save()
         #expect(editor.error == SettingsError.busy.rawValue)
