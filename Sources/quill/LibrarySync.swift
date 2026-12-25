@@ -46,11 +46,43 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 actor LibrarySync {
+    /// Told when an upload becomes outstanding and when it no longer is, so
+    /// whoever owns this worker can retry after a relaunch without scanning
+    /// the recordings folder.
+    struct Tracking: Sendable {
+        var pending: @Sendable (URL) -> Void = { _ in }
+        var settled: @Sendable (URL) -> Void = { _ in }
+        /// The title the app shows for this meeting when it differs from the
+        /// one recorded at the start (a rename, a calendar or generated
+        /// title). Nil keeps the recorded title.
+        var title: @Sendable (URL) -> String? = { _ in nil }
+    }
+
+    /// What to do after one attempt, from its HTTP status (nil: no response).
+    enum Outcome: Equatable {
+        case done, retry, stop
+
+        init(status: Int?) {
+            switch status {
+            case .some(200..<300): self = .done
+            // Offline, timeouts, rate limits and server trouble pass.
+            case nil, .some(408), .some(429), .some(500...): self = .retry
+            // A rejected token or request will be rejected again: sending the
+            // whole meeting every few minutes helps nobody.
+            default: self = .stop
+            }
+        }
+    }
+
     private struct Receipt: Codable {
         enum State: String, Codable { case pending, synced, empty }
         let revision: UUID
         var state: State
         var failure: String?
+        /// A rename still to be sent for a meeting that is already uploaded.
+        var title: String?
+
+        var outstanding: Bool { state == .pending || (state == .synced && title != nil) }
 
         static func read(_ dir: URL) -> Self? {
             let file = dir.appendingPathComponent("library-sync.json")
@@ -78,15 +110,26 @@ actor LibrarySync {
         didSet { active.withLock { $0 = draining } }
     }
     private var retries: [URL: Task<Void, Never>] = [:]
+    private var attempts: [URL: Int] = [:]
     private let retryDelay: Duration
+    private let tracking: Tracking
+    static let longestRetryDelay = Duration.seconds(1800)
+
+    /// The wait before retry number `attempt` (0 first): doubles from `base`
+    /// and stops growing at half an hour.
+    static func delay(base: Duration, attempt: Int) -> Duration {
+        min(base * (1 << min(max(attempt, 0), 10)), max(base, longestRetryDelay))
+    }
 
     init(
         config: @escaping @Sendable () -> LibraryConfig = Config.library,
-        retryDelay: Duration = .seconds(300),
+        retryDelay: Duration = .seconds(30),
+        tracking: Tracking = Tracking(),
         send: @escaping @Sendable (URLRequest) async throws -> Int = LibrarySync.upload
     ) {
         self.config = config
         self.retryDelay = retryDelay
+        self.tracking = tracking
         self.send = send
     }
 
@@ -116,6 +159,7 @@ actor LibrarySync {
                 pending += 1
                 if receipt.failure != nil { failed += 1 }
             }
+            if receipt.state == .synced, receipt.title != nil { pending += 1 }
         }
         var report = "library: \(synced) synced, \(pending) pending"
         if failed > 0 { report += " (\(failed) failed; see library-sync.json in the recording folder)" }
@@ -126,7 +170,26 @@ actor LibrarySync {
         guard LibraryMeeting.resuming(in: dir, config: config()) != nil else { return }
         queue.removeAll { $0 == dir }
         retries.removeValue(forKey: dir)?.cancel()
+        attempts[dir] = nil
         Receipt(revision: UUID(), state: .pending).write(dir)
+        tracking.pending(dir)
+    }
+
+    /// The user renamed this meeting. Only the title is sent, and only for a
+    /// meeting whose upload already succeeded to the destination still
+    /// configured: a rename never enrolls or uploads a meeting. One that is
+    /// still waiting to upload simply carries its current title when it goes.
+    func rename(_ dir: URL, to title: String) {
+        let title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+        guard !title.isEmpty, CaptureMarker.state(in: dir) == .clear,
+              LibraryMeeting.resuming(in: dir, config: config()) != nil,
+              var receipt = Receipt.read(dir), receipt.state == .synced else { return }
+        receipt.title = title
+        receipt.failure = nil
+        receipt.write(dir)
+        attempts[dir] = nil
+        tracking.pending(dir)
+        enqueue(dir)
     }
 
     func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
@@ -142,6 +205,7 @@ actor LibrarySync {
             } else {
                 try? FileManager.default.removeItem(at: dir.appendingPathComponent("library-sync.json"))
             }
+            if previous?.state != .pending { tracking.settled(dir) }
             throw error
         }
         publishing.insert(dir.path)
@@ -153,7 +217,12 @@ actor LibrarySync {
         enqueue(dir)
     }
 
+    /// Retry uploads left outstanding by an earlier run. `entries` are the
+    /// meetings the caller knows it started; nothing else is looked at.
     func resumePending(_ entries: [URL]) {
+        for dir in entries where Receipt.read(dir)?.outstanding != true {
+            tracking.settled(dir)
+        }
         guard config().destination != nil else { return }
         for dir in entries where FileManager.default.fileExists(
             atPath: dir.appendingPathComponent("transcript.json").path
@@ -163,7 +232,7 @@ actor LibrarySync {
     }
 
     func enqueue(_ dir: URL, revision: UUID? = nil) {
-        guard !publishing.contains(dir.path), let receipt = Receipt.read(dir), receipt.state == .pending,
+        guard !publishing.contains(dir.path), let receipt = Receipt.read(dir), receipt.outstanding,
               revision == nil || revision == receipt.revision, !queue.contains(dir) else { return }
         retries.removeValue(forKey: dir)?.cancel()
         queue.append(dir)
@@ -175,7 +244,7 @@ actor LibrarySync {
     private func drain() async {
         while !queue.isEmpty {
             let dir = queue.removeFirst()
-            guard CaptureMarker.state(in: dir) == .clear, var receipt = Receipt.read(dir), receipt.state == .pending,
+            guard CaptureMarker.state(in: dir) == .clear, var receipt = Receipt.read(dir), receipt.outstanding,
                   case .enabled(let baseURL, let token) = config() else { continue }
             let request: URLRequest
             do {
@@ -183,12 +252,18 @@ actor LibrarySync {
                 guard metadata.transcription_policy != "recordOnly",
                       let meeting = metadata.library, meeting.destination == baseURL,
                       !publishing.contains(dir.path) else { continue }
+                if receipt.state == .synced, let title = receipt.title {
+                    await sendRename(title, of: meeting, token: token, in: dir, receipt: receipt)
+                    continue
+                }
                 let transcript = try Transcript.read(dir)
                 guard transcript.recordingRevision == metadata.recordingRevision else { continue }
-                guard let prepared = try Self.request(dir, metadata, meeting, token, transcript) else {
+                let title = tracking.title(dir) ?? meeting.title
+                guard let prepared = try Self.request(dir, metadata, meeting, token, transcript, title: title) else {
                     receipt.state = .empty
                     receipt.failure = nil
                     receipt.write(dir)
+                    tracking.settled(dir)
                     continue
                 }
                 request = prepared
@@ -199,30 +274,75 @@ actor LibrarySync {
 
             let status = try? await send(request)
             guard Receipt.read(dir)?.revision == receipt.revision else { continue }
-            if let status, (200..<300).contains(status) {
+            let outcome = Outcome(status: status)
+            if outcome == .done {
                 receipt.state = .synced
                 receipt.failure = nil
                 receipt.write(dir)
+                attempts[dir] = nil
+                tracking.settled(dir)
             } else {
-                failed(dir, receipt, status.map { "HTTP \($0)" } ?? "network error")
+                failed(dir, receipt, status.map { "HTTP \($0)" } ?? "network error", retry: outcome == .retry)
             }
         }
         draining = false
     }
 
-    private func failed(_ dir: URL, _ receipt: Receipt, _ reason: String) {
+    /// Send a pending rename. A server without the endpoint answers 404: the
+    /// rename is dropped rather than replaced by a full upload.
+    private func sendRename(_ title: String, of meeting: LibraryMeeting, token: String, in dir: URL, receipt: Receipt) async {
+        guard let request = try? Self.rename(meeting, token, title) else { return }
+        let status = try? await send(request)
+        guard var current = Receipt.read(dir), current.revision == receipt.revision, current.state == .synced else { return }
+        guard current.title == title else {
+            // Renamed again while this one was in flight.
+            if !queue.contains(dir) { queue.append(dir) }
+            return
+        }
+        let outcome = Outcome(status: status)
+        if outcome == .done || status == 404 {
+            current.title = nil
+            current.failure = nil
+            current.write(dir)
+            attempts[dir] = nil
+            tracking.settled(dir)
+        } else {
+            failed(dir, current, status.map { "HTTP \($0)" } ?? "network error", retry: outcome == .retry)
+        }
+    }
+
+    private func failed(_ dir: URL, _ receipt: Receipt, _ reason: String, retry: Bool = true) {
         var pending = receipt
         pending.failure = reason
         pending.write(dir)
-        FileHandle.standardError.write(Data("library: \(reason); retrying in 5 minutes\n".utf8))
-        retries[dir] = Task { [weak self, retryDelay] in
-            do { try await Task.sleep(for: retryDelay) } catch { return }
+        guard retry else {
+            attempts[dir] = nil
+            FileHandle.standardError.write(Data("library: \(reason); not retrying until Quilla restarts or settings change\n".utf8))
+            return
+        }
+        let attempt = attempts[dir, default: 0]
+        attempts[dir] = attempt + 1
+        let delay = Self.delay(base: retryDelay, attempt: attempt)
+        FileHandle.standardError.write(Data("library: \(reason); retrying in \(delay.components.seconds)s\n".utf8))
+        retries[dir] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
             await self?.enqueue(dir, revision: receipt.revision)
         }
     }
 
+    private static func rename(_ meeting: LibraryMeeting, _ token: String, _ title: String) throws -> URLRequest {
+        let url = meeting.destination.appendingPathComponent("api/meetings/\(meeting.id.uuidString.lowercased())")
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["title": title])
+        return request
+    }
+
     private static func request(
-        _ dir: URL, _ metadata: Metadata, _ meeting: LibraryMeeting, _ token: String, _ transcript: Transcript
+        _ dir: URL, _ metadata: Metadata, _ meeting: LibraryMeeting, _ token: String, _ transcript: Transcript,
+        title: String
     ) throws -> URLRequest? {
         let file = dir.appendingPathComponent("transcript.json")
         guard transcript.segments.contains(where: {
@@ -241,7 +361,7 @@ actor LibrarySync {
         let (duration, overflow) = max(0, metadata.duration_seconds).multipliedReportingOverflow(by: 1000)
         guard !overflow else { throw CocoaError(.fileReadCorruptFile) }
         let body: [String: Any] = [
-            "title": meeting.title,
+            "title": String(title.prefix(500)),
             "startedAt": ISO8601DateFormatter().string(from: metadata.started),
             "durationMs": duration,
             "source": "mac",

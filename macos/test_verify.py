@@ -64,6 +64,20 @@ class VerifyTests(unittest.TestCase):
         requirement = f'=anchor apple generic and certificate leaf[subject.OU] = "{TEAM}"'
         self.assertEqual(self.verify(), [("codesign", "--verify", "-R", requirement, self.app)])
 
+    def test_calendar_needs_usage_description_and_sandbox_access(self):
+        key = "NSCalendarsFullAccessUsageDescription"
+        local = Path(__file__).parent.parent / "Sources/quill/Info.plist"
+        self.assertTrue(plistlib.loads(local.read_bytes())[key].strip())
+        del self.rights["com.apple.security.personal-information.calendars"]
+        with self.assertRaisesRegex(SystemExit, "Missing entitlement: .*calendars"):
+            self.verify(rehearsal=True)
+        plist = self.app / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        del info[key]
+        plist.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(SystemExit, key):
+            self.verify(rehearsal=True)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires Apple codesign")
     def test_export_requirement_parses_but_rejects_ad_hoc_signature(self):
         self.provision()

@@ -5,11 +5,18 @@ import Synchronization
 /// Post-recording pipeline: a serial queue of session folders to transcribe.
 /// mic.caf → "me", system.caf → "them"; each track's segments are shifted by
 /// its start offset, merged by timestamp, and written as transcript.json
-/// (canonical) plus transcript.md (readable). The filesystem is the queue —
-/// `resumePending()` rescans at launch, so a crash or quit mid-transcription
-/// just retries on next run. Failures append to the session's transcribe.log
-/// and never block later jobs.
+/// (canonical) plus transcript.md (readable). Work this install started is
+/// listed in `WorkLedger`; `resumePending()` finishes exactly that list at
+/// launch, so a crash or quit mid-transcription retries on next run while
+/// every other folder in the archive is left alone. Failures append to the
+/// session's transcribe.log and never block later jobs.
 actor TranscriptionCoordinator {
+    /// Which engine the configuration asks for and how one is built.
+    struct Engines: Sendable {
+        var policy: @Sendable () -> TranscriptionPolicy = { .current }
+        var make: @Sendable (TranscriptionPolicy) -> TranscriptionEngine? = TranscriptionCoordinator.engine
+    }
+
     enum Status: Sendable {
         case idle
         case transcribing(session: String, queued: Int)
@@ -29,16 +36,19 @@ actor TranscriptionCoordinator {
     private let notesDir: @Sendable () -> URL?
     private let summaryDestination: @Sendable () -> SummaryDestination
     private let generateSummary: @Sendable (SummaryRequest) async throws -> Summarizer.Output
+    private let engines: Engines
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
-    init(library: LibrarySync = LibrarySync(),
+    init(library: LibrarySync = LibrarySync(tracking: .ledger),
          notesDir: @escaping @Sendable () -> URL? = Config.notesDir,
          summaryDestination: @escaping @Sendable () -> SummaryDestination = Config.summaryDestination,
+         engines: Engines = Engines(),
          generateSummary: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) {
         self.library = library
         self.notesDir = notesDir
         self.summaryDestination = summaryDestination
+        self.engines = engines
         self.generateSummary = generateSummary
     }
 
@@ -46,49 +56,99 @@ actor TranscriptionCoordinator {
         statusHandler = handler
     }
 
+    /// The user renamed a meeting: pass the displayed title to the library
+    /// if, and only if, that meeting is already uploaded there.
+    func titleChanged(_ dir: URL, to title: String) async {
+        guard !EngineAccess.browseOnly else { return }
+        await library.rename(dir, to: title)
+    }
+
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try await library.saveMeetSpeakers(edits, in: dir)
     }
 
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
-        guard CaptureMarker.state(in: sessionDir) == .clear else { return }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: sessionDir) == .clear else { return }
         guard policy != .recordOnly else {
+            WorkLedger.finish(.transcript, for: sessionDir)
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
             runHook(for: sessionDir)
             return
         }
-        guard !queue.contains(sessionDir) else { return }
-        queue.append(sessionDir)
+        start(sessionDir)
+    }
+
+    /// The single entry point for acting on an existing meeting because the
+    /// user asked. Whether its audio may go to the configured engine is
+    /// `MeetingPolicy`'s decision: a pinned meeting only to its own engine, an
+    /// unpinned one only after the person confirmed (`MeetingPolicy.grant`).
+    /// `.transcribe` (also the retry after a failure) is the only way a
+    /// meeting this install did not record reaches a transcription engine.
+    /// Throws the state that rules the action out.
+    func request(_ action: MeetingWork.Action, for dir: URL) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
+        switch action {
+        case .transcribe:
+            let state = MeetingWork.state(of: dir, policy: engines.policy())
+            guard state == .untranscribed(nil) else { throw MeetingWork.Refused(state: state) }
+            start(dir)
+        }
+    }
+
+    private func start(_ dir: URL) {
+        WorkLedger.begin(.transcript, for: dir, revision: (try? SessionMeta.read(from: dir))?.revision)
+        guard !queue.contains(dir) else { return }
+        queue.append(dir)
         drainIfIdle()
     }
 
-    /// Scan the recordings root for sessions that finished (meta.json exists)
-    /// but were never transcribed. Folder names sort chronologically, so
-    /// oldest-first is a name sort.
+    /// Finish what this install left outstanding in `root`: transcripts for
+    /// its own recordings and explicit requests, their notes mirrors and their
+    /// library uploads. The recordings folder itself is never enumerated, so
+    /// meetings from an older version or another Mac are not read, written,
+    /// transcribed, mirrored or uploaded here. Oldest first by folder name.
     func resumePending(root: URL) async {
-        let policy = TranscriptionPolicy.current
-        guard policy != .recordOnly || Config.library().destination != nil else { return }
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil
-        ) else { return }
-        await library.resumePending(entries)
+        guard !EngineAccess.browseOnly else { return }
+        let policy = engines.policy()
+        let work = WorkLedger.entries(in: root).sorted { $0.folder < $1.folder }
+        guard !work.isEmpty else { return }
+        func dir(_ entry: WorkLedger.Entry) -> URL { root.appendingPathComponent(entry.folder, isDirectory: true) }
+        await library.resumePending(work.filter { $0.steps.contains(.sync) }.map(dir))
         guard policy != .recordOnly else { return }
 
-        let pending = Self.pending(entries, policy: policy)
-        for dir in pending where !queue.contains(dir) {
-            queue.append(dir)
+        var resumed = 0
+        for entry in work where entry.steps.contains(.transcript) {
+            let dir = dir(entry)
+            guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+                WorkLedger.finish(.transcript, for: dir)
+                continue
+            }
+            guard CaptureMarker.state(in: dir) == .clear else { continue }
+            guard let meta = try? SessionMeta.read(from: dir), meta.revision == entry.revision,
+                  meta.policy != .recordOnly else {
+                WorkLedger.finish(.transcript, for: dir)
+                continue
+            }
+            if meta.isPublished(in: dir) {
+                if mirrorNotes(from: dir, revision: meta.revision) { WorkLedger.finish(.transcript, for: dir) }
+            } else if MeetingPolicy.decide(.audio, for: dir, provider: policy.rawValue).isAllowed, !queue.contains(dir) {
+                // Pinned to the engine configured now, or an unpinned meeting
+                // the person already confirmed for it. Never anything else.
+                queue.append(dir)
+                resumed += 1
+            }
         }
-        if !pending.isEmpty {
-            FileHandle.standardError.write(Data(
-                "resuming \(pending.count) untranscribed session(s)\n".utf8
-            ))
+        if resumed > 0 {
+            FileHandle.standardError.write(Data("resuming \(resumed) untranscribed session(s)\n".utf8))
         }
-        backfillNotes(in: root, entries: entries)
         drainIfIdle()
     }
 
+    /// Which of `entries` could be transcribed under `policy`. A property of
+    /// each folder only; being eligible never queues anything by itself.
     static func pending(_ entries: [URL], policy: TranscriptionPolicy) -> [URL] {
         entries.filter {
             guard CaptureMarker.state(in: $0) == .clear,
@@ -97,26 +157,13 @@ actor TranscriptionCoordinator {
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// Notes mirroring only ever runs inside `transcribe()`, which skips
-    /// sessions that already have a transcript — so a one-off `syncNotes`
-    /// failure (volume offline, crash mid-copy) would otherwise lose the vault
-    /// copy forever. On relaunch, re-mirror any completed session whose vault
-    /// summary is missing. Sessions without a summary (disabled/failed) have
-    /// nothing to mirror. Cheap because the copy is idempotent.
-    private func backfillNotes(in root: URL, entries: [URL]) {
-        guard let notesRoot = notesDir() else { return }
-        let fm = FileManager.default
-        for dir in entries {
-            let session = dir.lastPathComponent
-            guard fm.fileExists(atPath: dir.appendingPathComponent("summary.md").path),
-                  CaptureMarker.state(in: dir) == .clear,
-                  let meta = try? SessionMeta.read(from: dir), meta.isPublished(in: dir) else {
-                continue
-            }
-            let summaryMirror = notesRoot.appendingPathComponent("quill-summary-\(session).md")
-            guard !fm.fileExists(atPath: summaryMirror.path) else { continue }
-            syncNotes(from: dir, revision: meta.revision, notesRoot: notesRoot)
-        }
+    /// Copy a published meeting's summary into the notes folder. Runs after
+    /// publication, and again at launch for a meeting whose transcript step is
+    /// still listed: that is one whose copy failed last time (volume offline,
+    /// crash mid-copy). False only when the copy should be tried again.
+    private func mirrorNotes(from dir: URL, revision: UUID?, prior: String? = nil) -> Bool {
+        guard let notesRoot = notesDir() else { return true }
+        return syncNotes(from: dir, revision: revision, notesRoot: notesRoot, prior: prior)
     }
 
     // MARK: -
@@ -135,7 +182,7 @@ actor TranscriptionCoordinator {
             defer { publish(.finished(session: dir.lastPathComponent, failed: failed)) }
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
-                guard try await transcribe(dir) else { continue }
+                guard try await transcribe(dir, policy: engines.policy()) else { continue }
                 notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
                 runHook(for: dir)
             } catch {
@@ -159,7 +206,7 @@ actor TranscriptionCoordinator {
 
     func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
-        guard CaptureMarker.state(in: dir) == .clear else { return false }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         guard policy.permits(meta.policy), !meta.isPublished(in: dir) else { return false }
         let engine: TranscriptionEngine
@@ -179,8 +226,8 @@ actor TranscriptionCoordinator {
         }
         await library.finishPublication(dir)
         guard meta.isCurrent(in: dir) else { return false }
-        if let notes = notesDir() {
-            syncNotes(from: dir, revision: meta.revision, notesRoot: notes, prior: prior)
+        if mirrorNotes(from: dir, revision: meta.revision, prior: prior) {
+            WorkLedger.finish(.transcript, for: dir)
         }
         return true
     }
@@ -201,6 +248,7 @@ actor TranscriptionCoordinator {
         let completed = Set(previous?.completedFiles ?? (previous == nil ? [] : meta.legacyFiles))
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
+        var fresh = [Transcript.Segment]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -217,9 +265,12 @@ actor TranscriptionCoordinator {
             // One bad track (empty, truncated) shouldn't cost us the other's
             // transcript — log it and keep going.
             let segments: [TranscriptSegment]
+            // A stream that ran to its end covers the whole track, words or
+            // not: a silent side (the system track of an in-person meeting)
+            // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
                meta.revision == nil || entry.finished,
-               !entry.words.isEmpty || !entry.gaps.isEmpty {
+               entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
                 var trackSegments = Segmentizer.segments(from: entry.words)
@@ -257,7 +308,7 @@ actor TranscriptionCoordinator {
                 }
             }
             let offset = TimeInterval(track.offsetMs) / 1000
-            merged += segments.map {
+            fresh += segments.map {
                 let voice = remote ? labels.number(for: $0.voice) : nil
                 return Transcript.Segment(
                     speaker: remote ? Transcript.remote(voice) : track.speaker,
@@ -268,6 +319,13 @@ actor TranscriptionCoordinator {
             }
         }
         guard !failed else { throw Incomplete.tracks }
+        // Only what was transcribed just now is tidied; turns published by an
+        // earlier leg stay exactly as they are.
+        let cleaned = TranscriptCleanup.apply(fresh)
+        if cleaned.echoes > 0 {
+            log(dir, "marked \(cleaned.echoes) microphone segment(s) as probably repeating the other side (speaker bleed); nothing was removed")
+        }
+        merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }
 
         return Transcript(
@@ -316,23 +374,26 @@ actor TranscriptionCoordinator {
         if let engine, engine.name == policy.rawValue { return engine }
         await engine?.release()
         self.engine = nil
-        let engine: TranscriptionEngine
+        guard let engine = engines.make(policy) else { throw CancellationError() }
+        try await engine.prepare()
+        self.engine = engine
+        return engine
+    }
+
+    static func engine(for policy: TranscriptionPolicy) -> TranscriptionEngine? {
         switch policy {
         case .xai:
-            engine = XAISttEngine()
+            return XAISttEngine()
         case .parakeet:
             if !Config.transcriptionKeyTerms().isEmpty {
                 FileHandle.standardError.write(Data(
                     "note: transcription.key_terms ignored — Parakeet cannot accept vocabulary hints\n".utf8
                 ))
             }
-            engine = ParakeetEngine()
+            return ParakeetEngine()
         case .recordOnly:
-            throw CancellationError()
+            return nil
         }
-        try await engine.prepare()
-        self.engine = engine
-        return engine
     }
 
     /// Optional, best-effort: ask the configured LLM to summarize the just-
@@ -358,31 +419,33 @@ actor TranscriptionCoordinator {
         return prior.summary
     }
 
-    private func syncNotes(from dir: URL, revision: UUID?, notesRoot: URL, prior: String? = nil) {
-        guard let summary = Transcript.currentSummary(in: dir, revision: revision) else { return }
+    private func syncNotes(from dir: URL, revision: UUID?, notesRoot: URL, prior: String? = nil) -> Bool {
+        guard let summary = Transcript.currentSummary(in: dir, revision: revision) else { return true }
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: notesRoot, withIntermediateDirectories: true)
         } catch {
             log(dir, "notes dir create failed: \(error)")
-            return
+            return false
         }
         let session = dir.lastPathComponent
         let dst = notesRoot.appendingPathComponent("quill-summary-\(session).md")
         do {
             if fm.fileExists(atPath: dst.path) {
                 let contents = try Data(contentsOf: dst)
-                if contents == Data(summary.utf8) { return }
+                if contents == Data(summary.utf8) { return true }
                 guard let prior, contents == Data(prior.utf8) else {
                     log(dir, "existing notes differ from the prior generated summary; leaving them unchanged")
-                    return
+                    return true
                 }
                 try Data(summary.utf8).write(to: dst, options: .atomic)
             } else {
                 try Data(summary.utf8).write(to: dst, options: .withoutOverwriting)
             }
+            return true
         } catch {
             log(dir, "notes summary.md copy failed: \(error)")
+            return false
         }
     }
 
