@@ -13,7 +13,7 @@ struct LiveStatus: Equatable, Sendable {
     init(stream: String?, quiet: Bool, stopsIn: Int? = nil, recordOnly: Bool = false) {
         let later = "Audio is still recording. Anything missed is filled in after you stop."
         if recordOnly {
-            (text, detail, tone) = ("Recording audio only", "Transcription is off. Your notes stay on this Mac.", .steady)
+            (text, detail, tone) = ("Recording audio only", "Transcription is off. You can still take notes.", .steady)
         } else if let stopsIn {
             (text, detail, tone) = ("Stopping in \(RecorderStatus.clock(stopsIn))", "There has been no sound for a while.", .attention)
         } else if quiet {
