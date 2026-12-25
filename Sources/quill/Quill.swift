@@ -258,7 +258,9 @@ final class AppController {
         start.show(in: root) { [weak self] options in
             guard let self, self.isIdle, NSApp.modalWindow == nil else { return }
             let name = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            InputDevices.selectedUID = options.mic
+            // Only a choice made in the panel replaces the saved microphone, so
+            // one picked from the status menu meanwhile is not undone.
+            if options.mic != options.openedWithMic { InputDevices.selectedUID = options.mic }
             RecordingStart.separatesMeetSpeakers = options.meet
             self.startSession(name: name.isEmpty ? nil : name, meet: options.meet, template: options.template)
         }

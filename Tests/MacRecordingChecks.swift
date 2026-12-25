@@ -113,6 +113,11 @@ final class MacRecordingChecks {
             // Act at a person's pace: the menu that opened the panel is still
             // finishing its highlight, and the panel has only just been shown.
             try await Task.sleep(for: .milliseconds(600))
+            print("\(route): before acting, panel key=\(panel.isKeyWindow) app active=\(NSApp.isActive) "
+                + "key window=\(NSApp.keyWindow?.identifier?.rawValue ?? NSApp.keyWindow?.title ?? "none")")
+            if route == .enter || route == .escape {
+                precondition(panel.isKeyWindow, "\(route): the panel lost the keyboard")
+            }
             switch route {
             case .enter:
                 key(36, "\r", in: panel)
@@ -134,14 +139,14 @@ final class MacRecordingChecks {
             default:
                 click(panel, x: panel.frame.width - 85, y: 40)
             }
-            // A synthetic click can be swallowed while a menu is still closing.
-            // One repeat is allowed and reported, so it cannot pass unnoticed.
-            for _ in 0..<25 where !panels.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
-            if !panels.isEmpty, route != .enter, route != .escape {
-                print("\(route): SECOND CLICK NEEDED")
-                click(panel, x: panel.frame.width - (route == .cancel ? 190 : 85), y: 40)
+            for _ in 0..<40 where !panels.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+            if !panels.isEmpty {
+                print("\(route): STILL OPEN. panel key=\(panel.isKeyWindow) app active=\(NSApp.isActive) "
+                    + "key window=\(NSApp.keyWindow?.identifier?.rawValue ?? NSApp.keyWindow?.title ?? "none") "
+                    + "first responder=\(String(describing: panel.firstResponder)) mouse=\(NSEvent.mouseLocation) "
+                    + "panel frame=\(panel.frame) modal=\(NSApp.modalWindow != nil)")
+                fatalError("\(route): panel did not close")
             }
-            try await waitFor("\(route): panel did not close") { panels.isEmpty }
             try await Task.sleep(for: .milliseconds(200))
             precondition(!library.starting && library.live == nil)
             if route == .cancel || route == .escape {
