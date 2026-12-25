@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 import encryption
+import notes
 import verify
 from verify import check
 
@@ -88,6 +89,8 @@ def exported(environment):
         verify.verify(apps[0], build, BUNDLE, rehearsal=False)
         encryption.inventory(apps[0], [])
     print(f"Verified Apple's App Store export of {environment.get('CI_COMMIT', 'this commit')} as build {build}.")
+    written = notes.write(environment, verify.VERSION)
+    print(f"Wrote {len(written)} characters of tester notes." if written else "Tester notes were not written.")
 
 
 if __name__ == "__main__":

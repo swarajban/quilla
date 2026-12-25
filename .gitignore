@@ -6,3 +6,4 @@
 *.mobileprovision
 *.xcarchive/
 *.ipa
+macos/TestFlight/

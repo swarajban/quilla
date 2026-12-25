@@ -59,7 +59,7 @@ jobs:
           echo "App checks: $app. Distribution checks: $distribution."
       - name: Check Mac provisioning rules and Xcode Cloud hooks with synthetic profiles and installers
         if: steps.changes.outputs.distribution == 'true'
-        run: python3 -B -m unittest -v macos.test_verify macos.test_cloud macos.test_encryption
+        run: python3 -B -m unittest -v macos.test_verify macos.test_cloud macos.test_encryption macos.test_notes
       - name: Check local app replacement with synthetic bundles and ad hoc signatures
         if: steps.changes.outputs.app == 'true'
         run: python3 Tests/package_app.py -v

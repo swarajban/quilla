@@ -147,6 +147,7 @@ class ExportTests(unittest.TestCase):
         self.linked = b"Quilla:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
         self.imported = b"_SecItemAdd\n_kSecClass\n"
         self.installer = SIGNED
+        self.notes = "Synthetic notes"
         self.inspected = []
 
     def identify(self):
@@ -173,13 +174,18 @@ class ExportTests(unittest.TestCase):
     def exported(self):
         signature = subprocess.CompletedProcess([], 0, stdout=self.installer, stderr="")
         with patch.object(verify, "output", side_effect=self.output), patch("builtins.print") as printed, \
-                patch.object(cloud.subprocess, "run", return_value=signature):
+                patch.object(cloud.subprocess, "run", return_value=signature), \
+                patch.object(cloud.notes, "write", return_value=self.notes) as self.noted:
             cloud.exported(self.environment)
         return [" ".join(map(str, call.args)) for call in printed.call_args_list]
 
     def test_verifies_the_one_app_inside_the_signed_installer(self):
         lines = self.exported()
-        self.assertEqual(lines[-1], f"Verified Apple's App Store export of {'0' * 40} as build 1.")
+        self.assertEqual(lines[-2:], [f"Verified Apple's App Store export of {'0' * 40} as build 1.",
+                                      "Wrote 15 characters of tester notes."])
+        self.noted.assert_called_once_with(self.environment, verify.VERSION)
+        self.notes = None
+        self.assertEqual(self.exported()[-1], "Tester notes were not written.")
         self.assertIn("- Operating-system security calls (2): _SecItemAdd, _kSecClass", lines)
         self.assertIn("- No sources were scanned.", lines)
         self.assertIn("  Quilla.pkg (9 bytes)", lines)
@@ -261,6 +267,7 @@ class ExportTests(unittest.TestCase):
         self.imported += b"_CCCrypt\n"
         with self.assertRaisesRegex(SystemExit, "surface changed.*_CCCrypt"):
             self.exported()
+        self.noted.assert_not_called()
         self.imported = b""
         self.linked += b"\t@rpath/libcrypto.3.dylib (compatibility version 3.0.0, current version 3.0.0)\n"
         with self.assertRaisesRegex(SystemExit, "outside the operating system"):
@@ -279,7 +286,7 @@ class ExportTests(unittest.TestCase):
                        check=True, capture_output=True)
         with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "signature check failed"):
             cloud.exported(self.environment)
-        with patch("builtins.print"), patch.object(cloud, "installer"), \
+        with patch("builtins.print"), patch.object(cloud, "installer"), patch.object(cloud.notes, "write"), \
                 self.assertRaisesRegex(SystemExit, "Missing recorder dependency"):
             cloud.exported(self.environment)
 
