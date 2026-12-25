@@ -141,8 +141,9 @@ struct SettingsView: View {
                     Button("Save Changes", action: editor.save).buttonStyle(.borderedProminent).pointingHand()
                         .tint(Color.clay).keyboardShortcut("s").disabled(editor.draft == doc.initial)
                 }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 15)
-            }.background(Color.paper.ignoresSafeArea())
+            }
         }
+        .background(Color.paper.ignoresSafeArea())
         .foregroundStyle(Color.type).tint(Color.rust)
         .toggleStyle(.switch).textFieldStyle(.roundedBorder)
     }
@@ -277,7 +278,7 @@ struct SettingsView: View {
                 hint("Apple voice processing can lower playback volume. Leave it off for headphones.")
                 Divider()
                 toggle("Detect meetings", $editor.draft.detection)
-                hint("Blink the menu bar icon when another app uses the mic for 30 seconds. Restart to apply.")
+                hint("When another app uses the microphone for 30 seconds, the menu bar icon blinks. Quilla never starts recording by itself. Restart to apply.")
             }
             group("Storage") {
                 folder("Recordings", key: "recordings_dir", path: $editor.draft.recordings,
@@ -285,7 +286,7 @@ struct SettingsView: View {
                 if editor.rootOverride { hint("The --out option overrides this folder for this launch.") }
                 folder("Copy summaries to", key: "notes_dir", path: $editor.draft.notes, placeholder: "No additional copy")
                 hint(doc.sandboxed ? "Choose grants access after restart. No files move." : "Restart to switch recording folders. Files stay in place.")
-                hint("At launch, unfinished meetings can be sent to providers, pending syncs retried and missing notes copied.")
+                hint("At launch Quilla can resume its own unfinished work. Choosing an existing folder doesn’t start transcription, summaries, sync or notes copies for its history.")
             }
         }
     }
@@ -294,7 +295,7 @@ struct SettingsView: View {
         Group {
             group("Speech to text") {
                 toggle("Transcribe meetings", $editor.draft.transcribe)
-                hint("New record-only meetings stay untranscribed. Older unfinished recordings without a policy can be processed at launch.")
+                hint("When this is off, new meetings are recorded only. Turning it back on won’t transcribe those recordings.")
                 Picker("Engine", selection: $editor.draft.engine) {
                     Text("xAI · Cloud").tag("xai")
                     Text("Parakeet · On device").tag("parakeet")
@@ -411,7 +412,8 @@ struct SettingsView: View {
                 }
             }
             group("Privacy & permissions") {
-                hint("Manage microphone and system audio access in System Settings → Privacy & Security. Restart Quilla after fixing startup checks.")
+                hint("Diagnostics shows what Quilla is allowed to do, what is missing, and where to change it in System Settings.")
+                Button("Open Diagnostics") { editor.pane = .diagnostics }.pointingHand()
             }
         }
     }
