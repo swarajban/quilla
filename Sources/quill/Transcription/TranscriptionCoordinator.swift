@@ -276,7 +276,7 @@ actor TranscriptionCoordinator {
             // not: a silent side (the system track of an in-person meeting)
             // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
-               meta.revision == nil || entry.finished,
+               (meta.revision == nil && !meta.recovered) || entry.finished,
                entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
@@ -577,6 +577,7 @@ struct SessionMeta {
 
     let tracks: [Track]
     let snapshot: Data
+    let recovered: Bool
     let meet: Bool
     let policy: TranscriptionPolicy?
     let summary: SummaryDestination
@@ -651,7 +652,8 @@ struct SessionMeta {
         let summary = (json["summary_destination"] as? String).flatMap(SummaryDestination.init(rawValue:))
         let revision = (json["recordingRevision"] as? String).flatMap(UUID.init(uuidString:))
         guard json["recordingRevision"] == nil || revision != nil else { throw MetaError.unreadable(url) }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true,
+        return SessionMeta(tracks: tracks, snapshot: data, recovered: json["recovered"] as? Bool == true,
+                           meet: json["google_meet"] as? Bool == true,
                            policy: policy, summary: summary ?? .disabled, revision: revision,
                            emptyTracks: Set(json["empty_tracks"] as? [String] ?? []),
                            legacyFiles: json["legacy_files"] as? [String] ?? [])
