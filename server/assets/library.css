@@ -79,7 +79,7 @@ dialog::backdrop { background: #16120e66; }
 dialog h2 { font: 550 29px/1.2 var(--serif); letter-spacing: -.03em; }
 dialog label { display: block; margin-top: 16px; font-size: 14px; font-weight: 550; }
 dialog :is(select, input) {
-  display: block; background: var(--linen); border: 1px solid var(--line); border-radius: 8px;
+  display: block; background: var(--linen); border: 1px solid var(--field-edge); border-radius: 8px;
   width: 100%; min-width: 0; min-height: 44px; margin-top: 6px; padding-inline: 10px; font-size: 16px; font-weight: 400;
 }
 .dialog-actions { margin-top: 24px; font-size: 15px; }
@@ -203,7 +203,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
 .login main { margin: auto; width: min(100%, 350px); }
 .login h1 { margin: 55px 0 24px; font-size: 38px; }
 .login label, .login [role=alert] { font-size: 14px; }
-.login button, .login input { border: 1px solid var(--line); width: 100%; border-radius: 9px; margin: 8px 0; padding: 12px; background: var(--paper); }
+.login button, .login input { border: 1px solid var(--field-edge); width: 100%; border-radius: 9px; margin: 8px 0; padding: 12px; background: var(--paper); }
 .login button { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .login button:hover:not(:disabled) { background: var(--active-ink); color: var(--on-accent); }
 .login [role=alert] { color: var(--accent); min-height: 24px; }
