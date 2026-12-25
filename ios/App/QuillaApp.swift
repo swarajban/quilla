@@ -175,7 +175,7 @@ struct HomeView: View {
                         Text("Ask everyone first. Wait for Recording before locking. Audio streams to xAI. Only 30 seconds stay in memory for reconnects. No audio files are saved.")
                             .foregroundStyle(.secondary)
                         PrimaryAction(title: "Record meeting", icon: "mic.fill") {
-                            let title = "Meeting · " + Date.now.formatted(date: .abbreviated, time: .shortened)
+                            let title = "Meeting · " + Date.now.meetingLabel
                             let recorder = Recorder(meeting: Meeting(title: title), store: store, mic: DeviceMic())
                             current = recorder
                             recorder.begin()
@@ -234,7 +234,7 @@ struct HomeView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(draft.title.isEmpty ? "Untitled meeting" : draft.title)
                                     .font(.headline).foregroundStyle(.primary)
-                                Text(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                Text(draft.startedAt.meetingLabel)
                                     .font(.subheadline).foregroundStyle(.secondary)
                                 Text("\(Meeting.clock(draft.durationMs))  ·  \(draft.syncPending == true ? "Sync pending" : draft.interrupted ? "Interrupted" : "Not synced")")
                                     .font(.subheadline).foregroundStyle(.secondary)
