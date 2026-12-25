@@ -470,8 +470,8 @@ private final class SettingsFixture {
         }
         for pane in SettingsPane.allCases {
             editor.pane = pane
-            try await render("\(pane)", dark: [.recording, .summary, .sync].contains(pane))
-            if [.diagnostics, .about].contains(pane) { try await render("\(pane)-dark", dark: true) }
+            try await render("settings-\(pane)-light", dark: false)
+            try await render("settings-\(pane)-dark", dark: true)
         }
         #expect(editor.diagnostics.current?.needsAttention == 1)
         var answers = [false, true]
