@@ -133,6 +133,32 @@ test("title-only edits preserve details and owner-confirmed deletion clears the 
   assert.equal((await search("new")).length, 1);
 });
 
+test("concurrent file-backed HTTP searches signal overload with retry guidance and recover", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-queue-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const reader = token();
+  const { send, library } = await fixture(t, {
+    path: join(dir, "meetings.sqlite"), config: { LIBRARY_DEVICE_TOKENS: reader },
+  });
+  library.save(id, { ...meeting, transcript: "Synthetic words ".repeat(20_000) + "needle" });
+  const search = () => send("/api/list", bearer(reader), { query: "needle" });
+  const responses = await Promise.all(Array.from({ length: 12 }, search));
+  for (const res of responses) {
+    if (res.status === 200) assert.equal((await res.json()).meetings[0].id, id);
+    else {
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get("retry-after"), "1");
+      assert.equal(await res.text(), "Service Unavailable");
+    }
+  }
+  assert.equal((await search()).status, 200);
+  library.search = () => { throw Object.assign(new Error("internal detail"), { status: 503 }); };
+  const unavailable = await search();
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "1");
+  assert.equal(await unavailable.text(), "Service Unavailable");
+});
+
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {
   const reader = token();
   const { send, login } = await fixture(t, { config: { LIBRARY_DEVICE_TOKENS: reader } });

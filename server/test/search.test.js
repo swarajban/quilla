@@ -61,3 +61,32 @@ test("worker bounds outstanding work, preserves FIFO replies and accepts another
   assert.deepEqual(pages.map(page => page.meetings.length), [1, 0, 1, 0, 1, 0, 1, 0]);
   assert.equal((await library.search(args)).meetings.length, 1);
 });
+
+test("canonical prefix forms find decomposed non-Latin text without rewriting existing documents", async t => {
+  const library = fixture(t);
+  const id = randomUUID();
+  const item = { ...meeting, title: "майка".normalize("NFD"), summary: "καιρός".normalize("NFD"),
+    transcript: "각각".normalize("NFD") };
+  library.save(id, item);
+  for (const field of ["title", "summary", "transcript"]) {
+    for (const form of ["NFC", "NFD"]) {
+      const query = item[field].normalize(form);
+      const { meetings } = await library.search({ ...args, query });
+      assert.deepEqual(meetings.map(row => row.excerpt), [item[field]]);
+    }
+  }
+  assert.equal((await library.search({ ...args, query: "май καιρός 각각" })).meetings.length, 1);
+  assert.deepEqual({ ...library.get(id) }, { ...item, id });
+});
+
+test("SQLite-only word boundaries still return a well-formed preview", async t => {
+  const library = fixture(t);
+  const id = randomUUID();
+  for (const [transcript, query] of [["हिंदी बैठक", "दी"], ["ไทย ประชุม", "ม"], ["বাংলা", "ল"]]) {
+    library.save(id, { ...meeting, transcript: transcript.padEnd(499, " ") + "📌" });
+    const { meetings: [hit] } = await library.search({ ...args, query });
+    assert.equal(hit.excerpt.trim(), transcript);
+    assert.ok(hit.excerpt.isWellFormed());
+    assert.ok(hit.excerpt.length <= 500);
+  }
+});
