@@ -1,6 +1,7 @@
 import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
+import { setupMeetingActions } from "./meeting-actions.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -9,17 +10,22 @@ const input = $("#query");
 const wide = matchMedia("(min-width: 800px)");
 const date = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
-let current, nextOffset, lastDay, searchTimer, copyTimer, listing, reading;
+let current, nextOffset, lastDay, searchTimer, noticeTimer, listing, reading;
 let openFirst = false;
 let filters = {};
 
-async function load(path, data, signal) {
+async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
     method: "POST", signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
   if (response.status === 401) location.reload();
+  return response;
+}
+
+async function load(path, data, signal) {
+  const response = await post(path, data, signal);
   if (!response.ok) throw new Error("Library unavailable");
   return response.json();
 }
@@ -122,6 +128,12 @@ async function list(offset = 0) {
   }
 }
 
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("#link-status").textContent = message;
+  noticeTimer = setTimeout(() => $("#link-status").textContent = "", 3000);
+}
+
 async function copyText(text, confirmation) {
   const item = current;
   let message;
@@ -132,9 +144,7 @@ async function copyText(text, confirmation) {
     message = "Couldn’t copy to the clipboard";
   }
   if (item !== current) return;
-  clearTimeout(copyTimer);
-  $("#link-status").textContent = message;
-  copyTimer = setTimeout(() => $("#link-status").textContent = "", 2400);
+  notify(message);
 }
 
 function copyLink(anchor) {
@@ -145,8 +155,6 @@ function switchView(transcript, { target, match } = {}) {
   if (transcript && !$("#words").hasChildNodes()) {
     renderTranscript($("#words"), current, { target, match, highlight, copyLink });
   }
-  clearTimeout(copyTimer);
-  $("#link-status").textContent = "";
   $("#summary").setAttribute("aria-pressed", !transcript);
   $("#transcript").setAttribute("aria-pressed", transcript);
   $("#notes").hidden = transcript;
@@ -155,8 +163,7 @@ function switchView(transcript, { target, match } = {}) {
   reader.scrollTop = 0;
   const linked = transcript && $("#words .target");
   if (transcript && target && !linked) {
-    $("#link-status").textContent = "Linked passage not found";
-    copyTimer = setTimeout(() => $("#link-status").textContent = "", 3000);
+    notify("Linked passage not found");
   }
   const first = linked || $(transcript ? "#words mark" : "#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
@@ -165,6 +172,7 @@ function switchView(transcript, { target, match } = {}) {
 }
 
 async function select() {
+  actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
   const [selected, kind, line, timecode] = location.hash.slice(1).split("/");
@@ -224,6 +232,20 @@ setupFilters(value => {
   filters = value;
   refresh(0);
 });
+const actions = setupMeetingActions({
+  post, copyLink,
+  refresh() {
+    current = undefined;
+    $("h1").textContent = "";
+    $("#notes").replaceChildren();
+    $("#words").replaceChildren();
+    refresh(0);
+    $("#filters").focus();
+    notify("Synced copy deleted");
+  },
+});
+$("#meeting-options").onclick = () => actions.open(current,
+  `${$("#date").textContent} · ${$("#time").textContent} · ${$("#device").textContent}`);
 $("#retry-read").onclick = select;
 $("#more").onclick = () => list(nextOffset);
 $("#summary").onclick = () => switchView(false);

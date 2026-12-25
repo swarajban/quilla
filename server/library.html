@@ -21,6 +21,7 @@
     <symbol id="text" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h9"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
     <symbol id="filter-icon" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    <symbol id="options-icon" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
   </svg>
   <aside aria-label="Meeting library">
     <header>
@@ -68,13 +69,31 @@
       </div>
     </form>
   </dialog>
+  <dialog id="meeting-dialog" aria-labelledby="action-title" aria-describedby="action-meeting action-date">
+    <h2 id="action-title">Meeting options</h2>
+    <p id="action-meeting" dir="auto"></p>
+    <p id="action-date"></p>
+    <div id="options">
+      <button id="copy-link">Copy private link</button>
+      <button class="danger" id="remove">Delete synced copy…</button>
+    </div>
+    <p id="warning" hidden>This permanently removes the meeting from your web library and connected tools. It won’t delete local recordings or backups. A later upload can add it again.</p>
+    <p id="action-status" role="status"></p>
+    <div class="dialog-actions">
+      <button id="cancel-action" autofocus>Done</button>
+      <button id="confirm-delete" aria-describedby="action-meeting action-date warning" class="primary" hidden>Delete copy</button>
+    </div>
+  </dialog>
   <main id="reader" tabindex="-1">
     <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
     <p id="notice" role="status"></p>
     <button id="retry-read" hidden>Try again</button>
     <article hidden>
       <header>
-        <div id="date"></div>
+        <div class="meeting-heading">
+          <div id="date"></div>
+          <button id="meeting-options" aria-haspopup="dialog" aria-label="Meeting options" title="Meeting options"><svg><use href="#options-icon"/></svg></button>
+        </div>
         <h1></h1>
         <div id="details">
           <span id="time"></span>
@@ -87,10 +106,10 @@
         <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
         <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
       </div>
-      <p id="link-status" role="status"></p>
       <section id="notes" aria-label="Summary"></section>
       <section id="words" aria-label="Transcript"></section>
     </article>
   </main>
+  <p id="link-status" role="status"></p>
 </body>
 </html>
