@@ -101,3 +101,21 @@ private struct LoginFixture {
     try f.agent.install(binary: f.binary)
     #expect(try f.calls.suffix(4) == ["print", "bootout", "print", "bootstrap"])
 }
+
+@Test func releasedLockIsFreeWhileASpawnedChildStillHoldsItsDescriptor() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lock \(UUID())")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var lock = try RecorderLock(at: url)
+    #expect(lock != nil)
+    var target = stat()
+    let found = stat(url.path, &target)
+    #expect(found == 0)
+    let inherited = try #require((0..<min(getdtablesize(), 4096)).first { descriptor in
+        var info = stat()
+        return fstat(descriptor, &info) == 0 && info.st_dev == target.st_dev && info.st_ino == target.st_ino
+    }.map { dup($0) })
+    defer { close(inherited) }
+    #expect(try RecorderLock(at: url) == nil)
+    lock = nil
+    #expect(try RecorderLock(at: url) != nil)
+}

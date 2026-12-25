@@ -1,0 +1,39 @@
+name: Server
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/server.yml
+      - server/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install exactly the locked dependencies without running their scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check every source and test file parses
+        run: |
+          node --version
+          find src test -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Test the library server and MCP endpoint
+        run: npm test

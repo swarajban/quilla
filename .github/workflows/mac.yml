@@ -1,0 +1,198 @@
+name: Mac
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mac.yml
+      - Package.swift
+      - Package.resolved
+      - bin/**
+      - Sources/**
+      - Tests/**
+      - macos/**
+      - '!**.md'
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/mac.yml
+      - Package.swift
+      - Package.resolved
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# One job on purpose: hosted Macs are slow to arrive, so every pull request waits for one runner, not three.
+# The app steps run for package, source, test and packaging-script changes; the distribution steps run for
+# anything the native Mac project builds. A push to master only refreshes the dependency cache.
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Decide which checks this change needs
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          app=true distribution=true
+          if [[ -z "$PULL_REQUEST" ]]; then
+            distribution=false
+          elif gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty) | select(endswith(".md") | not)' \
+              > "$RUNNER_TEMP/changed"; then
+            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|bin/|Sources/|Tests/)' \
+              "$RUNNER_TEMP/changed" || app=false
+            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
+              "$RUNNER_TEMP/changed" || distribution=false
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
+          echo "App checks: $app. Distribution checks: $distribution."
+      - name: Check Mac provisioning rules with synthetic profiles
+        if: steps.changes.outputs.distribution == 'true'
+        run: python3 -B -m unittest -v macos.test_verify
+      - name: Check local app replacement with synthetic bundles and ad hoc signatures
+        if: steps.changes.outputs.app == 'true'
+        run: python3 Tests/package_app.py -v
+      - name: Test library sync
+        if: steps.changes.outputs.app == 'true'
+        run: |
+          swiftc -swift-version 6 Sources/quill/{Config,MacAccess,CaptureMarker,LibrarySync}.swift \
+            Sources/quill/Transcription/Transcript.swift Tests/LibrarySyncTests.swift \
+            -o "$RUNNER_TEMP/quill-library-tests"
+          "$RUNNER_TEMP/quill-library-tests"
+      - name: Identify the toolchain for the dependency cache
+        if: steps.changes.outputs.app == 'true'
+        id: toolchain
+        run: |
+          swift --version
+          echo "id=$( (swift --version; xcodebuild -version) 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Reuse compiled package dependencies
+        if: steps.changes.outputs.app == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - name: Build and smoke-test quill
+        if: steps.changes.outputs.app == 'true'
+        run: |
+          swift build --only-use-versions-from-resolved-file --product quill
+          .build/debug/quill --help
+          .build/debug/quill run --help | grep -F -- --background
+          plutil -lint Sources/quill/Info.plist
+          iconutil -c iconset bin/Quilla.icns -o "$RUNNER_TEMP/Quilla.iconset"
+      - name: Test Meet speakers and the native Mac library
+        if: steps.changes.outputs.app == 'true'
+        env:
+          QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
+        run: |
+          swift test --only-use-versions-from-resolved-file
+          test -s "$QUILL_RENDER_DIR/interrupted.png"
+      - name: Exercise native pointer tracking in an active Mac window
+        if: steps.changes.outputs.app == 'true'
+        timeout-minutes: 2
+        env:
+          QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
+          QUILL_POINTER_RUNNER: ${{ runner.environment }}
+        run: |
+          fluid=.build/checkouts/FluidAudio/Sources
+          swiftc -swift-version 6 -target "$(uname -m)-apple-macosx15.0" -parse-as-library \
+            -I .build/debug/Modules -I "$fluid/FastClusterWrapper/include" -I "$fluid/MachTaskSelfWrapper/include" \
+            Tests/Mac/LibraryFixtures.swift Tests/MacPointerChecks.swift \
+            -Xlinker -filelist -Xlinker .build/debug/quill.product/Objects.LinkFileList -lc++ \
+            -o "$RUNNER_TEMP/quill-pointer-check"
+          "$RUNNER_TEMP/quill-pointer-check"
+          test -s "$QUILL_RENDER_DIR/hover-transcript-light.png"
+          test -s "$QUILL_RENDER_DIR/hover-summary-dark.png"
+      - name: Exercise recording confirmation from the library and menus
+        if: steps.changes.outputs.app == 'true'
+        timeout-minutes: 3
+        env:
+          QUILL_RECORD_RUNNER: ${{ runner.environment }}
+        run: |
+          fluid=.build/checkouts/FluidAudio/Sources
+          swiftc -swift-version 6 -target "$(uname -m)-apple-macosx15.0" -parse-as-library \
+            -I .build/debug/Modules -I "$fluid/FastClusterWrapper/include" -I "$fluid/MachTaskSelfWrapper/include" \
+            Tests/MacRecordingChecks.swift \
+            -Xlinker -filelist -Xlinker .build/debug/quill.product/Objects.LinkFileList -lc++ \
+            -o "$RUNNER_TEMP/quill-record-check"
+          "$RUNNER_TEMP/quill-record-check"
+      - name: Test Settings in an isolated AppKit process
+        if: steps.changes.outputs.app == 'true'
+        env:
+          QUILL_SETTINGS_RENDER_DIR: ${{ runner.temp }}/mac-library
+        run: swift test --skip-build --filter SettingsTests.nativeSettings
+      - name: Verify Keychain persistence across processes on the disposable Mac
+        if: steps.changes.outputs.app == 'true'
+        timeout-minutes: 2
+        env:
+          QUILL_KEYCHAIN_RUNNER: ${{ runner.environment }}
+        run: |
+          swiftc -swift-version 6 Sources/quill/{Config,MacAccess,SettingsDocument,SettingsFile}.swift \
+            Tests/MacKeychainChecks.swift -o "$RUNNER_TEMP/quilla-keychain-check"
+          for action in create replace clear; do
+            "$RUNNER_TEMP/quilla-keychain-check" "$action"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.changes.outputs.app == 'true' }}
+        with:
+          name: mac-library
+          path: ${{ runner.temp }}/mac-library/*.png
+          if-no-files-found: error
+          retention-days: 3
+      - name: Discover and archive the checked-in Mac project without signing
+        if: steps.changes.outputs.distribution == 'true'
+        shell: bash
+        run: |
+          xcodebuild -version
+          project=macos/Quilla.xcodeproj
+          lock="$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          cmp Package.resolved "$lock"
+          team=$(plutil -extract teamID raw macos/ExportOptions.plist)
+          bundle=com.swarajban.quilla.ios
+          xcodebuild -project "$project" -onlyUsePackageVersionsFromResolvedFile \
+            -describeAllArchivableProducts -json | tr -d '\036' | tee "$RUNNER_TEMP/products.json"
+          jq -e --arg team "$team" --arg bundle "$bundle" 'any(.[]; .productType == "app" and
+            .destination.platformName == "macOS" and .team == $team and
+            .bundleIdentifier == $bundle and
+            (.containingSchemes | index("QuillaMac")) != null)' "$RUNNER_TEMP/products.json"
+          xcodebuild -project "$project" -scheme QuillaMac -configuration Release \
+            -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
+            -showBuildSettings -json | tr -d '\036' | jq -e '
+              .[] | select(.target == "QuillaMac") | .buildSettings |
+              {DEVELOPMENT_TEAM, CODE_SIGN_STYLE, PRODUCT_BUNDLE_IDENTIFIER}' | tee "$RUNNER_TEMP/settings.json"
+          jq -e --arg team "$team" --arg bundle "$bundle" '
+            .DEVELOPMENT_TEAM == $team and .CODE_SIGN_STYLE == "Automatic" and
+            .PRODUCT_BUNDLE_IDENTIFIER == $bundle' "$RUNNER_TEMP/settings.json"
+          archive="$RUNNER_TEMP/Direct.xcarchive"
+          xcodebuild -quiet -project "$project" -scheme QuillaMac \
+            -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
+            -derivedDataPath "$RUNNER_TEMP/DirectDerivedData" -archivePath "$archive" \
+            CODE_SIGNING_ALLOWED=NO archive
+          git diff --exit-code HEAD -- Package.resolved "$lock"
+          app="$archive/Products/Applications/Quilla.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$bundle"
+          test "$(plutil -extract DTPlatformName raw "$app/Contents/Info.plist")" = macosx
+          [[ ! -e "$app/Contents/embedded.provisionprofile" && ! -e "$app/Contents/_CodeSignature" ]]
+          lipo "$app/Contents/MacOS/Quilla" -verify_arch arm64
+      - name: Rehearse staged archive and installer layout with a synthetic bundle override
+        if: steps.changes.outputs.distribution == 'true'
+        run: |
+          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER" com.example.quilla
+          app="$RUNNER_TEMP/QuillaMac/rehearsal/Quilla.app"
+          "$app/Contents/MacOS/Quilla" run --help | grep -F -- --background
+          iconutil -c iconset "$app/Contents/Resources/Quilla.icns" -o "$RUNNER_TEMP/Rehearsal.iconset"
+          test -s "$RUNNER_TEMP/Rehearsal.iconset/icon_512x512@2x.png"
+          plutil -lint macos/ExportOptions.plist
+          test "$(plutil -extract destination raw macos/ExportOptions.plist)" = export
+          test "$(plutil -extract testFlightInternalTestingOnly raw macos/ExportOptions.plist)" = true
+          test "$(plutil -extract manageAppVersionAndBuildNumber raw macos/ExportOptions.plist)" = false
