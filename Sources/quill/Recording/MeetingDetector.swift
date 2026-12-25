@@ -44,7 +44,10 @@ struct MeetingDetector: Equatable, Sendable {
             return asked ? .withdraw : change
         }
         freeSince = nil
-        guard idle, !settled else { return change }
+        // A call that overlaps a recording is settled: stopping the recording
+        // while it goes on must not ask to record it.
+        if !idle { settled = true }
+        guard !settled else { return change }
         let since = busySince ?? now
         busySince = since
         guard now.timeIntervalSince(since) >= Self.sustain else { return change }

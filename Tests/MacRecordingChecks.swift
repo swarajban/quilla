@@ -109,8 +109,9 @@ final class MacRecordingChecks {
                 // real click on Record must start at once, with no start panel.
                 controller.askAboutMeeting("Zoom")
                 try await waitFor("prompt: not shown") { prompts.count == 1 }
+                try await Task.sleep(for: .milliseconds(600))
                 precondition(!prompts[0].isKeyWindow && window.isKeyWindow)
-                click(prompts[0], x: 81, y: 25)
+                click(prompts[0], x: 78, y: 23)
                 try await waitFor("prompt: no start attempt") { library.failure != nil }
                 precondition(prompts.isEmpty && panels.isEmpty && !library.starting && library.live == nil)
                 precondition(library.failure?.hasPrefix("Recording couldn’t start.") == true)

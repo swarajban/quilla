@@ -38,6 +38,15 @@ import Testing
     #expect(recording.observe(apps: ["Zoom"], idle: true, now: at(500)) == .none)
     #expect(recording.observe(apps: ["Zoom"], idle: true, now: at(900)) == .none)
 
+    // The recording began before the call was joined; stopping still does not ask.
+    var late = MeetingDetector()
+    _ = late.recordingStarted()
+    _ = late.observe(apps: [], idle: false, now: at(0))
+    #expect(late.observe(apps: [], idle: false, now: at(300)) == .none)
+    #expect(late.observe(apps: ["Zoom"], idle: false, now: at(600)) == .none)
+    #expect(late.observe(apps: ["Zoom"], idle: true, now: at(700)) == .none)
+    #expect(late.observe(apps: ["Zoom"], idle: true, now: at(800)) == .none)
+
     var answered = MeetingDetector()
     _ = answered.observe(apps: ["Zoom"], idle: true, now: at(0))
     #expect(answered.observe(apps: ["Zoom"], idle: true, now: at(30)) == .ask("Zoom"))
