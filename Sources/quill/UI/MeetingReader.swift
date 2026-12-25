@@ -36,10 +36,7 @@ struct MeetingReader: View {
                 if transcript {
                     transcriptView
                 } else if let document, !document.summary.isEmpty {
-                    ScrollView {
-                        Summary(markdown: document.summary)
-                            .padding(.top, 24).padding(.bottom, 50)
-                    }
+                    Summary(markdown: document.summary, landing: library.landing?.kind == .summary ? library.landing : nil)
                 } else if document == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -212,11 +209,23 @@ private struct ReaderTab: View {
     }
 }
 
+/// The summary, opened at the words a search found when it was opened from a search result.
 private struct Summary: View {
     let markdown: String
+    let landing: LibraryHit?
 
     var body: some View {
-        MarkdownText(markdown: markdown, redundantTitle: "Summary")
+        let characters = Array(landing?.snippet ?? "")
+        let marks = (landing?.ranges ?? []).filter { $0.upperBound <= characters.count }.map { String(characters[$0]) }
+        let text = MarkdownText(markdown: markdown, redundantTitle: "Summary", marks: marks)
+        ScrollViewReader { proxy in
+            ScrollView {
+                text.padding(.top, 24).padding(.bottom, 50)
+            }
+            .onChange(of: landing, initial: true) {
+                if let block = Markdown.first(holding: marks, in: text.blocks) { proxy.scrollTo(block, anchor: .center) }
+            }
+        }
     }
 }
 
