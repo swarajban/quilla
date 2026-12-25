@@ -1,0 +1,155 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import quill
+
+private final class Wire: Sendable {
+    let requests = Mutex([(at: ContinuousClock.Instant, request: URLRequest)]())
+    let statuses = Mutex([Int?]())
+    init(_ statuses: [Int?]) { self.statuses.withLock { $0 = statuses } }
+
+    var sent: [URLRequest] { requests.withLock { $0.map(\.request) } }
+
+    func send(_ request: URLRequest) async throws -> Int {
+        requests.withLock { $0.append((.now, request)) }
+        let next = statuses.withLock { $0.isEmpty ? 204 : $0.removeFirst() }
+        guard let next else { throw URLError(.notConnectedToInternet) }
+        return next
+    }
+}
+
+private struct Synced {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let config = LibraryConfig.enabled(baseURL: URL(string: "https://library.invalid/")!, token: "synthetic")
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+
+    func meeting(_ name: String, sync: Bool = true, policy: TranscriptionPolicy = .xai) throws -> URL {
+        let session = try RecordingSession(root: root, name: name, policy: policy, summary: .xai,
+                                           sync: sync ? config : .disabled)
+        try #require(session.stop(destination: sync ? config.destination : nil))
+        let meta = try SessionMeta.read(from: session.dir)
+        try Transcript(engine: "xai", model: "mock", created_at: "",
+                       segments: [.init(speaker: "me", start_ms: 0, end_ms: 500, text: "Synthetic line")],
+                       recordingRevision: meta.revision).write(to: session.dir)
+        return session.dir
+    }
+
+    func worker(_ wire: Wire, delay: Duration = .milliseconds(20), config: LibraryConfig? = nil) -> LibrarySync {
+        let config = config ?? self.config
+        return LibrarySync(config: { config }, retryDelay: delay, tracking: .ledger, send: wire.send)
+    }
+
+    func idle(_ sync: LibrarySync, for duration: Duration = .milliseconds(300)) async throws {
+        try await Task.sleep(for: duration)
+        for _ in 0..<300 where sync.isSending { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    func receipt(_ dir: URL) -> [String: String]? {
+        (try? Data(contentsOf: dir.appendingPathComponent("library-sync.json")))
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+    }
+
+    func body(_ request: URLRequest) throws -> [String: Any] {
+        let data = try #require(request.httpBody)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+}
+
+@Test func rejectedUploadIsSentOnceAndTransientFailuresBackOff() async throws {
+    #expect(LibrarySync.Outcome(status: 204) == .done && LibrarySync.Outcome(status: nil) == .retry)
+    for status in [408, 429, 500, 503] { #expect(LibrarySync.Outcome(status: status) == .retry) }
+    for status in [400, 401, 403, 404, 413, 301] { #expect(LibrarySync.Outcome(status: status) == .stop) }
+    #expect((0..<8).map { LibrarySync.delay(base: .seconds(30), attempt: $0).components.seconds }
+        == [30, 60, 120, 240, 480, 960, 1800, 1800])
+    #expect(LibrarySync.delay(base: .seconds(3600), attempt: 3) == .seconds(3600))
+
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let rejected = try fixture.meeting("Rejected")
+    let wire = Wire([401])
+    let sync = fixture.worker(wire)
+    await sync.prepare(rejected)
+    await sync.enqueue(rejected)
+    try await fixture.idle(sync)
+    #expect(wire.sent.count == 1)
+    #expect(fixture.receipt(rejected)?["state"] == "pending" && fixture.receipt(rejected)?["failure"] == "HTTP 401")
+    // Still listed, so a relaunch or a settings change tries once more.
+    #expect(WorkLedger.entry(for: rejected)?.steps.contains(.sync) == true)
+    await fixture.worker(Wire([204])).resumePending([rejected])
+    try await fixture.idle(sync, for: .milliseconds(50))
+
+    let flaky = try fixture.meeting("Flaky")
+    let slow = Wire([nil, 503, 429, 204])
+    let retrying = fixture.worker(slow, delay: .milliseconds(40))
+    await retrying.prepare(flaky)
+    await retrying.enqueue(flaky)
+    for _ in 0..<300 where fixture.receipt(flaky)?["state"] != "synced" { try await Task.sleep(for: .milliseconds(10)) }
+    let times = slow.requests.withLock { $0.map(\.at) }
+    try #require(times.count == 4)
+    let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
+    #expect(gaps[0] >= .milliseconds(40) && gaps[1] >= .milliseconds(80) && gaps[2] >= .milliseconds(160))
+    #expect(fixture.receipt(flaky)?["failure"] == nil && WorkLedger.entry(for: flaky)?.steps.contains(.sync) != true)
+}
+
+@Test func renameSendsOnlyATitleAndOnlyForAMeetingAlreadyInTheLibrary() async throws {
+    let fixture = Synced()
+    defer { fixture.remove() }
+    let synced = try fixture.meeting("Weekly")
+    let wire = Wire([204, 204, nil, 204, 404])
+    let sync = fixture.worker(wire, delay: .milliseconds(20))
+    await sync.prepare(synced)
+    await sync.enqueue(synced)
+    try await fixture.idle(sync, for: .milliseconds(50))
+    #expect(wire.sent.count == 1 && fixture.receipt(synced)?["state"] == "synced")
+    let upload = try fixture.body(wire.sent[0])
+    #expect(upload["title"] as? String == "weekly")
+
+    await sync.rename(synced, to: "  Q3 budget review \n")
+    try await fixture.idle(sync, for: .milliseconds(50))
+    try #require(wire.sent.count == 2)
+    let patch = wire.sent[1]
+    #expect(patch.httpMethod == "PATCH" && patch.url == wire.sent[0].url)
+    #expect(patch.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic")
+    let renamed = try fixture.body(patch)
+    #expect(renamed.count == 1 && renamed["title"] as? String == "Q3 budget review")
+    #expect(fixture.receipt(synced)?["title"] == nil && fixture.receipt(synced)?["state"] == "synced")
+    #expect(WorkLedger.entry(for: synced)?.steps.contains(.sync) != true)
+
+    // Offline: the rename waits in the receipt, survives a relaunch and is retried.
+    await sync.rename(synced, to: "Budget")
+    for _ in 0..<300 where wire.sent.count < 4 { try await Task.sleep(for: .milliseconds(10)) }
+    try await fixture.idle(sync, for: .milliseconds(30))
+    #expect(wire.sent.count == 4 && wire.sent[3].httpMethod == "PATCH")
+    #expect(try fixture.body(wire.sent[3])["title"] as? String == "Budget")
+    #expect(fixture.receipt(synced)?["title"] == nil)
+
+    // A server without the endpoint: dropped, never turned into a full upload.
+    await sync.rename(synced, to: "Old server")
+    try await fixture.idle(sync)
+    #expect(wire.sent.count == 5 && wire.sent.allSatisfy { $0.httpMethod == "PATCH" || $0 == wire.sent[0] })
+    #expect(fixture.receipt(synced)?["title"] == nil && WorkLedger.entry(for: synced)?.steps.contains(.sync) != true)
+
+    // Never for meetings outside the library, whatever they are renamed to.
+    let local = try fixture.meeting("Local only", sync: false)
+    let quiet = try fixture.meeting("Record only", policy: .recordOnly)
+    let waiting = try fixture.meeting("Not sent yet")
+    let silent = Wire([])
+    let other = fixture.worker(silent)
+    await other.prepare(waiting)
+    try MeetingUserData.update(in: waiting) { $0.title = "Renamed before upload" }
+    for dir in [local, quiet, waiting] { await other.rename(dir, to: "New name") }
+    let elsewhere = fixture.worker(silent, config: .enabled(baseURL: URL(string: "https://other.invalid/")!, token: "other"))
+    let off = fixture.worker(silent, config: .disabled)
+    await elsewhere.rename(synced, to: "Elsewhere")
+    await off.rename(synced, to: "Off")
+    try await fixture.idle(other, for: .milliseconds(100))
+    #expect(silent.sent.isEmpty)
+    #expect(fixture.receipt(local) == nil && fixture.receipt(quiet) == nil && fixture.receipt(synced)?["title"] == nil)
+
+    // The upload that was still waiting carries the title the app shows.
+    await other.enqueue(waiting)
+    try await fixture.idle(other, for: .milliseconds(50))
+    try #require(silent.sent.count == 1 && silent.sent[0].httpMethod == "PUT")
+    #expect(try fixture.body(silent.sent[0])["title"] as? String == "Renamed before upload")
+}

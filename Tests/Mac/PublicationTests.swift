@@ -364,3 +364,30 @@ private struct Meeting {
     let body = try #require(try JSONSerialization.jsonObject(with: requests[2].httpBody!) as? [String: Any])
     #expect(body["summary"] is NSNull)
 }
+
+@Test func silentTrackThatStreamedToItsEndIsNotUploadedAgain() async throws {
+    let meeting = try Meeting()
+    defer { meeting.remove() }
+    let dir = meeting.dir
+    let words = [TimedWord(text: "Only", start: 0, end: 0.3), TimedWord(text: "me.", start: 0.4, end: 0.7)]
+    let log = [
+        StreamRecord(track: "mic.caf", base: 0, words: words),
+        StreamRecord(track: "mic.caf", finished: true),
+        StreamRecord(track: "system.caf", finished: true)
+    ]
+    let lines = try log.map { try JSONEncoder().encode($0) }
+    try Data(lines.joined(separator: [10])).write(to: dir.appendingPathComponent("transcript.streaming.jsonl"))
+    let engine = Batch()
+    let published = try await meeting.worker().transcribe(dir, policy: .xai, using: engine)
+    #expect(published)
+    #expect(await engine.calls.isEmpty)
+    #expect(try Transcript.read(dir).segments.map(\.text) == ["Only me."])
+
+    // A stream that never reached its end still falls back to the whole track.
+    let other = try Meeting()
+    defer { other.remove() }
+    try Data(lines[0]).write(to: other.dir.appendingPathComponent("transcript.streaming.jsonl"))
+    let fallback = Batch()
+    _ = try await other.worker().transcribe(other.dir, policy: .xai, using: fallback)
+    #expect(await fallback.calls == ["mic.caf", "system.caf"])
+}
