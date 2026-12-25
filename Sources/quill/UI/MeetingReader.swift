@@ -3,6 +3,7 @@ import SwiftUI
 struct MeetingReader: View {
     @Bindable var library: MeetingLibrary
     let meeting: LocalMeeting
+    private var player: MeetingPlayer { library.player }
     @State private var follow = true
 
     private var live: MeetingLibrary.Live? { library.isLive ? library.live : nil }
@@ -39,14 +40,15 @@ struct MeetingReader: View {
                 } else if transcript {
                     transcriptView
                 } else if let document, !document.summary.isEmpty {
-                    ScrollView {
-                        Summary(markdown: document.summary)
-                            .padding(.top, 24).padding(.bottom, 50)
-                    }
+                    Summary(markdown: document.summary, landing: library.landing?.kind == .summary ? library.landing : nil)
                 } else if document == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Opening meeting")
                 } else {
                     missing
+                }
+                if live == nil, player.dir == meeting.id, player.available {
+                    PlayerBar(player: player)
                 }
             }
             .padding(.horizontal, inset)
@@ -56,6 +58,9 @@ struct MeetingReader: View {
         .onChange(of: transcript) { library.copied = false }
         .onChange(of: library.focusFind) { if library.focusFind { library.showNotes = false } }
         .onChange(of: library.isLive) { follow = true; library.copied = false }
+        .task(id: library.isLive) { await player.load(library.isLive ? nil : meeting.id) }
+        .onChange(of: segments, initial: true) { player.segments = library.isLive ? [] : segments }
+        .onDisappear { player.unload(meeting.id) }
     }
 
     private var heading: some View {
@@ -82,9 +87,7 @@ struct MeetingReader: View {
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.rust)
             .buttonStyle(.plain)
-            Text(meeting.title)
-                .font(.system(size: 37, weight: .semibold, design: .serif))
-                .lineLimit(2).minimumScaleFactor(0.7).textSelection(.enabled)
+            ReaderTitle(library: library, meeting: meeting, editable: live == nil && !library.readOnly)
             HStack(spacing: 17) {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
@@ -125,9 +128,11 @@ struct MeetingReader: View {
                     .foregroundStyle(follow ? Color.sage : Color.muted)
                     .pointingHand()
                     .help("Scroll to the latest words as they arrive")
+                    .accessibilityLabel("Follow live").accessibilityValue(follow ? "On" : "Off").accessibilityAddTraits(.isToggle)
                 }
             }
             Spacer(minLength: 0)
+            if live == nil { ExportMenu(library: library, meeting: meeting) }
             if !meeting.interrupted && document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
@@ -138,6 +143,7 @@ struct MeetingReader: View {
             }
             .task(id: library.copied) {
                 guard library.copied else { return }
+                AccessibilityNotification.Announcement("Copied").post()
                 try? await Task.sleep(for: .seconds(1.6))
                 library.copied = false
             }
@@ -161,7 +167,8 @@ struct MeetingReader: View {
             if segments.isEmpty {
                 missing
             } else {
-                Turns(segments: segments, term: library.find, following: live != nil && follow)
+                TranscriptTurns(segments: segments, term: library.find, following: live != nil && follow,
+                                player: live == nil && player.dir == meeting.id && player.available ? player : nil)
             }
         }
     }
@@ -178,15 +185,13 @@ struct MeetingReader: View {
         }()
         return VStack(spacing: 12) {
             if processing && live == nil {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).accessibilityHidden(true)
             } else {
-                Image(systemName: transcript ? "waveform" : "text.alignleft").font(.title)
+                Image(systemName: transcript ? "waveform" : "text.alignleft").font(.title).accessibilityHidden(true)
             }
             Text(message).font(.system(size: 20, weight: .medium, design: .serif))
             if live == nil && !processing && !meeting.interrupted {
-                Button("Show recording in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
-                }.buttonStyle(.link).pointingHand()
+                ReaderNextStep(library: library, meeting: meeting, transcript: transcript)
             }
         }.foregroundStyle(Color.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -220,61 +225,22 @@ private struct ReaderTab: View {
     }
 }
 
+/// The summary, opened at the words a search found when it was opened from a search result.
 private struct Summary: View {
     let markdown: String
+    let landing: LibraryHit?
 
     var body: some View {
-        MarkdownText(markdown: markdown, redundantTitle: "Summary")
-    }
-}
-
-private struct Turns: View {
-    let segments: [Transcript.Segment]
-    let term: String
-    let following: Bool
-
-    var body: some View {
-        let query = term.trimmingCharacters(in: .whitespaces)
-        let results = query.isEmpty ? segments : segments.filter { $0.matches(query) }
-        if results.isEmpty {
-            Text("No matching turns").foregroundStyle(Color.muted).padding(.top)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 21) {
-                        ForEach(results.indices, id: \.self) { index in
-                            let segment = results[index]
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 10) {
-                                    highlighted(segment.displayName, query)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(segment.speaker == "me" ? Color.rust : Color.sage)
-                                    Text(Transcript.clock(segment.start_ms))
-                                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.muted)
-                                }
-                                highlighted(segment.text, query).font(.system(size: 16)).lineSpacing(5)
-                            }.textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 1).id("latest")
-                    }.padding(.top, 6)
-                }
-                .id(query)
-                .onChange(of: following && query.isEmpty ? results.last : nil, initial: true) {
-                    if following && query.isEmpty { proxy.scrollTo("latest", anchor: .bottom) }
-                }
+        let characters = Array(landing?.snippet ?? "")
+        let marks = (landing?.ranges ?? []).filter { $0.upperBound <= characters.count }.map { String(characters[$0]) }
+        let text = MarkdownText(markdown: markdown, redundantTitle: "Summary", marks: marks)
+        ScrollViewReader { proxy in
+            ScrollView {
+                text.padding(.top, 24).padding(.bottom, 50)
+            }
+            .onChange(of: landing, initial: true) {
+                if let block = Markdown.first(holding: marks, in: text.blocks) { proxy.scrollTo(block, anchor: .center) }
             }
         }
-    }
-
-    private func highlighted(_ line: String, _ query: String) -> Text {
-        guard !query.isEmpty else { return Text(line) }
-        var text = AttributedString(line)
-        var start = text.startIndex
-        while let range = text[start...].range(of: query, options: [.caseInsensitive, .diacriticInsensitive]),
-              range.upperBound > start {
-            text[range].backgroundColor = Color.yellow.opacity(0.35)
-            start = range.upperBound
-        }
-        return Text(text)
     }
 }

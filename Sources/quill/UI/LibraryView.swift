@@ -186,6 +186,7 @@ struct LibraryView: View {
                     }
                 }
                 .background(Color.paper.ignoresSafeArea())
+                .askPanel(library: library)
             }
         }
         .foregroundStyle(Color.type).tint(Color.rust)

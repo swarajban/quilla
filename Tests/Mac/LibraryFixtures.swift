@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 @testable import quill
 
@@ -53,4 +54,31 @@ struct Fixtures {
     }
 
     func clean() { try? FileManager.default.removeItem(at: root) }
+}
+
+extension Fixtures {
+    /// A synthetic tone written the way a track is laid out on disk.
+    func tone(_ file: String, in dir: URL, seconds: Double, hertz: Double = 220) throws {
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 8000,
+                                       AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                                       AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+        let audio = try AVAudioFile(forWriting: dir.appendingPathComponent(file), settings: settings)
+        let count = AVAudioFrameCount(seconds * 8000)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: count),
+              let samples = buffer.floatChannelData?[0] else { throw CocoaError(.fileWriteUnknown) }
+        buffer.frameLength = count
+        for frame in 0..<Int(count) {
+            samples[frame] = Float(sin(2 * Double.pi * hertz * Double(frame) / 8000)) * 0.1
+        }
+        try audio.write(from: buffer)
+    }
+
+    /// Name the meeting's tracks in meta.json, one list entry per recording leg.
+    func tracks(in dir: URL, mic: [String], system: [String], micOffsets: [Int], systemOffsets: [Int]) throws {
+        let url = dir.appendingPathComponent("meta.json")
+        var meta = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
+        meta["files"] = ["mic": mic, "system": system]
+        meta["start_offset_ms"] = ["mic": micOffsets, "system": systemOffsets]
+        try JSONSerialization.data(withJSONObject: meta).write(to: url)
+    }
 }
