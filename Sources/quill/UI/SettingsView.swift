@@ -25,12 +25,17 @@ final class SettingsEditor {
     let inputs: [InputDevices.Device]
     let rootOverride: Bool
     let diagnostics = DiagnosticsModel()
-    var draft: SettingsValues
+    var draft: SettingsValues {
+        didSet { if draft != oldValue { error = nil } }
+    }
     var pane = SettingsPane.keys
-    var error: String?
+    var error: String? {
+        didSet { if let error, error != oldValue { MacPermissions.announce(error) } }
+    }
     var close: () -> Void = {}
     var save: () -> Void = {}
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var setup: () -> Void = {}
 
     init(document: SettingsDocument, inputs: [InputDevices.Device], rootOverride: Bool) {
         self.document = document
@@ -115,7 +120,7 @@ struct SettingsView: View {
                         case .advanced: advanced
                         case .diagnostics: DiagnosticsView(model: editor.diagnostics) { editor.open($0) }
                         case .about:
-                            AboutView(sandboxed: doc.sandboxed, reveal: revealSettingsFile)
+                            AboutView(sandboxed: doc.sandboxed, reveal: revealSettingsFile, setup: { editor.setup() })
                         }
                         ForEach(SettingsSections.sections(in: editor.pane)) { section in
                             group(section.title) { section.content() }
@@ -152,6 +157,12 @@ struct SettingsView: View {
         SettingsHint(text)
     }
 
+    @ViewBuilder private func problem(_ error: SettingsError?) -> some View {
+        if let error {
+            Text(error.rawValue).font(.callout).foregroundStyle(Color.rust).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func toggle(_ label: String, _ value: Binding<Bool>) -> some View {
         LabeledContent(label) {
             Toggle(label, isOn: value).labelsHidden().pointingHand()
@@ -174,7 +185,8 @@ struct SettingsView: View {
                 credential(.anthropic, "Anthropic API key")
             }
             Label {
-                hint("New keys go to this Mac’s Keychain. Replacing a config key removes its plaintext copy. Environment variables still take priority.")
+                hint(doc.sandboxed ? "Keys are saved in this Mac’s Keychain, never in the settings file."
+                    : "New keys go to this Mac’s Keychain. Replacing a config key removes its plaintext copy. Environment variables still take priority.")
             } icon: { Image(systemName: "lock.shield").foregroundStyle(Color.sage) }
         }
     }
@@ -183,7 +195,40 @@ struct SettingsView: View {
         let edit = Binding(get: { editor.draft.credentials[key] ?? SecretEdit() }, set: {
             editor.draft.credentials[key] = $0.changed ? $0 : nil
         })
-        return secret(edit, label, status: doc.status(key), saved: doc.has(key))
+        return VStack(alignment: .leading, spacing: 7) {
+            secret(edit, label, status: doc.status(key), saved: doc.has(key))
+            if let verdict = KeyFormat.check(edit.wrappedValue.value, for: key) {
+                Text(verdict.message).font(.callout).foregroundStyle(verdict.blocks ? Color.rust : Color.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The stop command is shown in full: it is something the user must be
+    /// able to read before trusting, not a secret.
+    private var hook: some View {
+        let edit = $editor.draft.hook
+        let clearing = edit.wrappedValue.clear
+        return VStack(alignment: .leading, spacing: 9) {
+            if let command = doc.hook {
+                Text(command).font(.system(.callout, design: .monospaced)).strikethrough(clearing)
+                    .foregroundStyle(clearing ? Color.muted : Color.type).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(clearing ? "Command to be cleared: \(command)" : "Current command: \(command)")
+            } else {
+                hint("No command.")
+            }
+            HStack {
+                TextField(doc.hook == nil ? "Command to run" : "Replace with another command", text: edit.value)
+                    .font(.system(.body, design: .monospaced)).accessibilityLabel("Stop command").disabled(clearing)
+                if doc.hook != nil {
+                    Button(clearing ? "Undo" : "Clear") {
+                        edit.wrappedValue = SecretEdit(clear: !clearing)
+                    }.pointingHand().accessibilityLabel(clearing ? "Undo clear command" : "Clear command")
+                }
+            }
+            problem(SettingsDocument.problem(hook: edit.wrappedValue.value))
+        }
     }
 
     private func secret(_ edit: Binding<SecretEdit>, _ label: String, status: String, saved: Bool) -> some View {
@@ -270,10 +315,15 @@ struct SettingsView: View {
                 LabeledContent("Language hint") {
                     TextField("en", text: $editor.draft.language).frame(width: 90).accessibilityLabel("Language hint")
                 }
+                problem(SettingsDocument.problem(language: editor.draft.language))
                 Text("Key terms")
                 TextEditor(text: $editor.draft.terms).frame(height: 72).accessibilityLabel("Key terms")
                     .border(Color.muted.opacity(0.22))
-                hint("One name or phrase per line. Up to 100 terms, 50 characters each.")
+                if let error = SettingsDocument.problem(terms: editor.draft.terms) {
+                    problem(error)
+                } else {
+                    hint("One name or phrase per line. Up to 100 terms, 50 characters each.")
+                }
             }.disabled(editor.draft.engine != "xai")
         }
     }
@@ -296,7 +346,11 @@ struct SettingsView: View {
                     TextField(editor.draft.provider == "anthropic" ? "claude-sonnet-5" : "grok-4.5",
                               text: $editor.draft.model).accessibilityLabel("Model")
                 }
-                hint("Leave blank for the provider default.")
+                if let error = SettingsDocument.problem(model: editor.draft.model) {
+                    problem(error)
+                } else {
+                    hint("Leave blank for the provider default.")
+                }
             }
             group("Custom instructions") {
                 TextEditor(text: $editor.draft.prompt).frame(height: 120).accessibilityLabel("Summary prompt")
@@ -316,6 +370,7 @@ struct SettingsView: View {
                 Text("Library URL")
                 TextField("https://library.example.com", text: $editor.draft.endpoint)
                     .accessibilityLabel("Library URL")
+                problem(SettingsDocument.problem(endpoint: editor.draft.endpoint))
                 hint("Changing the destination requires removing or replacing its token first.")
             }
             group("Device token") {
@@ -328,8 +383,11 @@ struct SettingsView: View {
     private var advanced: some View {
         Group {
             if doc.sandboxed {
+                group("At login") {
+                    LoginItemToggle(item: .app)
+                }
                 group("App Sandbox") {
-                    hint("Global dictation, shell commands and the CLI login agent aren’t available in this build.")
+                    hint("Global dictation and the stop command aren’t available in this build of Quilla.")
                 }
             } else {
                 group("Push-to-talk dictation") {
@@ -342,9 +400,14 @@ struct SettingsView: View {
                     }.pointingHand()
                     hint("Release to paste. Requires Input Monitoring and Accessibility in System Settings. Restart Quilla after changing dictation.")
                 }
+                group("At login") {
+                    hint(LoginItem.agentInstalled
+                        ? "The login agent is installed: Quilla starts in the menu bar when you log in. To remove it, quit Quilla and run “quill install --uninstall” in Terminal."
+                        : "To start Quilla in the menu bar at login, quit it and run “quill install --launch-at-login” in Terminal.")
+                }
                 group("After recording") {
                     hint("Run a trusted shell command after processing. Quilla appends the session folder as an argument. Stored in config, not Keychain. Never include secrets.")
-                    secret($editor.draft.hook, "command", status: doc.hasHook ? "Command configured" : "No command", saved: doc.hasHook)
+                    hook
                 }
             }
             group("Privacy & permissions") {
