@@ -116,6 +116,7 @@ struct MeetingReader: View {
                 }
             }
             Spacer(minLength: 0)
+            if live == nil { ExportMenu(library: library, meeting: meeting) }
             if !meeting.interrupted && document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
