@@ -140,9 +140,12 @@ actor TranscriptionCoordinator {
     /// Which of `entries` could be transcribed under `policy`. A property of
     /// each folder only; being eligible never queues anything by itself.
     static func pending(_ entries: [URL], policy: TranscriptionPolicy) -> [URL] {
-        entries.filter {
-            guard CaptureMarker.state(in: $0) == .clear,
-                  let meta = try? SessionMeta.read(from: $0), policy.permits(meta.policy) else { return false }
+        guard policy != .recordOnly else { return [] }
+        return entries.filter {
+            // `MeetingPolicy` rules on the pins; a meeting that only needs
+            // the person's confirmation is still a candidate.
+            if case .refused = MeetingPolicy.decide(.audio, for: $0, provider: policy.rawValue) { return false }
+            guard let meta = try? SessionMeta.read(from: $0) else { return false }
             return !meta.isPublished(in: $0)
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
@@ -198,7 +201,11 @@ actor TranscriptionCoordinator {
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
         guard CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
-        guard policy.permits(meta.policy), !meta.isPublished(in: dir) else { return false }
+        // Decided again here, for the engine about to be used: a meeting can
+        // wait in the queue while Settings change, and consent given for one
+        // engine is not consent for another.
+        guard policy != .recordOnly, MeetingPolicy.decide(.audio, for: dir, provider: policy.rawValue).isAllowed,
+              !meta.isPublished(in: dir) else { return false }
         let engine: TranscriptionEngine
         if let prepared { engine = prepared } else { engine = try await preparedEngine(policy) }
         guard engine.name == policy.rawValue else { return false }

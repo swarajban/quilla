@@ -208,3 +208,59 @@ private func worker(_ policy: TranscriptionPolicy, calls: Calls) -> Transcriptio
     #expect(!MeetingPolicy.decide(.audio, for: legacy, provider: "xai", libraryWide: true).isAllowed)
     #expect(MeetingPolicy.decide(.text, for: pinned, provider: "xai", libraryWide: true) == .refused(.pinned(to: "anthropic")))
 }
+
+@Test func consentForOneEngineDoesNotCarryAMeetingToAnotherWhileItWaits() async throws {
+    let fixture = Folders()
+    defer { fixture.remove() }
+    let legacy = try fixture.meeting("legacy")
+    try MeetingPolicy.grant(.init(dir: legacy, kind: .audio, provider: "parakeet"))
+    let calls = Calls()
+    // Settings change between the request and the moment the queue reaches it.
+    let asked = Calls()
+    let worker = TranscriptionCoordinator(
+        library: LibrarySync(config: { .disabled }) { _ in 204 }, notesDir: { nil }, summaryDestination: { .disabled },
+        engines: .init(policy: {
+            asked.add("policy")
+            return asked.list.count == 1 ? .parakeet : .xai
+        }, make: { CountingEngine(name: $0.rawValue, calls: calls) }),
+        generateSummary: { _, _, _ in throw URLError(.timedOut) })
+    try await worker.request(.transcribe, for: legacy)
+    for _ in 0..<200 where worker.isProcessing { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(asked.list.count >= 2 && calls.list.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: legacy.appendingPathComponent("transcript.json").path))
+    // Called directly, the pipeline refuses the unconfirmed engine too.
+    #expect(try await !worker.transcribe(legacy, policy: .xai, using: CountingEngine(name: "xai", calls: calls)))
+    #expect(try await worker.transcribe(legacy, policy: .parakeet, using: CountingEngine(name: "parakeet", calls: calls)))
+    #expect(calls.list == ["mic.caf", "system.caf"])
+
+    // A damaged entry is not consent, and confirming repairs it.
+    let damaged = try fixture.meeting("damaged")
+    try Data(#"{"audio":{"xai":true}}"#.utf8).write(to: damaged.appendingPathComponent(MeetingPolicy.consentFile))
+    let ask = MeetingPolicy.Ask(dir: damaged, kind: .audio, provider: "xai")
+    #expect(MeetingPolicy.decide(.audio, for: damaged, provider: "xai") == .needsConsent(ask))
+    try MeetingPolicy.grant(ask)
+    #expect(MeetingPolicy.decide(.audio, for: damaged, provider: "xai") == .allowed(pinned: false))
+}
+
+@Test func aFinishedSessionCannotUnregisterANewerOneInTheSameFolder() throws {
+    let fixture = Folders()
+    defer { fixture.remove() }
+    var first: RecordingSession? = try RecordingSession(root: fixture.root, name: "Weekly", policy: .xai, summary: .disabled, sync: .disabled)
+    let dir = try #require(first?.dir)
+    try #require(first?.stop(destination: nil) == true)
+    #expect(!ActiveCaptures.contains(dir))
+    // Resumed while the stopped session object is still around.
+    let second = try RecordingSession(resumeInto: dir, policy: .xai, summary: .disabled, sync: .disabled)
+    #expect(ActiveCaptures.contains(dir))
+    first = nil
+    #expect(ActiveCaptures.contains(dir))
+    #expect(MeetingPolicy.decide(.audio, for: dir, provider: "xai") == .refused(.recording))
+    try #require(second.stop(destination: nil))
+    #expect(!ActiveCaptures.contains(dir))
+    // A session that never stops still lets go when it is released.
+    var abandoned: RecordingSession? = try RecordingSession(root: fixture.root, name: "Abandoned", policy: .xai, summary: .disabled, sync: .disabled)
+    let other = try #require(abandoned?.dir)
+    #expect(ActiveCaptures.contains(other))
+    abandoned = nil
+    #expect(!ActiveCaptures.contains(other))
+}
