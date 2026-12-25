@@ -7,7 +7,7 @@ struct Quill: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "quill",
         abstract: "Meeting recorder + transcriber. Records mic and system audio as two tracks, transcribes via xAI cloud (default) or on-device parakeet, then summarizes with an LLM.",
-        subcommands: [Run.self, Doctor.self, Install.self],
+        subcommands: [Run.self, Doctor.self, Install.self, MCPCommand.self],
         defaultSubcommand: Run.self
     )
 }
@@ -212,6 +212,9 @@ final class AppController {
         library.record = { [weak self] in self?.toggle() }
         library.recordNow = { [weak self] in self?.startNow() }
         RecordingHooks.offerStart = { [weak self] in self?.offerStart() }
+        library.generateSummary = { [transcription] dir, template, plan in
+            try await transcription.request(.summarize(template: template, plan: plan), for: dir)
+        }
         library.review = { [weak self] in self?.editMeet($0) }
         library.transcribe = { [transcription] dir in try await transcription.request(.transcribe, for: dir) }
         library.resume = { [weak self] in self?.resumeSession() }
@@ -368,8 +371,41 @@ final class AppController {
         }
     }
 
+    private var checkingSpace = false
+    private var warnedAboutSpace = false
+    private var nextSpaceCheck = ContinuousClock.now
+
+    private func checkSpace(_ session: RecordingSession) {
+        if !checkingSpace, ContinuousClock.now >= nextSpaceCheck {
+            checkingSpace = true
+            nextSpaceCheck = .now + .seconds(5)
+            Task {
+                defer { checkingSpace = false }
+                let free = await Task.detached(priority: .utility) { TrackStorage.available(at: session.dir) }.value
+                guard self.session === session, let free else { return }
+                if free <= TrackStorage.reserve {
+                    stopSession()
+                    let reason = "Recording stopped because the disk is nearly full. Free space before recording again."
+                    library.failure = reason
+                    notifyUser(title: "quill — low disk space", body: reason)
+                } else if !warnedAboutSpace, free <= TrackStorage.warning {
+                    warnedAboutSpace = true
+                    let warning = "Less than 1 GB free. Clear disk space now to keep recording."
+                    library.failure = warning
+                    notifyUser(title: "quill — low disk space", body: warning)
+                }
+            }
+        }
+    }
+
     private func startFailed(_ error: Error) {
         library.startingDir = nil
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+            let reason = "The disk is nearly full. Free space before recording."
+            library.failure = reason
+            notifyUser(title: "quill — recording failed", body: reason)
+            return
+        }
         library.failure = "Recording couldn’t start. Check microphone, system audio and folder permissions."
         FileHandle.standardError.write(Data("recording start failed: \(error)\n".utf8))
         notifyUser(title: "quill — recording failed", body: "\(error)")
@@ -390,6 +426,8 @@ final class AppController {
             return
         }
         session = newSession
+        warnedAboutSpace = false
+        nextSpaceCheck = .now
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
@@ -628,6 +666,7 @@ final class AppController {
 
     private func tick() {
         guard let session else { return }
+        checkSpace(session)
         if session.writeFailed {
             stopSession()
             return

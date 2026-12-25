@@ -48,6 +48,12 @@ struct MeetingReader: View {
                     NotesPane(dir: meeting.id, editable: !library.readOnly).padding(.leading, 8 - inset).padding(.top, 8)
                 } else if transcript {
                     transcriptView
+                } else if !meeting.interrupted, live == nil, let draft = SummaryDrafts.shared.draft(for: meeting.id) {
+                    ReaderDraft(text: draft)
+                } else if !meeting.interrupted, live == nil, !processing, let document, !document.previousRevision,
+                          document.summary.isEmpty, let source = document.transcript, !source.segments.isEmpty {
+                    ReaderGenerate(library: library, dir: meeting.id, revision: source.recordingRevision)
+                        .id(meeting.id)
                 } else if let document, !document.summary.isEmpty {
                     Summary(markdown: document.summary, landing: library.landing?.kind == .summary ? library.landing : nil)
                 } else if document == nil {
