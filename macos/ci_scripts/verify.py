@@ -1,8 +1,12 @@
 import argparse
 import plistlib
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+
+TEAM = "8G7N7547R6"
+VERSION = "1.0"
 
 
 def check(condition, message):
@@ -22,7 +26,7 @@ def verify(app, build, bundle, rehearsal):
     expected = {
         "CFBundleIdentifier": bundle,
         "CFBundleVersion": build,
-        "CFBundleShortVersionString": "1.0",
+        "CFBundleShortVersionString": VERSION,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Quilla",
         "CFBundleIconFile": "Quilla.icns",
@@ -56,14 +60,14 @@ def verify(app, build, bundle, rehearsal):
     if rehearsal:
         check(set(rights) == required and not profile.exists(), "Unexpected rehearsal rights or profile")
     else:
-        team = "8G7N7547R6"
+        team = TEAM
         identifier = f"{team}.{bundle}"
         output("codesign", "--verify", "-R", f'=anchor apple generic and certificate leaf[subject.OU] = "{team}"', app)
         check(profile.is_file(), "Mac TestFlight requires an embedded provisioning profile")
         decoded = plistlib.loads(output("security", "cms", "-D", "-i", profile))
         check(decoded.get("TeamIdentifier") == [team], "Wrong provisioning team")
         check(decoded.get("ApplicationIdentifierPrefix") == [team], "Mac app ID prefix must match the team")
-        check(decoded["ExpirationDate"] > datetime.utcnow(), "Expired provisioning profile")
+        check(decoded["ExpirationDate"] > datetime.now(timezone.utc).replace(tzinfo=None), "Expired provisioning profile")
         for entitlements in (rights, decoded["Entitlements"]):
             check(entitlements.get("com.apple.application-identifier") == identifier, "Wrong Mac app ID")
             check(entitlements.get("com.apple.developer.team-identifier") == team, "Wrong team")
@@ -76,7 +80,7 @@ def verify(app, build, bundle, rehearsal):
                       for grant in grants), "Provisioning profile does not authorize the private Keychain group")
         check("ProvisionedDevices" not in decoded and not decoded.get("ProvisionsAllDevices"),
               "Not an App Store distribution profile")
-    print(f"Verified {bundle} 1.0 ({build}): native arm64, microphone, Core Audio taps and sandbox rights.")
+    print(f"Verified {bundle} {VERSION} ({build}): native arm64, microphone, Core Audio taps and sandbox rights.")
 
 
 if __name__ == "__main__":
