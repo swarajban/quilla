@@ -131,6 +131,26 @@ test("desktop: keyboard search, pagination, matching transcript and retry", asyn
   assert.equal(await page.textContent("h1"), titles[3]);
 });
 
+test("keyboard activation enters the reader, including reopening the active row", async t => {
+  const page = await fixture(t);
+  await page.dispatchEvent("body", "keydown", { key: "/", shiftKey: true });
+  await page.waitForSelector("#query:focus");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const second = page.locator("#results a").nth(1);
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#words");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "reader");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "meeting-options");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "transcript");
+    await page.keyboard.press("Escape");
+    assert.equal(await second.evaluate(row => row === document.activeElement), true);
+  }
+});
+
 test("phone: sticky return path, restored focus and compact controls", async t => {
   const page = await fixture(t);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -191,6 +211,7 @@ test("owner options: private link, cancel by default, then delete exactly one sy
   await page.click("#meeting-options");
   await page.click("#remove");
   assert.equal(await page.textContent("#action-meeting"), titles[0]);
+  assert.match(await page.textContent("#warning"), /next full upload restores it/);
   await page.waitForSelector("#cancel-action:focus");
   await page.keyboard.press("Enter");
   assert.equal(await page.isVisible("#meeting-dialog"), false);

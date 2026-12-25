@@ -23,6 +23,7 @@
   --active-ink: #88371b;
   --highlight: #fce2a1;
   --thumb: #d7d2c8;
+  --field-edge: #8b877e;
   --body: #35362e;
   --on-accent: white;
   --serif: Newsreader, Georgia, serif;
@@ -43,6 +44,7 @@
     --active-ink: #ffb894;
     --highlight: #684816;
     --thumb: #534e47;
+    --field-edge: #827a70;
     --body: #e4ded5;
     --on-accent: #24180f;
   }
@@ -101,7 +103,7 @@ dialog :is(select, input) {
 #confirm-delete:hover:not(:disabled) { background: #88261e; color: white; }
 aside { width: 100%; display: flex; flex-direction: column; background: var(--linen); }
 aside header { padding: 31px 24px 13px; }
-.search { padding: 0 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; margin-top: 22px; color: var(--muted); }
+.search { padding: 0 12px; background: var(--paper); border: 1px solid var(--field-edge); border-radius: 10px; margin-top: 22px; color: var(--muted); }
 .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .search input::placeholder { color: var(--muted); opacity: 1; }
 .search input { width: 100%; min-width: 0; height: 44px; background: none; color: var(--ink); border: 0; outline: 0; }
