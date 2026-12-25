@@ -9,12 +9,11 @@ import Testing
     let output = URL(fileURLWithPath: destination, isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     var panels: [NSWindow] { NSApp.windows.filter { $0.identifier == RecordingPill.identifier && $0.isVisible } }
-    let signals = LiveSignals.shared
-    defer { signals.reset() }
+    let signals = LiveSignals()
     (signals.elapsed, signals.microphone, signals.system) = ("12:34", 0.62, 0.28)
     let pill = RecordingPill()
     var stops = 0
-    pill.show(stop: { stops += 1 }, open: {})
+    pill.show(signals: signals, stop: { stops += 1 }, open: {})
     pill.show(stop: { stops += 100 }, open: {})
     #expect(pill.isShown && panels.count == 1)
     let panel = try #require(panels.first as? NSPanel)
@@ -33,8 +32,11 @@ import Testing
     }
     try await render("recording-pill-light", dark: false)
     try await render("recording-pill-dark", dark: true)
+    let originalSize = panel.frame.size
+    signals.elapsed = "1:23:45"
     signals.stopsIn = 45
     try await render("recording-pill-stopping-dark", dark: true)
+    #expect(panel.frame.size == originalSize)
     pill.close()
     pill.close()
     #expect(!pill.isShown && panels.isEmpty && stops == 0)

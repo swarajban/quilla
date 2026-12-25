@@ -20,9 +20,9 @@ final class RecordingPill {
 
     var isShown: Bool { panel != nil }
 
-    func show(stop: @escaping () -> Void, open: @escaping () -> Void) {
+    func show(signals: LiveSignals = .shared, stop: @escaping () -> Void, open: @escaping () -> Void) {
         guard panel == nil else { return }
-        let host = Host(rootView: RecordingPillView(stop: stop, open: open))
+        let host = Host(rootView: RecordingPillView(signals: signals, stop: stop, open: open))
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.identifier = Self.identifier
@@ -56,25 +56,30 @@ final class RecordingPill {
 }
 
 struct RecordingPillView: View {
+    let signals: LiveSignals
     var stop: () -> Void = {}
     var open: () -> Void = {}
-    private let signals = LiveSignals.shared
 
     var body: some View {
         HStack(spacing: 9) {
             Circle().fill(.red).frame(width: 8, height: 8).accessibilityHidden(true)
             Text(signals.elapsed).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(Color.type)
-            VStack(spacing: 3) {
-                level(signals.microphone)
-                level(signals.system)
+                .foregroundStyle(Color.type).frame(width: 62)
+            Group {
+                if let stopsIn = signals.stopsIn {
+                    Button("Keep \(RecorderStatus.clock(stopsIn))") { signals.keepRecording() }
+                        .buttonStyle(.bordered).controlSize(.mini).pointingHand()
+                        .accessibilityLabel("Keep recording. Stopping in \(stopsIn) seconds")
+                        .help("Stopping in \(RecorderStatus.clock(stopsIn)) because of silence. Keep recording.")
+                } else {
+                    VStack(spacing: 3) {
+                        level(signals.microphone)
+                        level(signals.system)
+                    }
+                    .accessibilityHidden(true)
+                }
             }
-            .accessibilityHidden(true)
-            if let stopsIn = signals.stopsIn {
-                Button("Keep") { signals.keepRecording() }
-                    .buttonStyle(.bordered).controlSize(.mini).pointingHand()
-                    .help("Stopping in \(RecorderStatus.clock(stopsIn)) because of silence. Keep recording.")
-            }
+            .frame(width: 76)
             Button(action: open) { Image(systemName: "macwindow") }
                 .buttonStyle(.plain).foregroundStyle(Color.muted).pointingHand()
                 .help("Show the recording in Quilla").accessibilityLabel("Show the recording in Quilla")
@@ -91,9 +96,9 @@ struct RecordingPillView: View {
     }
 
     private func level(_ value: Float) -> some View {
-        Capsule().fill(Color.muted.opacity(0.22)).frame(width: 30, height: 4)
+        Capsule().fill(Color.muted.opacity(0.22)).frame(width: 66, height: 4)
             .overlay(alignment: .leading) {
-                Capsule().fill(Color.sage).frame(width: value > 0 ? max(4, 30 * CGFloat(min(1, value))) : 0, height: 4)
+                Capsule().fill(Color.sage).frame(width: value > 0 ? max(4, 66 * CGFloat(min(1, value))) : 0, height: 4)
             }
     }
 }
