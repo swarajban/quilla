@@ -20,15 +20,23 @@
     <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
     <symbol id="text" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h9"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+    <symbol id="filter-icon" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
   </svg>
   <aside aria-label="Meeting library">
     <header>
-      <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
+      <div class="library-heading">
+        <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
+        <button id="filters" aria-haspopup="dialog"><svg><use href="#filter-icon"/></svg>Filters</button>
+      </div>
       <label class="search">
         <svg><use href="#search"/></svg>
         <input type="search" id="query" aria-label="Search meetings" aria-keyshortcuts="/" placeholder="Search meetings" maxlength="200" autocomplete="off" enterkeyhint="search" spellcheck="false">
         <kbd>/</kbd>
       </label>
+      <div id="active-filters" hidden>
+        <span></span>
+        <button aria-label="Clear filters">Clear</button>
+      </div>
     </header>
     <nav aria-label="Meetings">
       <div id="results"></div>
@@ -41,6 +49,25 @@
       <form method="post" action="/owner/logout"><button>Sign out</button></form>
     </footer>
   </aside>
+  <dialog id="filter-dialog" aria-labelledby="filter-title">
+    <form>
+      <h2 id="filter-title">Filter meetings</h2>
+      <label>Recorded on
+        <select name="source">
+          <option value="">All devices</option>
+          <option value="mac">Mac</option>
+          <option value="ios">iPhone</option>
+        </select>
+      </label>
+      <label>From<input name="start" type="date" min="0001-01-01" max="9999-12-31"></label>
+      <label>Through<input name="end" type="date" min="0001-01-01" max="9999-12-31"></label>
+      <div class="dialog-actions">
+        <button type="reset">Clear</button>
+        <button type="button" id="cancel-filters">Cancel</button>
+        <button class="primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
   <main id="reader" tabindex="-1">
     <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
     <p id="notice" role="status"></p>
