@@ -29,7 +29,8 @@ import Testing
     #expect(review.changed)
     #expect(try review.edits.edited().segments.map(\.speaker) == ["me", "Ari Lund", "Lee Okafor", "me", "Jo Marsh"])
     review.revert()
-    #expect(!review.changed && (try review.edits.edited()) == transcript)
+    #expect(!review.changed)
+    #expect(try review.edits.edited() == transcript)
 
     guard let destination = ProcessInfo.processInfo.environment["QUILL_RENDER_DIR"] else { return }
     let output = URL(fileURLWithPath: destination, isDirectory: true)
