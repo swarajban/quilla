@@ -147,6 +147,8 @@ final class AppController {
     private var idleTimer: Timer?
     /// Last stopped session, offered as "Resume last meeting" in the menu.
     private var resumable: (dir: URL, stoppedAt: Date)?
+    /// The recording's notepad; lines typed while it records carry its time.
+    private var liveNotes: NotesStore?
 
     // Live transcript panel: persists its open/closed preference across
     // sessions within the process; refreshes once a second from the
@@ -154,8 +156,6 @@ final class AppController {
     private var livePanel: LiveTranscriptPanel?
     private var liveRead: Task<Void, Never>?
     private var liveWanted = false
-    /// The recording's notepad; lines typed while it records carry its time.
-    private var liveNotes: NotesStore?
 
     // Meeting detection: another app holding the mic for a sustained stretch
     // while we're idle ≈ a meeting we didn't record. Notify once per
@@ -239,7 +239,6 @@ final class AppController {
         if starting { quitAfterStart = true; return false }
         dictation.stop()
         stopSession()
-        NotesStore.flushAll()
         return true
     }
 
