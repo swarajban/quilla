@@ -6,8 +6,9 @@ final class MacRecordingChecks {
     private let controller: AppController
     private let delegate: MacApplication
     private let window: NSWindow
-    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, escape, enter, twice, now }
+    private enum Route: String, CaseIterable { case library, statusMenu, meetingHint, file, cancel, escape, enter, twice, now, prompt }
     private var panels: [NSWindow] { NSApp.windows.filter { $0.identifier == RecordingStart.identifier && $0.isVisible } }
+    private var prompts: [NSWindow] { NSApp.windows.filter { $0.identifier == MeetingPrompt.identifier && $0.isVisible } }
 
     static func main() {
         guard ProcessInfo.processInfo.environment["QUILL_RECORD_RUNNER"] == "github-hosted",
@@ -92,6 +93,19 @@ final class MacRecordingChecks {
                 item.menu!.performActionForItem(at: item.menu!.index(of: item))
             case .file, .twice:
                 choose("Start or Stop Recording")
+            case .prompt:
+                // The detector's question: a panel that is never key. One
+                // real click on Record must start at once, with no start panel.
+                controller.askAboutMeeting("Zoom")
+                try await waitFor("prompt: not shown") { prompts.count == 1 }
+                precondition(!prompts[0].isKeyWindow && window.isKeyWindow)
+                click(prompts[0], x: 81, y: 25)
+                try await waitFor("prompt: no start attempt") { library.failure != nil }
+                precondition(prompts.isEmpty && panels.isEmpty && !library.starting && library.live == nil)
+                precondition(library.failure?.hasPrefix("Recording couldn’t start.") == true)
+                print("prompt: Record in the meeting prompt reached the blocked folder; prompt closed")
+                controller.dismissMeetingAsk()
+                continue
             case .now:
                 choose("Start Recording Now")
                 try await waitFor("now: no start attempt") { library.failure != nil }
