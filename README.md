@@ -43,8 +43,12 @@ download a model, run a hook or move meetings.
 - **Recording** — choose the same microphone as the menu bar, voice processing,
   meeting detection, recordings root and optional summary mirror. Restart to
   switch recording folders, apply detection changes or recover from a failed
-  startup check. At launch Quilla resumes pending work in the selected root,
-  including cloud transcription, sync retries and missing summary mirrors.
+  startup check. At launch Quilla finishes only work it started itself in the
+  selected root: transcription, sync retries and summary mirrors for meetings
+  this installation recorded or that you sent for processing. It keeps that
+  short list in `.quilla-work.json` and never goes through the folder looking
+  for more, so meetings from an older version or another Mac are opened
+  without being transcribed, uploaded, mirrored or changed.
 - **Transcription** and **Summaries** — choose engines, language, key terms,
   streaming, provider, model and instructions. Apply on the next recording.
   New sessions remember whether they were record-only, on-device or cloud.
@@ -54,11 +58,12 @@ download a model, run a hook or move meetings.
   for the original mode at launch. A recovered transcript is only summarized
   if its original provider is still selected and summaries are still on.
   Missing or unknown summary destinations skip automatic summarization.
-  Older unmarked sessions can't distinguish an intentional opt-out from an
-  interrupted job. As before, those without a transcript may be processed
-  on launch when transcription is enabled. Keep transcription off or use a
-  separate root if that history should stay private. User-configured shell
-  hooks still run after recording, even with transcription off.
+  Older sessions without a transcript are never processed on launch, whatever
+  the settings say; each one is transcribed only when you ask for that
+  meeting and confirm the engine its audio goes to. A meeting pinned to one
+  engine or provider is never sent to another, and one recorded with
+  transcription or summaries off stays that way. User-configured shell hooks still run after recording, even with
+  transcription off.
 - **Library Sync** — set an HTTPS destination and a distinct device token.
   To change destinations, replace the token or disable sync and clear it.
   Remove any `QUILL_LIBRARY_TOKEN` override first. See [sync](docs/mac-library-sync.md).
@@ -283,6 +288,12 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `summary.json` | LLM meeting summary — provider provenance + the summary text |
 | `summary.md` | the same summary rendered for reading |
 | `transcribe.log` | transcription + summary progress/errors for this session |
+| `consent.json` | only for a meeting recorded before engines and providers were pinned, or recovered locally: which provider you confirmed its audio or text may go to, and when |
+
+The recordings root itself holds `.quilla-work.json` only while this
+installation has unfinished work (a transcript, notes mirror or upload it
+started). It is removed when that work is done, and a copy that arrives inside
+an archive from another Mac is ignored.
 
 Two tracks on purpose: speech models do better on clean single-source audio,
 and mic-vs-system is free two-party diarization — `me` vs `them` with no
@@ -319,7 +330,8 @@ share one clock, and merged by timestamp. Jobs run in a serial queue — you can
 start a new recording while the last one transcribes. If a required track or
 gap repair fails, Quilla logs it in `transcribe.log` and moves on to the next
 meeting. Successful batch results stay local in `transcript.partial.json`.
-Relaunch with the original engine enabled to retry unfinished work. A successful
+Relaunch with the original engine enabled to retry unfinished work from this
+installation. A successful
 empty transcription counts as silence, not a failed job. Record-only sessions
 aren’t queued.
 

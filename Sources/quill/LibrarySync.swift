@@ -46,6 +46,14 @@ private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 actor LibrarySync {
+    /// Told when an upload becomes outstanding and when it no longer is, so
+    /// whoever owns this worker can retry after a relaunch without scanning
+    /// the recordings folder.
+    struct Tracking: Sendable {
+        var pending: @Sendable (URL) -> Void = { _ in }
+        var settled: @Sendable (URL) -> Void = { _ in }
+    }
+
     private struct Receipt: Codable {
         enum State: String, Codable { case pending, synced, empty }
         let revision: UUID
@@ -79,14 +87,17 @@ actor LibrarySync {
     }
     private var retries: [URL: Task<Void, Never>] = [:]
     private let retryDelay: Duration
+    private let tracking: Tracking
 
     init(
         config: @escaping @Sendable () -> LibraryConfig = Config.library,
         retryDelay: Duration = .seconds(300),
+        tracking: Tracking = Tracking(),
         send: @escaping @Sendable (URLRequest) async throws -> Int = LibrarySync.upload
     ) {
         self.config = config
         self.retryDelay = retryDelay
+        self.tracking = tracking
         self.send = send
     }
 
@@ -127,6 +138,7 @@ actor LibrarySync {
         queue.removeAll { $0 == dir }
         retries.removeValue(forKey: dir)?.cancel()
         Receipt(revision: UUID(), state: .pending).write(dir)
+        tracking.pending(dir)
     }
 
     func beginPublication(_ transcript: Transcript, in dir: URL, metadata: Data) throws -> Bool {
@@ -142,6 +154,7 @@ actor LibrarySync {
             } else {
                 try? FileManager.default.removeItem(at: dir.appendingPathComponent("library-sync.json"))
             }
+            if previous?.state != .pending { tracking.settled(dir) }
             throw error
         }
         publishing.insert(dir.path)
@@ -153,7 +166,12 @@ actor LibrarySync {
         enqueue(dir)
     }
 
+    /// Retry uploads left outstanding by an earlier run. `entries` are the
+    /// meetings the caller knows it started; nothing else is looked at.
     func resumePending(_ entries: [URL]) {
+        for dir in entries where Receipt.read(dir)?.state != .pending {
+            tracking.settled(dir)
+        }
         guard config().destination != nil else { return }
         for dir in entries where FileManager.default.fileExists(
             atPath: dir.appendingPathComponent("transcript.json").path
@@ -189,6 +207,7 @@ actor LibrarySync {
                     receipt.state = .empty
                     receipt.failure = nil
                     receipt.write(dir)
+                    tracking.settled(dir)
                     continue
                 }
                 request = prepared
@@ -203,6 +222,7 @@ actor LibrarySync {
                 receipt.state = .synced
                 receipt.failure = nil
                 receipt.write(dir)
+                tracking.settled(dir)
             } else {
                 failed(dir, receipt, status.map { "HTTP \($0)" } ?? "network error")
             }
