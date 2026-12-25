@@ -54,7 +54,16 @@ import UserNotifications
     #expect(bar.toggleItem.title == "Stop recording" && bar.toggleItem.isEnabled && !levelsItem.isHidden)
     #expect(item("Show Time While Recording")?.state == .on)
 
+    #expect(item("Keep Recording")?.isHidden == true)
+    bar.show(RecorderStatus(phase: .recording(seconds: 250), stream: "live", quiet: true, stopsIn: 45))
+    #expect(titles().contains("No sound for a while · stopping in 0:45") && item("Keep Recording")?.isHidden == false)
+    var kept = 0
+    bar.onKeepRecording = { kept += 1 }
+    menu.performActionForItem(at: menu.indexOfItem(withTitle: "Keep Recording"))
+    #expect(kept == 1)
+
     bar.show(RecorderStatus(phase: .finishing))
+    #expect(item("Keep Recording")?.isHidden == true)
     #expect(titles().first == "Saving the recording…" && levelsItem.isHidden)
 
     bar.show(RecorderStatus(phase: .idle, pipeline: .writingNotes("Studio sync")))
