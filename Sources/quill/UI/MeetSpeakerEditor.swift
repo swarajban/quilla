@@ -45,12 +45,10 @@ struct MeetSpeakerEditor: View {
         return "\(turns.count == 1 ? "1 turn" : "\(turns.count) turns") · \(time)"
     }
 
-    static func review(_ transcript: Transcript, in dir: URL) -> MeetSpeakers? {
+    static func review(_ transcript: Transcript, in dir: URL, player: MeetingPlayer) -> MeetSpeakers? {
         let review = Review(transcript)
         let folder = dir.lastPathComponent
         let name = RecordingSession.name(from: folder).map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        PlaybackCommands.shared.player?.pause()
-        let player = MeetingPlayer.forRecordings()
         let loading = Task { await player.load(dir) }
         let editor = Self(review: review, title: MeetingTitle.sidecar(in: dir)?.text ?? name ?? folder,
                           participants: participants(in: dir), player: player)
@@ -164,7 +162,7 @@ struct MeetSpeakerEditor: View {
                 Button { listen(to: i) } label: {
                     Image(systemName: playing ? "stop.circle.fill" : "play.circle").foregroundStyle(Color.rust)
                 }
-                .buttonStyle(.plain).pointingHand()
+                .buttonStyle(.plain).pointingHand().disabled(player.held)
                 .help(playing ? "Stop" : "Hear this turn").accessibilityLabel(playing ? "Stop" : "Hear this turn")
             }
             Text("\(Transcript.clock(turn.start_ms))  \(turn.text)").foregroundStyle(.secondary)

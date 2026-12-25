@@ -63,3 +63,26 @@ import Testing
             .write(to: output.appendingPathComponent("speakers-\(dark ? "dark" : "light").png"))
     }
 }
+@MainActor @Test func speakerSamplesRespectCaptureWithoutAMountedEditor() async throws {
+    let fixture = try Fixtures()
+    defer { fixture.clean() }
+    let dir = try fixture.add("Courtyard cinema planning")
+    try fixture.tone("mic.caf", in: dir, seconds: 3)
+    try fixture.tracks(in: dir, mic: ["mic.caf"], system: [], micOffsets: [0], systemOffsets: [])
+    let library = MeetingLibrary(root: fixture.root)
+    let sample = library.beginSpeakerReview()
+    await sample.load(dir)
+    #expect(sample.available && !sample.held)
+    sample.play()
+    library.startingDir = dir
+    #expect(sample.held && !sample.playing)
+    sample.play(from: 1)
+    #expect(!sample.playing)
+    let next = library.beginSpeakerReview()
+    #expect(next.held)
+    library.started(LocalMeeting(id: dir, started: fixture.now, duration: 0, meet: false), stream: nil)
+    library.startingDir = nil
+    #expect(next.held)
+    library.stopped(processing: false)
+    #expect(!next.held && !next.playing && sample.held)
+}

@@ -151,6 +151,22 @@ final class MeetingLibrary {
 
     let root: URL
     let player = MeetingPlayer.forRecordings()
+    @ObservationIgnored private weak var samplePlayer: MeetingPlayer?
+
+    func beginSpeakerReview() -> MeetingPlayer {
+        player.pause()
+        samplePlayer?.held = true
+        let sample = MeetingPlayer.forRecordings()
+        samplePlayer = sample
+        updatePlaybackHold()
+        return sample
+    }
+
+    private func updatePlaybackHold() {
+        let held = startingDir != nil || live != nil
+        player.held = held
+        samplePlayer?.held = held
+    }
     var record: () -> Void = {}
     var review: (URL) -> Void = { _ in }
     var resume: () -> Void = {}
@@ -158,12 +174,12 @@ final class MeetingLibrary {
     var resumable: URL?
     var readOnly = false
     var startingDir: URL? {
-        didSet { player.held = startingDir != nil || live != nil }
+        didSet { updatePlaybackHold() }
     }
     var starting: Bool { startingDir != nil }
     var failure: String?
     var live: Live? {
-        didSet { player.held = startingDir != nil || live != nil }
+        didSet { updatePlaybackHold() }
     }
     var processing = Set<String>()
     var failed = Set<String>()
