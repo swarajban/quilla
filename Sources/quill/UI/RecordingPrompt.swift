@@ -1,3 +1,4 @@
+import CoreAudio
 import SwiftUI
 
 /// Confirms a new recording: its name, microphone and where the audio goes.
@@ -40,6 +41,19 @@ final class RecordingStart {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
     private var panel: Panel?
+    private var current: RecordingPrompt.Options?
+    private var devices = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    private lazy var refresh: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        MainActor.assumeIsolated {
+            self?.current?.updatedInputs = InputDevices.inputs()
+        }
+    }
+
+    func selectedFromMenu(_ uid: String?) {
+        current?.selectedFromMenu(uid)
+    }
     /// Rows another feature shows under the meeting name, such as a calendar
     /// event to attach. It keeps its own state; the panel only displays it
     /// and lends it the name being typed. Called once each time the panel opens.
@@ -62,8 +76,9 @@ final class RecordingStart {
             return
         }
         let options = RecordingPrompt.Options()
-        options.mic = InputDevices.selectedUID
-        options.openedWithMic = options.mic
+        options.selectedFromMenu(InputDevices.selectedUID)
+        current = options
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, refresh)
         options.meet = Self.separatesMeetSpeakers
         options.template = RecordingHooks.defaultTemplate()
         let processing = RecordingDisclosure.text(
@@ -101,6 +116,8 @@ final class RecordingStart {
 
     func close() {
         guard let panel else { return }
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, refresh)
+        current = nil
         self.panel = nil
         panel.orderOut(nil)
         // Closing is asked for from inside the panel's own event handling.
@@ -112,8 +129,13 @@ struct RecordingPrompt: View {
     @Observable final class Options {
         var name = ""
         var mic: String?
-        /// The microphone selected when the panel opened.
         var openedWithMic: String?
+        var updatedInputs: [InputDevices.Device]?
+
+        func selectedFromMenu(_ uid: String?) {
+            mic = uid
+            openedWithMic = uid
+        }
         var meet = false
         var template: String?
     }
@@ -132,6 +154,7 @@ struct RecordingPrompt: View {
 
     var body: some View {
         @Bindable var options = options
+        let inputs = options.updatedInputs ?? self.inputs
         VStack(alignment: .leading, spacing: 17) {
             HStack {
                 Plume().frame(width: 26, height: 26)

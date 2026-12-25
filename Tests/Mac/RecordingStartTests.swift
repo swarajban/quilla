@@ -13,6 +13,20 @@ import Testing
         == "Audio is transcribed on this Mac. xAI receives the transcript for a summary.")
 }
 
+@MainActor @Test func lastMicrophoneChoiceWinsAcrossTheMenuAndPanel() {
+    let options = RecordingPrompt.Options()
+    options.selectedFromMenu("built-in")
+    options.mic = "headset"
+    options.updatedInputs = []
+    #expect(options.mic == "headset")
+    options.selectedFromMenu(nil)
+    #expect(options.mic == nil && options.openedWithMic == nil)
+    options.updatedInputs = [.init(id: 2, uid: "headset", name: "Headset")]
+    #expect(options.mic == nil)
+    options.mic = "headset"
+    #expect(options.mic != options.openedWithMic)
+}
+
 @MainActor @Test func recordingHooksDoNothingUntilInstalled() {
     #expect(RecordingHooks.templates().isEmpty && RecordingHooks.defaultTemplate() == nil)
     RecordingHooks.offerStart()

@@ -211,7 +211,10 @@ final class AppController {
         }
         menuBar.micDevices = { InputDevices.inputs().map { ($0.uid, $0.name) } }
         menuBar.selectedMicUID = { InputDevices.selectedUID }
-        menuBar.onSelectMic = { uid in InputDevices.selectedUID = uid }
+        menuBar.onSelectMic = { [weak self] uid in
+            InputDevices.selectedUID = uid
+            self?.start.selectedFromMenu(uid)
+        }
         menuBar.update(recording: false, elapsed: nil)
         // Optional features (calendar, templates) install their recording
         // hooks here, one line each.
