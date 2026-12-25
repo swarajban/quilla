@@ -42,6 +42,7 @@ struct MeetingReader: View {
                     }
                 } else if document == nil {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Opening meeting")
                 } else {
                     missing
                 }
@@ -78,9 +79,7 @@ struct MeetingReader: View {
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.rust)
             .buttonStyle(.plain)
-            Text(meeting.title)
-                .font(.system(size: 37, weight: .semibold, design: .serif))
-                .lineLimit(2).minimumScaleFactor(0.7).textSelection(.enabled)
+            ReaderTitle(library: library, meeting: meeting, editable: live == nil && !library.readOnly)
             HStack(spacing: 17) {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
@@ -113,6 +112,7 @@ struct MeetingReader: View {
                     .foregroundStyle(follow ? Color.sage : Color.muted)
                     .pointingHand()
                     .help("Scroll to the latest words as they arrive")
+                    .accessibilityLabel("Follow live").accessibilityValue(follow ? "On" : "Off").accessibilityAddTraits(.isToggle)
                 }
             }
             Spacer(minLength: 0)
@@ -126,6 +126,7 @@ struct MeetingReader: View {
             }
             .task(id: library.copied) {
                 guard library.copied else { return }
+                AccessibilityNotification.Announcement("Copied").post()
                 try? await Task.sleep(for: .seconds(1.6))
                 library.copied = false
             }
@@ -165,9 +166,9 @@ struct MeetingReader: View {
         }()
         return VStack(spacing: 12) {
             if processing && live == nil {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).accessibilityHidden(true)
             } else {
-                Image(systemName: transcript ? "waveform" : "text.alignleft").font(.title)
+                Image(systemName: transcript ? "waveform" : "text.alignleft").font(.title).accessibilityHidden(true)
             }
             Text(message).font(.system(size: 20, weight: .medium, design: .serif))
             if live == nil && !processing && !meeting.interrupted {
