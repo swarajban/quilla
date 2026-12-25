@@ -271,6 +271,7 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `transcript.md` | the same transcript rendered for reading |
 | `summary.json` | LLM meeting summary — provider provenance + the summary text |
 | `summary.md` | the same summary rendered for reading |
+| `insights.json` | a short title and the action items, decisions and open questions read out of that summary |
 | `transcribe.log` | transcription + summary progress/errors for this session |
 
 Two tracks on purpose: speech models do better on clean single-source audio,
@@ -382,10 +383,25 @@ transcript. The import and its attendee list are not stored or uploaded.
 
 When a transcript is written, quill asks an LLM to summarize it. xAI
 (`grok-4.5`) is the default provider; Anthropic (`claude-sonnet-5`) is a
-config switch. The summary is written as `summary.md` next to the transcript
-and covers Summary / Key topics / Decisions / Action items / Open questions.
+config switch. The summary is written as `summary.md` next to the transcript:
+a two-sentence gist, then decisions, action items (with the owner and the
+date when one was stated), open questions, and a section for each topic.
+It is written only from what was said, in the meeting's language, and uses
+the speaker names in the transcript ("You" is the person recording).
 Summaries are best-effort — a failure only adds a line to `transcribe.log`,
 and disabling them never affects recording or transcripts.
+
+A recording with next to nothing in it is not sent anywhere. A meeting too
+long for one request (roughly four hours of speech) is read in parts and the
+parts are combined, which costs one request per part plus one.
+
+`insights.json` holds a short title for the meeting and the structured
+action items, derived from the summary that was just written with no extra
+request. It is written for new summaries only; meetings recorded earlier are
+never re-summarized on their own. The exact prompts are pinned in
+`Tests/Fixtures/Summaries/`, and `swift test --filter Summary` runs the whole
+pipeline against synthetic meetings and a scripted provider, without a key
+and without a network.
 
 ## Dictation
 
