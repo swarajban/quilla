@@ -46,8 +46,9 @@ final class RecordingStart {
         mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
     private lazy var refresh: @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void = { [weak self] _, _ in
+        guard let self else { return }
         MainActor.assumeIsolated {
-            self?.current?.updatedInputs = InputDevices.inputs()
+            self.current?.updatedInputs = InputDevices.inputs()
         }
     }
 
