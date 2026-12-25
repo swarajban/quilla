@@ -57,6 +57,15 @@ Keychain protects storage, not a compromised running device.
    works locally; Share sends the entire selected section to the destination
    you choose, not just the matching lines.
 
+## Shortcuts and Action Button
+
+In Shortcuts, add Quilla’s **Record Meeting** action. On a supported iPhone,
+assign the shortcut in **Settings → Action Button → Shortcut**. The action
+requires an unlocked device and opens Quilla for confirmation. Ask everyone
+first, then tap **Start recording** and wait for **Recording**. The shortcut
+does not start capture in the background, replace an open draft or interrupt
+an active meeting. Without a transcription key it opens setup instead.
+
 ## Recovery
 
 - **Reconnecting** means the microphone is still running. After the first

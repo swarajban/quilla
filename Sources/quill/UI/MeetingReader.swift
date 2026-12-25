@@ -39,6 +39,12 @@ struct MeetingReader: View {
                     NotesPane(dir: meeting.id, editable: !library.readOnly).padding(.leading, 8 - inset).padding(.top, 8)
                 } else if transcript {
                     transcriptView
+                } else if !meeting.interrupted, live == nil, let draft = SummaryDrafts.shared.draft(for: meeting.id) {
+                    ReaderDraft(text: draft)
+                } else if !meeting.interrupted, live == nil, !processing, let document, !document.previousRevision,
+                          document.summary.isEmpty, let source = document.transcript, !source.segments.isEmpty {
+                    ReaderGenerate(library: library, dir: meeting.id, revision: source.recordingRevision)
+                        .id(meeting.id)
                 } else if let document, !document.summary.isEmpty {
                     Summary(markdown: document.summary, landing: library.landing?.kind == .summary ? library.landing : nil)
                 } else if document == nil {
@@ -105,7 +111,14 @@ struct MeetingReader: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 22) {
+        ViewThatFits(in: .horizontal) {
+            actionRow
+            actionRow.labelStyle(.iconOnly)
+        }
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 14) {
             if live == nil {
                 ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript && !notes) {
                     library.showTranscript = false
@@ -120,6 +133,7 @@ struct MeetingReader: View {
             } else {
                 Label("Live transcript", systemImage: "waveform")
                     .foregroundStyle(Color.rust).fontWeight(.semibold)
+                    .help("Live transcript").accessibilityLabel("Live transcript")
                 if live?.stream != nil {
                     Button(follow ? "Following live" : "Follow live",
                            systemImage: follow ? "checkmark.circle.fill" : "arrow.down.circle") {
@@ -137,7 +151,9 @@ struct MeetingReader: View {
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .pointingHand().help("Review Google Meet speaker names")
+                    .accessibilityLabel("Review Google Meet speaker names")
             }
+            AskButton().labelStyle(.iconOnly)
             Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
                 library.copyContent()
             }
@@ -149,6 +165,7 @@ struct MeetingReader: View {
             }
             .pointingHand().disabled(transcript ? segments.isEmpty : document?.summary.isEmpty != false)
             .help(transcript ? "Copy full transcript (⇧⌘C)" : "Copy summary (⇧⌘C)")
+            .accessibilityLabel(transcript ? "Copy full transcript" : "Copy summary")
             .opacity(notes ? 0 : 1).allowsHitTesting(!notes).accessibilityHidden(notes)
         }
         .buttonStyle(.plain).foregroundStyle(Color.muted).lineLimit(1).frame(height: 44)
@@ -161,14 +178,11 @@ struct MeetingReader: View {
                     : live.stream.map { "Live transcription: \($0)" } ?? "Live transcription is off for this recording."
                 Text(status).foregroundStyle(Color.rust).padding(.top, 14)
             }
-            SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: $library.focusFind)
-                .padding(.vertical, 16)
-                .onChange(of: library.find) { if !library.find.isEmpty { library.showTranscript = true } }
             if segments.isEmpty {
                 missing
             } else {
-                TranscriptTurns(segments: segments, term: library.find, following: live != nil && follow,
-                                player: live == nil && player.dir == meeting.id && player.available ? player : nil)
+                TranscriptTurns(library: library, segments: segments, following: live != nil && follow,
+                                audible: live == nil && player.dir == meeting.id && player.available)
             }
         }
     }
@@ -221,6 +235,7 @@ private struct ReaderTab: View {
         }
         .pointingHand().onHover { hovered = $0 }
         .padding(.horizontal, -7)
+        .help(name).accessibilityLabel(name)
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

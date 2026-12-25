@@ -17,6 +17,7 @@ struct DiagnosticFacts: Equatable {
     struct Storage: Equatable {
         var meetings: Int
         var bytes: Int64
+        var incomplete = false
     }
 
     var version = ""
@@ -55,6 +56,7 @@ struct DiagnosticFacts: Equatable {
     var notes: Folder?
     var folderGuidance: String?
     var storage: Storage?
+    var storageUnavailable = false
 
     static func source(of key: Credential, in json: [String: Any], environment: [String: String],
                        store: any CredentialStore) -> KeySource {
@@ -323,12 +325,19 @@ struct Diagnostics: Equatable {
 
     private static func storage(_ facts: DiagnosticFacts) -> [Row] {
         guard facts.recordings.usable else { return [] }
+        if facts.storageUnavailable {
+            return [Row(id: "storage", title: "Recordings", level: .info,
+                        detail: "Couldn’t measure the recordings folder. Check that it’s still connected and try again.")]
+        }
         guard let storage = facts.storage else {
             return [Row(id: "storage", title: "Recordings", level: .info, detail: "Measuring…")]
         }
         let size = ByteCountFormatter.string(fromByteCount: storage.bytes, countStyle: .file)
         let meetings = storage.meetings == 1 ? "1 meeting" : "\(storage.meetings) meetings"
-        return [Row(id: "storage", title: "Recordings", level: .info, detail: "\(meetings), \(size) on disk.")]
+        let detail = storage.incomplete
+            ? "\(meetings) found. \(size) in readable subfolders. Some files couldn’t be counted."
+            : "\(meetings). Files in all visible subfolders total \(size)."
+        return [Row(id: "storage", title: "Recordings", level: .info, detail: detail)]
     }
 
     /// The report Copy Report puts on the pasteboard.
@@ -363,19 +372,38 @@ enum StorageUsage {
             at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return nil }
         var meetings = 0
         var bytes: Int64 = 0
+        var incomplete = false
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
         for entry in entries {
-            guard (try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
-                .map({ $0.isDirectory == true && $0.isSymbolicLink != true }) == true else { continue }
-            if files.fileExists(atPath: entry.appendingPathComponent("meta.json").path) { meetings += 1 }
-            guard let walker = files.enumerator(at: entry, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                                                options: [], errorHandler: nil) else { continue }
+            guard !Task.isCancelled else { return nil }
+            guard let info = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+                incomplete = true
+                continue
+            }
+            guard info.isDirectory == true, info.isSymbolicLink != true else { continue }
+            guard let walker = files.enumerator(at: entry, includingPropertiesForKeys: Array(keys),
+                                                options: [], errorHandler: { _, _ in
+                incomplete = true
+                return true
+            }) else {
+                incomplete = true
+                continue
+            }
             for case let file as URL in walker {
-                guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                      values.isRegularFile == true else { continue }
-                bytes += Int64(values.fileSize ?? 0)
+                guard !Task.isCancelled else { return nil }
+                guard let values = try? file.resourceValues(forKeys: keys) else {
+                    incomplete = true
+                    continue
+                }
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                if walker.level == 1, file.lastPathComponent == "meta.json" { meetings += 1 }
+                guard let size = values.fileSize else { incomplete = true; continue }
+                let sum = bytes.addingReportingOverflow(Int64(size))
+                guard !sum.overflow else { return nil }
+                bytes = sum.partialValue
             }
         }
-        return DiagnosticFacts.Storage(meetings: meetings, bytes: bytes)
+        return DiagnosticFacts.Storage(meetings: meetings, bytes: bytes, incomplete: incomplete)
     }
 }
 

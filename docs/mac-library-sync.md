@@ -36,12 +36,14 @@ or `on_stop` hook. It doesn't import existing recordings or sync dictation.
 ## What gets sent
 
 New meetings started and stopped with sync configured for the same destination
-get a stable ID in `meta.json`. A background worker sends the title (the
-normalized recording name or “Meeting”), UTC start, duration, source `mac`,
+get a stable ID in `meta.json`. A background worker sends the title (excluding
+calendar-derived titles), UTC start, duration, source `mac`,
 speaker- and time-labeled text, and Markdown summary to
 `PUT /api/meetings/{id}`. A missing or failed summary is sent as `null`.
 No audio, recording paths, logs, or transcript metadata are attached. The
 existing transcription and summary providers still follow their own settings.
+Renaming a meeting already synced to the configured destination can send a
+title-only update. A rename never enrolls an older meeting.
 
 Resume or reprocess an enrolled meeting to update the same ID. Enabling sync
 later does not opt old meetings in, even when the transcription queue recovers
@@ -54,8 +56,9 @@ uploads. Resuming a recording while sync is off leaves the extended meeting loca
 
 `library-sync.json` in each enrolled, processed recording folder shows `pending`,
 `synced` (any 2xx), or `empty` (no speech to send). Keep the local files until
-sync finishes. Failures leave a short reason there and on stderr. They retry
-after five minutes while quill runs and on the next launch. Only uploads this
+sync finishes. Failures leave a short reason there and on stderr. Network
+failures, HTTP 408, 429 and server errors retry with increasing delays from
+30 seconds up to 30 minutes. Other refusals don’t retry on a timer. Only uploads this
 installation started are retried at launch; a pending receipt inside a folder
 copied from another Mac is left as it is. An interrupted upload may repeat the
 same PUT, not create another meeting.

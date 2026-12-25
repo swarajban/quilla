@@ -41,9 +41,10 @@ class GateTests(unittest.TestCase):
         name = "loginBootstrapFailureRestoresPreviousState"
         index = next(i for i, case in enumerate(cases) if case[2] == name)
         log = f"✘ Test {name}() recorded an issue at InstallTests.swift:41:2\n"
-        self.assertEqual(gate.failure(root, log + "Test unknown() recorded an issue"), 100 + index)
+        self.assertEqual(gate.failure(root, log + "Test unknown() recorded an issue"), list(gate.decoder(root))[index][0])
         self.assertEqual(gate.failure(root, "Test unknown() recorded an issue"), 71)
-        self.assertEqual(gate.failure(root, "Test run started.\nKilled"), 71)
+        self.assertEqual(gate.failure(root, "Test run started.\nKilled"), 83)
+        self.assertEqual(gate.failure(root, "Test run started.\nerror: Exited with unexpected signal code 4"), 82)
         self.assertEqual(gate.failure(root, "error: missing dependency"), 70)
 
     def test_no_tests_and_timed_out_checks_fail_closed(self):
@@ -51,11 +52,21 @@ class GateTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, "Test run with 0 tests passed")
             with self.assertRaises(SystemExit) as error:
                 gate.gate(SOURCE.parent, SOURCE)
-            self.assertEqual(error.exception.code, 71)
+            self.assertEqual(error.exception.code, 81)
             run.side_effect = subprocess.TimeoutExpired("swift", 420)
             with self.assertRaises(SystemExit) as error:
                 gate.gate(SOURCE.parent, SOURCE)
             self.assertEqual(error.exception.code, 80)
+
+    def test_large_suite_has_no_overflow_or_stage_code_collisions(self):
+        cases = [(Path("Test.swift"), i, f"check{i}") for i in range(400)]
+        with patch.object(gate, "cases", return_value=cases):
+            codes = [code for code, _ in gate.decoder(SOURCE)]
+            self.assertEqual(len(codes), 400)
+            self.assertEqual(len(set(codes)), 200)
+            self.assertTrue(all(16 <= n <= 69 or 100 <= n <= 254 for n in codes))
+            self.assertEqual(gate.failure(SOURCE, "Test Suite.check399() recorded an issue"), codes[-1])
+            self.assertEqual(gate.failure(SOURCE, "Test check399() failed after 1 second"), codes[-1])
 
 
 class StampTests(unittest.TestCase):

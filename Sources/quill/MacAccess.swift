@@ -88,7 +88,15 @@ struct FolderAccess {
     let recordingsUnavailable: Bool
     let notesUnavailable: Bool
     let stale: Bool
+    private let grants: [String: (path: String, bookmark: String)]
     var failed: Bool { recordingsUnavailable || notesUnavailable }
+
+    func matches(_ json: [String: Any]) -> Bool {
+        let bookmarks = json["mac_bookmarks"] as? [String: Any]
+        return grants.allSatisfy { key, grant in
+            json[key] as? String == grant.path && bookmarks?[key] as? String == grant.bookmark
+        }
+    }
 
     var guidance: String? {
         if recordingsUnavailable {
@@ -108,6 +116,7 @@ struct FolderAccess {
 
     init(json: [String: Any], resolve: (Data, inout Bool) throws -> URL = Self.resolve) {
         var stale = false
+        var grants: [String: (path: String, bookmark: String)] = [:]
         func folder(_ key: String) -> (URL?, Bool) {
             guard let path = json[key] as? String, !path.isEmpty else { return (nil, false) }
             var outdated = false
@@ -115,11 +124,13 @@ struct FolderAccess {
                   let data = Data(base64Encoded: encoded),
                   let url = try? resolve(data, &outdated) else { return (nil, true) }
             stale = stale || outdated
+            grants[key] = (path, encoded)
             return (url, false)
         }
         (recordings, recordingsUnavailable) = folder("recordings_dir")
         (notes, notesUnavailable) = folder("notes_dir")
         self.stale = stale
+        self.grants = grants
     }
 
     private static func resolve(_ data: Data, _ stale: inout Bool) throws -> URL {

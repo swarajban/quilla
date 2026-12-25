@@ -131,6 +131,30 @@ private func row(_ id: String, in diagnostics: Diagnostics) -> Diagnostics.Row? 
         #expect(row("storage", in: diagnostics) == nil)
     }
 
+    @Test func unavailableAndPartialStorageAreNotReportedAsEmpty() {
+        var facts = DiagnosticFacts()
+        facts.recordings = .init(path: "/Recordings", usable: true)
+        facts.storageUnavailable = true
+        #expect(row("storage", in: Diagnostics(facts))?.detail.contains("Couldn’t measure") == true)
+        facts.storageUnavailable = false
+        facts.storage = .init(meetings: 1, bytes: 100, incomplete: true)
+        #expect(row("storage", in: Diagnostics(facts))?.detail.contains("Some files couldn’t be counted") == true)
+    }
+
+    @Test func onlyRegularTopLevelMetadataCountsAsAMeeting() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("folder")
+        let nested = folder.appendingPathComponent("nested")
+        try files.createDirectory(at: nested, withIntermediateDirectories: true)
+        let marker = nested.appendingPathComponent("meta.json")
+        try Data(count: 42).write(to: marker)
+        try files.createSymbolicLink(at: folder.appendingPathComponent("meta.json"), withDestinationURL: marker)
+        try files.createDirectory(at: root.appendingPathComponent("other/meta.json"), withIntermediateDirectories: true)
+        #expect(StorageUsage.measure(root) == .init(meetings: 0, bytes: 42))
+    }
+
     @Test func storageCountsMeetingFoldersWithoutOpeningThem() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

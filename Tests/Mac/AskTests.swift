@@ -151,6 +151,8 @@ struct AskRetrievalTests {
         #expect(AskText.tokens("Q3 — 80 chairs, 5 rows") == ["q3", "80", "chair", "5", "row"])
         #expect(AskText.tokens("Zoë’s naïve résumé") == AskText.tokens("zoe's naive resume"))
         #expect(AskText.tokens("the of and to").isEmpty)
+        #expect(AskText.keywords("What was decided about the company's strategy and the Strategy budgets?") == "decid compan strateg budget")
+        #expect(AskText.keywords("the of and to").isEmpty && AskText.keywords("alpha beta gamma", limit: 2) == "alpha beta")
     }
 
     @Test func ranksThePassageThatAnswers() {
