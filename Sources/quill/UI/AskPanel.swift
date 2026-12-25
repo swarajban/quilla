@@ -8,6 +8,12 @@ extension View {
     }
 }
 
+/// Set by an `AskButton` placed in the reader, so the floating one steps aside.
+private struct AskButtonPlaced: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 private struct AskPanelHost: ViewModifier {
     let center: AskCenter
     let library: MeetingLibrary
@@ -17,6 +23,11 @@ private struct AskPanelHost: ViewModifier {
             let beside = geometry.size.width >= 700
             HStack(spacing: 0) {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlayPreferenceValue(AskButtonPlaced.self, alignment: .bottomTrailing) { placed in
+                        if !center.visible, !placed, !library.meetings.isEmpty {
+                            AskButton(floating: true).padding(18)
+                        }
+                    }
                 if center.visible && beside {
                     Divider().ignoresSafeArea()
                     AskPanel(center: center, library: library)
@@ -29,22 +40,38 @@ private struct AskPanelHost: ViewModifier {
             }
             .onChange(of: beside, initial: true) { center.covering = !beside }
         }
+        .background {
+            // ⌘J works wherever the button is drawn, and when the panel is open.
+            Button("Ask") { center.toggle() }
+                .keyboardShortcut("j", modifiers: .command)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
         .environment(center)
     }
 }
 
-/// The reader's entry point: opens and closes the panel.
+/// Opens and closes the Ask panel. The library window floats one over the
+/// reader's corner until the reader places its own in its action row.
 struct AskButton: View {
+    var floating = false
     @Environment(AskCenter.self) private var center: AskCenter?
 
     var body: some View {
         if let center {
-            Button("Ask", systemImage: "text.bubble") { center.toggle() }
-                .foregroundStyle(center.visible ? Color.rust : Color.muted)
-                .keyboardShortcut("j", modifiers: .command)
+            let button = Button("Ask", systemImage: "text.bubble") { center.toggle() }
                 .pointingHand()
-                .help(center.visible ? "Close Ask (⌘J)" : "Ask about this meeting or all meetings (⌘J)")
+                .help(center.visible ? "Close Ask (⌘J)" : "Ask about this meeting or all your meetings (⌘J)")
                 .accessibilityAddTraits(center.visible ? .isSelected : [])
+            if floating {
+                button.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.rust)
+                    .padding(.horizontal, 13).frame(height: 32)
+                    .background(Color.paper, in: Capsule())
+                    .overlay(Capsule().stroke(Color.rust.opacity(0.35)))
+                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+            } else {
+                button.foregroundStyle(center.visible ? Color.rust : Color.muted)
+                    .preference(key: AskButtonPlaced.self, value: true)
+            }
         }
     }
 }

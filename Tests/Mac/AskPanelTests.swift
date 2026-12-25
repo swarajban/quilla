@@ -88,6 +88,7 @@ import Testing
     library.refresh()
     try await eventually { library.selection == courtyard && library.document != nil }
     #expect(!center.visible)
+    try await render("ask-button")
     center.show()
     try await render("ask-empty")
     try await render("ask-empty-dark", dark: true)
@@ -103,12 +104,13 @@ import Testing
     try await render("ask-answer")
     try await render("ask-answer-dark", dark: true)
 
-    // Following a citation shows the transcript with the cited turn marked, then lets the mark go.
+    // Following a citation shows the transcript and names the turn for the reader to mark.
     library.showTranscript = false
     center.open(AskRef(turn: 4), startMs: 41_000, sources: [], from: courtyard)
     #expect(library.transcriptVisible && library.find.isEmpty)
     #expect(center.cited { turns.map(\.start_ms) } == 3)
     try await render("ask-citation")
+    center.landed()
     try await eventually(6) { center.cited { turns.map(\.start_ms) } == nil }
 
     // The whole library: nothing is sent until the disclosure is confirmed, and excluded meetings stay out.
@@ -164,7 +166,7 @@ import Testing
     try await render("ask-closed")
     #expect(!center.covering)
 
-    // ⌘J reaches the reader's Ask button. Reported, not required: key routing depends on the hosted window being key.
+    // ⌘J toggles the panel. Reported, not required: key routing depends on the hosted window being key.
     window.makeKeyAndOrderFront(nil)
     app.activate(ignoringOtherApps: true)
     try await Task.sleep(for: .milliseconds(300))

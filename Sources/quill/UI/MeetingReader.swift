@@ -116,7 +116,6 @@ struct MeetingReader: View {
                 }
             }
             Spacer(minLength: 0)
-            AskButton()
             if !meeting.interrupted && document?.transcript?.meetTrackCount != nil && document?.previousRevision == false
                 && library.live == nil && !library.starting && !library.readOnly {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
@@ -251,12 +250,10 @@ private struct Turns: View {
     let segments: [Transcript.Segment]
     let term: String
     let following: Bool
-    @Environment(AskCenter.self) private var ask: AskCenter?
 
     var body: some View {
         let query = term.trimmingCharacters(in: .whitespaces)
         let results = query.isEmpty ? segments : segments.filter { $0.matches(query) }
-        let cited = query.isEmpty ? ask?.cited { segments.map(\.start_ms) } : nil
         if results.isEmpty {
             Text("No matching turns").foregroundStyle(Color.muted).padding(.top)
         } else {
@@ -275,9 +272,6 @@ private struct Turns: View {
                                 }
                                 highlighted(segment.text, query).font(.system(size: 16)).lineSpacing(5)
                             }.textSelection(.enabled)
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(Color.rust.opacity(index == cited ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.horizontal, -8).padding(.vertical, -5)
                         }
                         Color.clear.frame(height: 1).id("latest")
                     }.padding(.top, 6)
@@ -285,11 +279,6 @@ private struct Turns: View {
                 .id(query)
                 .onChange(of: following && query.isEmpty ? results.last : nil, initial: true) {
                     if following && query.isEmpty { proxy.scrollTo("latest", anchor: .bottom) }
-                }
-                .onChange(of: cited, initial: true) {
-                    guard let cited else { return }
-                    proxy.scrollTo(cited, anchor: .center)
-                    ask?.landed()
                 }
             }
         }
