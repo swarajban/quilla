@@ -20,7 +20,7 @@ private struct AskPanelHost: ViewModifier {
 
     func body(content: Content) -> some View {
         GeometryReader { geometry in
-            let beside = geometry.size.width >= 700
+            let beside = geometry.size.width >= 760
             let offered = !center.visible && !library.meetings.isEmpty
             HStack(spacing: 0) {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -30,7 +30,7 @@ private struct AskPanelHost: ViewModifier {
                 if center.visible && beside {
                     Divider().ignoresSafeArea()
                     AskPanel(center: center, library: library)
-                        .frame(width: min(420, max(330, geometry.size.width * 0.38)))
+                        .frame(width: min(440, max(350, geometry.size.width * 0.4)))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
