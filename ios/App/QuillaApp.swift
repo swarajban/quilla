@@ -3,9 +3,42 @@ import SwiftUI
 @main
 struct QuillaApp: App {
     var body: some Scene {
-        WindowGroup { HomeView().tint(.pine) }
+        WindowGroup {
+            #if DEBUG && targetEnvironment(simulator)
+            if let scene = ProcessInfo.processInfo.environment["QUILLA_RENDER"] {
+                RenderScene(scene: scene).tint(.pine)
+            } else {
+                HomeView().tint(.pine)
+            }
+            #else
+            HomeView().tint(.pine)
+            #endif
+        }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+private struct RenderScene: View {
+    let scene: String
+
+    var body: some View {
+        let meeting = Meeting(title: "Design review", durationMs: 754000, transcript: """
+        [00:11:23] What should we show in the first prototype?
+        [00:11:39] Let’s start with a map of the gardens and a short walking route.
+        [00:12:04] We can try it on the west trail this Friday.
+        [00:12:30] I’ll bring a printed copy
+        """, interim: "I’ll bring a printed copy")
+        let recorder = Recorder(meeting: meeting, store: DraftStore(directory: .temporaryDirectory), mic: DeviceMic())
+        let _ = recorder.previewCapture(offline: scene == "offline")
+        ZStack {
+            Color.paper.ignoresSafeArea()
+            LiveCapture(recorder: recorder, cancel: {})
+        }
+        .allowsHitTesting(false)
+    }
+}
+#endif
 
 extension Color {
     static let pine = Color(UIColor { $0.userInterfaceStyle == .dark

@@ -37,7 +37,9 @@ Keychain protects storage, not a compromised running device.
    items; disconnecting either doesn't delete the other or any meetings.
 4. Ask everyone for consent. Tap **Record meeting** and grant microphone access.
    Wait for **Recording** and the timer before speaking. **Pause scroll** lets
-   you read earlier turns without pausing recording. Locking the screen or
+   you read earlier turns without pausing recording. Drag down to pause
+   scrolling, then tap **Follow live** to return. The microphone meter shows
+   input activity, not a guarantee of transcription. Locking the screen or
    switching apps is intended to keep an active recording running.
 5. Tap **Stop recording** and let the last words arrive. Review the transcript,
    edit the title and optionally **Generate summary**. **Save to library** sends
@@ -65,7 +67,9 @@ Keychain protects storage, not a compromised running device.
   text immediately. Wait for catch-up before stopping if you need those words.
   There is no on-disk audio, end-of-meeting audio upload or batch STT fallback.
   If no text arrived, there is no offline transcription to recover.
-- A microphone interruption, rejected credentials or app termination requires
+- A microphone interruption stops input and gives a connected stream the
+  same bounded finish window to transcribe the last captured speech. The
+  review still flags the interruption. An interruption, rejected credentials or app termination requires
   an explicit **Continue recording**. Relaunch never starts the mic. Open the
   text draft under **On this iPhone**; unsummarized drafts can be extended.
   A failed summary doesn't prevent saving. If a save was interrupted or failed,

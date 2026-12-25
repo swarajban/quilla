@@ -21,6 +21,17 @@ struct AudioWindow {
 
     static let samplesPerMs = 24
     static let capacity = 30_000 * samplesPerMs
+    static func level(_ pcm: Data) -> Int {
+        let peak = pcm.withUnsafeBytes { bytes in
+            var peak = 0
+            for offset in stride(from: 0, to: bytes.count - 1, by: 16) {
+                peak = max(peak, abs(Int(bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self))))
+            }
+            return peak
+        }
+        guard peak > 32 else { return 0 }
+        return min(10, Int(log2(Double(peak))) - 4)
+    }
     private var frames = [Frame]()
     private(set) var captured = 0
     private(set) var sent = 0
@@ -59,6 +70,9 @@ final class Recorder {
     private(set) var notice: String?
     private(set) var storageError = false
     private(set) var elapsed: Int
+    private(set) var inputLevel = 0
+    private(set) var bufferedSeconds = 0
+    private(set) var droppedAudio = false
 
     private let store: DraftStore
     private let mic: Microphone
@@ -87,6 +101,7 @@ final class Recorder {
     private var attempted = 0
     private var failures = 0
     private var draining = false
+    private var interruption: Error?
 
     init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000,
          retryDelay: Duration = .seconds(1)) {
@@ -102,6 +117,8 @@ final class Recorder {
         guard phase == .idle else { return }
         phase = .connecting
         notice = nil
+        droppedAudio = false
+        interruption = nil
         self.connect = connect
         startOffset = meeting.durationMs
         failures = 0
@@ -155,8 +172,8 @@ final class Recorder {
     private func startMic() throws {
         let id = runID
         let frames = try mic.start { [weak self] error in
-            guard let self, self.runID == id else { return }
-            self.finish(error)
+            guard let self, self.runID == id, self.phase == .live else { return }
+            self.endCapture(error)
         }
         if meeting.durationMs == 0 { meeting.startedAt = Date() }
         meeting.summary = nil
@@ -169,9 +186,12 @@ final class Recorder {
             for await pcm in frames {
                 guard !Task.isCancelled else { return }
                 lastAudio = .now
+                inputLevel = AudioWindow.level(pcm)
                 let overflow = audio.append(pcm)
+                updateBuffer()
                 elapsed = startOffset + audio.captured / AudioWindow.samplesPerMs
                 if overflow && audio.oldest > attempted {
+                    droppedAudio = true
                     meeting.mayHaveGaps = true
                     if receiver != nil {
                         failed(TranscriptionError.backlog)
@@ -183,7 +203,8 @@ final class Recorder {
             }
             guard !Task.isCancelled else { return }
             capture = nil
-            if phase == .finishing { pump() } else { finish(MicError.interrupted) }
+            if phase == .live { endCapture(MicError.interrupted) }
+            if phase == .finishing { pump() }
         }
     }
 
@@ -242,7 +263,13 @@ final class Recorder {
         [prefix, text].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    private func updateBuffer() {
+        let seconds = (audio.pendingMs + 999) / 1000
+        if seconds != bufferedSeconds { bufferedSeconds = seconds }
+    }
+
     private func updateLink() {
+        updateBuffer()
         if audio.pendingMs <= 250 {
             link = .streaming
         } else {
@@ -303,7 +330,7 @@ final class Recorder {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 if phase == .live, lastAudio.duration(to: .now) > .seconds(5) {
-                    finish(MicError.interrupted)
+                    endCapture(MicError.interrupted)
                 } else if [deadline, pingDeadline, stopDeadline].compactMap({ $0 }).contains(where: { $0 < .now }) {
                     failed(TranscriptionError.timeout)
                 }
@@ -319,6 +346,7 @@ final class Recorder {
         if receiver != nil {
             meeting.mayHaveGaps = true
             audio.rewind()
+            updateBuffer()
         }
         disconnect()
         link = .reconnecting
@@ -330,17 +358,21 @@ final class Recorder {
     func stop() {
         switch phase {
         case .connecting: finish(nil)
-        case .live:
-            guard link != .reconnecting, link != .catchingUp else {
-                finish(TranscriptionError.stream)
-                return
-            }
-            phase = .finishing
-            stopDeadline = .now.advanced(by: .seconds(5))
-            checkpoint()
-            mic.stop()
+        case .live: endCapture(nil)
         case .idle, .finishing: break
         }
+    }
+
+    private func endCapture(_ error: Error?) {
+        guard link != .reconnecting, link != .catchingUp else {
+            finish(error ?? TranscriptionError.stream)
+            return
+        }
+        interruption = error
+        phase = .finishing
+        stopDeadline = .now.advanced(by: .seconds(5))
+        mic.stop()
+        checkpoint()
     }
 
     private func disconnect() {
@@ -360,6 +392,8 @@ final class Recorder {
     }
 
     private func finish(_ error: Error?) {
+        let error = interruption ?? error
+        interruption = nil
         runID = UUID()
         capture?.cancel()
         capture = nil
@@ -371,6 +405,8 @@ final class Recorder {
         stopDeadline = nil
         replay = nil
         audio = AudioWindow()
+        inputLevel = 0
+        bufferedSeconds = 0
         link = .streaming
         notice = error.map(Self.explain)
         if phase == .live || phase == .finishing {
@@ -403,4 +439,13 @@ final class Recorder {
             storageError = true
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func previewCapture(offline: Bool) {
+        phase = .live
+        link = offline ? .reconnecting : .streaming
+        inputLevel = 6
+        bufferedSeconds = offline ? 9 : 0
+    }
+    #endif
 }
