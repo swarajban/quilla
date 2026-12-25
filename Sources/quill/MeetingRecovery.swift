@@ -34,9 +34,11 @@ enum MeetingRecovery {
     enum Failure: Error, Equatable, LocalizedError {
         case notRecoverable
         case alreadyListed
+        case recording
 
         var errorDescription: String? {
             switch self {
+            case .recording: "This meeting is still being recorded."
             case .notRecoverable: "There is no recorded audio in this folder to recover."
             case .alreadyListed: "This meeting already has its details. Nothing was changed."
             }
@@ -56,6 +58,8 @@ enum MeetingRecovery {
     }
 
     static func candidate(_ dir: URL) -> Candidate? {
+        // A capture in progress looks exactly like an interrupted first leg.
+        guard !ActiveCaptures.contains(dir) else { return nil }
         guard let info = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
               info.isDirectory == true, info.isSymbolicLink != true,
               !exists("meta.json", in: dir) else { return nil }
@@ -79,6 +83,7 @@ enum MeetingRecovery {
     @discardableResult
     static func rebuild(_ dir: URL, liveTranscript: Bool = true,
                         length: (URL) -> Double? = audioSeconds) throws -> Outcome {
+        guard !ActiveCaptures.contains(dir) else { throw Failure.recording }
         guard !exists("meta.json", in: dir) else { throw Failure.alreadyListed }
         guard let candidate = candidate(dir) else { throw Failure.notRecoverable }
         var marker: CaptureMarker?
@@ -127,6 +132,10 @@ enum MeetingRecovery {
         if let marker { meta["recordingRevision"] = marker.revision.uuidString }
         let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: dir.appendingPathComponent("meta.json"), options: .withoutOverwriting)
+        // The capture that crashed here was listed as this install's work.
+        // What exists now is a recovered meeting with no pins: it is never
+        // processed automatically, only when the person asks and confirms.
+        WorkLedger.finish(.transcript, for: dir)
         log(dir, outcome.wroteTranscript
             ? "recovered on this Mac from the live transcript: \(outcome.segments) segments, about \(outcome.untranscribedSeconds)s of audio not transcribed"
             : "recovered meeting details on this Mac; audio not transcribed")

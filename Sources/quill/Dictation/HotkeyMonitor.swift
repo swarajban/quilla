@@ -23,11 +23,11 @@ private let dictationTapCallback: CGEventTapCallBack = { _, type, event, refcon 
           event.getIntegerValueField(.keyboardEventKeycode) == kRightOptionKeyCode
     else { return Unmanaged.passUnretained(event) }
 
-    // One flagsChanged per physical down and per up. Do not read
-    // maskAlternate: that bit is shared with left option, so a right-option
-    // release while left option is held would look like we were still down
-    // and leave dictation stuck recording.
-    DispatchQueue.main.async { monitor.handleRightOptionEdge() }
+    // The event's own flags say whether right option is held (its
+    // device-specific bit, not the one shared with left option), so a lost or
+    // repeated event cannot leave dictation recording with no key down.
+    let flags = event.flags.rawValue
+    DispatchQueue.main.async { monitor.handleRightOption(flags: flags) }
     return nil
 }
 
@@ -43,7 +43,7 @@ final class HotkeyMonitor: @unchecked Sendable {
 
     fileprivate(set) var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var down = false
+    private var key = PushToTalkKey()
 
     /// Install the tap on the main run loop. False = permission missing
     /// (Input Monitoring denied or not yet granted). Requesting listen access
@@ -84,15 +84,17 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
     }
 
-    fileprivate func handleRightOptionEdge() {
-        down.toggle()
-        if down { onDown?() } else { onUp?() }
+    fileprivate func handleRightOption(flags: UInt64) {
+        switch key.flagsChanged(flags) {
+        case .some(.press): onDown?()
+        case .some(.release): onUp?()
+        case .none: break
+        }
     }
 
-    /// Key-up without a physical release (tap died, or daemon stopping).
+    /// Key-up without a physical release (tap died, capture hit its time
+    /// limit, or daemon stopping).
     func forceUp() {
-        guard down else { return }
-        down = false
-        onUp?()
+        if key.forceUp() == .release { onUp?() }
     }
 }
