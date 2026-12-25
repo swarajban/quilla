@@ -1,0 +1,121 @@
+import Foundation
+
+/// Decides, from a frame counter sampled on a timer, when a capture has
+/// stopped delivering audio and should be restarted. The microphone's engine
+/// stops itself when the input device or its sample rate changes (AirPods
+/// connecting, a dock, sleep) and nothing else reports it: the recording
+/// would carry on with only the other side.
+struct CaptureLiveness: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case none
+        /// No audio for `restartAfter` seconds: rebuild the capture.
+        case restart
+        /// Still nothing after `warnAfter` seconds: rebuild again and tell
+        /// the user once.
+        case restartAndWarn
+        /// Audio is flowing again after a warning.
+        case recovered
+    }
+
+    /// Seconds without audio before a restart, and between restarts.
+    var restartAfter = 3.0
+    var warnAfter = 8.0
+    private var lastFrames = 0
+    private var sinceAttempt = 0.0
+    private(set) var stalledFor = 0.0
+    private(set) var warned = false
+
+    /// `frames` written so far, sampled `elapsed` seconds after the last call.
+    mutating func sample(frames: Int, elapsed: Double) -> Action {
+        if frames != lastFrames {
+            lastFrames = frames
+            stalledFor = 0
+            sinceAttempt = 0
+            defer { warned = false }
+            return warned ? .recovered : .none
+        }
+        stalledFor += max(0, elapsed)
+        sinceAttempt += max(0, elapsed)
+        guard sinceAttempt >= restartAfter else { return .none }
+        sinceAttempt = 0
+        if stalledFor >= warnAfter, !warned {
+            warned = true
+            return .restartAndWarn
+        }
+        return .restart
+    }
+
+    /// A restart was just made for another reason; give it time to deliver.
+    mutating func restarted() {
+        sinceAttempt = 0
+    }
+}
+
+/// How many silent frames keep a restarted track on the meeting's clock.
+/// A track's position is its frame count, so the seconds lost while the
+/// device switched would otherwise pull everything after them earlier than
+/// the other track.
+enum TrackGap {
+    /// Longest hole worth filling. Past this the Mac was asleep or had no
+    /// input at all, and the other track stopped too.
+    static let longest = 30.0
+    /// Shorter than this is ordinary scheduling jitter.
+    static let shortest = 0.25
+
+    static func silentFrames(elapsed: Double, framesWritten: Int, incoming: Int, sampleRate: Double) -> Int {
+        guard sampleRate > 0, elapsed.isFinite, elapsed > 0 else { return 0 }
+        let missing = elapsed - Double(framesWritten + incoming) / sampleRate
+        guard missing >= shortest, missing <= longest else { return 0 }
+        return Int((missing * sampleRate).rounded())
+    }
+}
+
+/// Streaming sample-rate conversion for one mono channel, so a track keeps
+/// the rate it started with when the input device changes its own (AirPods
+/// switch a 48 kHz session to 16 or 24 kHz). State carries across buffers:
+/// no clicks at buffer edges and no drift. Going up is linear interpolation,
+/// going down averages each output sample's span of input first, which is
+/// ample for speech.
+struct MonoResampler: Sendable {
+    /// Input samples per output sample.
+    let step: Double
+    private var position = 0.0
+    private var previous: Float = 0
+    private var sum: Float = 0
+    private var count = 0
+    private var phase = 0.0
+
+    init(from input: Double, to output: Double) {
+        step = input > 0 && output > 0 ? input / output : 1
+    }
+
+    mutating func process(_ input: UnsafeBufferPointer<Float>, into output: inout [Float]) {
+        guard !input.isEmpty else { return }
+        if step == 1 {
+            output.append(contentsOf: input)
+        } else if step < 1 {
+            // `position` indexes the input; -1 is the previous buffer's last sample.
+            while position < Double(input.count - 1) {
+                let index = Int(position.rounded(.down))
+                let low = index < 0 ? previous : input[index]
+                let high = input[index + 1]
+                output.append(low + Float(position - Double(index)) * (high - low))
+                position += step
+            }
+            position -= Double(input.count)
+            previous = input[input.count - 1]
+        } else {
+            for sample in input {
+                sum += sample
+                count += 1
+                phase += 1
+                if phase >= step {
+                    output.append(sum / Float(count))
+                    sum = 0
+                    count = 0
+                    phase -= step
+                }
+            }
+        }
+    }
+}

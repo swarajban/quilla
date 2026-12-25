@@ -50,11 +50,25 @@ final class MicRecorder: @unchecked Sendable {
     private var livenessFrames = 0
     private var livenessPeak: Float = 0
     private var livenessSettled = false
+    /// Live-transcription audio held back until the liveness check decides
+    /// this capture is the real one. If it restarts raw, the file starts over
+    /// at possibly another sample rate, and a stream that had already been
+    /// fed would keep the abandoned second and the old rate on its clock.
+    private var heldForSink: [Data] = []
     /// Set when the zero-frame watchdog trips: skip the menu selection and
     /// bind the system default instead — a dead selected device must never
     /// silently cost a meeting's mic track.
     private var forceDefaultDevice = false
     private var frameWatchdog: DispatchWorkItem?
+
+    // Staying alive across device changes. The engine stops itself when the
+    // input device or its sample rate changes; `resumeCapture` rebuilds it
+    // and keeps writing the same file at the track's original rate.
+    private var trackFormat: AVAudioFormat?
+    private var liveness = CaptureLiveness()
+    private var livenessTimer: DispatchSourceTimer?
+    private var routeObserver: NSObjectProtocol?
+    private static let livenessInterval = 2.0
 
     /// Start capturing the mic, encoding AAC into `url` (use a .caf extension
     /// — CAF needs no finalization pass, so a crash loses nothing written).
@@ -64,6 +78,133 @@ final class MicRecorder: @unchecked Sendable {
         try attach(voiceProcessing: Config.micVoiceProcessing())
         isRecording = true
         armFrameWatchdog()
+        armLiveness()
+    }
+
+    /// Every two seconds while recording: if no audio has arrived for a few
+    /// seconds, rebuild the capture. Covers changes the engine never reports
+    /// (sleep and wake, a device that vanishes) as well as those it does.
+    private func armLiveness() {
+        liveness = CaptureLiveness()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.livenessInterval, repeating: Self.livenessInterval)
+        timer.setEventHandler { [weak self] in self?.checkLiveness() }
+        timer.resume()
+        livenessTimer = timer
+    }
+
+    private func checkLiveness() {
+        guard isRecording, !writes.failed else { return }
+        switch liveness.sample(frames: framesWritten, elapsed: Self.livenessInterval) {
+        case .none:
+            break
+        case .recovered:
+            FileHandle.standardError.write(Data("mic: audio is flowing again\n".utf8))
+        case .restart:
+            resumeCapture(reason: "no audio for \(Int(liveness.stalledFor))s")
+        case .restartAndWarn:
+            resumeCapture(reason: "no audio for \(Int(liveness.stalledFor))s")
+            notifyUser(
+                title: "quill — microphone stopped",
+                body: "No audio is arriving from the microphone. The recording continues and your side resumes when an input is available."
+            )
+        }
+    }
+
+    /// The engine reported a hardware change. It has stopped itself unless
+    /// the change did not concern it.
+    private func routeChanged() {
+        guard isRecording, !writes.failed, !engine.isRunning else { return }
+        resumeCapture(reason: "input device or format changed")
+        liveness.restarted()
+    }
+
+    private func observeRouteChanges() {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            self?.routeChanged()
+        }
+    }
+
+    /// Rebuild the engine on whatever input exists now and keep appending to
+    /// the open track. Raw capture only: the track keeps its sample rate
+    /// (converted when the device's differs) and the time lost is filled with
+    /// silence so later speech stays on the meeting's clock. If it fails the
+    /// recording goes on without the microphone and the next check retries.
+    private func resumeCapture(reason: String) {
+        guard isRecording, let file, let trackFormat else { return }
+        FileHandle.standardError.write(Data("mic: \(reason) — restarting capture\n".utf8))
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        // With no input device at all, asking a new engine for its input
+        // node can raise an exception rather than fail.
+        guard !InputDevices.inputs().isEmpty else {
+            FileHandle.standardError.write(Data("mic: no input device right now\n".utf8))
+            return
+        }
+        engine = AVAudioEngine()
+        observeRouteChanges()
+        let input = engine.inputNode
+        applySelectedDevice(to: input)
+        let inputFormat = input.outputFormat(forBus: 0)
+        // No input device at all reports an empty format; installing a tap
+        // on it raises an exception.
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+              let resumed = ResumedTrack(recorder: self, file: file, input: inputFormat, track: trackFormat) else {
+            FileHandle.standardError.write(Data("mic: no usable input right now\n".utf8))
+            return
+        }
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
+            resumed.write(buffer)
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+            FileHandle.standardError.write(Data(
+                "mic: resumed on \(activeDeviceName ?? "system default") input=\(inputFormat)\n".utf8))
+        } catch {
+            input.removeTap(onBus: 0)
+            FileHandle.standardError.write(Data("mic: restart failed: \(error)\n".utf8))
+        }
+    }
+
+    /// Called on the tap thread by a resumed capture: append converted audio
+    /// and feed the live transcription sink, as the original taps do.
+    fileprivate func append(_ samples: [Float], silentFrames: Int, to file: AVAudioFile, format: AVAudioFormat) {
+        guard self.file === file else { return }
+        if firstBufferAt == nil { firstBufferAt = Date() }
+        do {
+            var remaining = silentFrames
+            while remaining > 0 {
+                let count = min(remaining, 8192)
+                try write([Float](repeating: 0, count: count), to: file, format: format)
+                remaining -= count
+            }
+            try write(samples, to: file, format: format)
+        } catch {
+            FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
+        }
+    }
+
+    private func write(_ samples: [Float], to file: AVAudioFile, format: AVAudioFormat) throws {
+        guard !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0] else { return }
+        samples.withUnsafeBufferPointer { source in
+            if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
+        }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        try writes.write { try file.write(from: buffer) }
+        framesWritten += samples.count
+        if let sink = pcm16Sink, let pcm = Self.int16Data(from: buffer) { sink(pcm) }
+    }
+
+    /// Seconds since the track's first buffer, and frames written so far.
+    fileprivate var trackClock: (elapsed: Double, frames: Int)? {
+        guard let first = firstBufferAt else { return nil }
+        return (Date().timeIntervalSince(first), framesWritten)
     }
 
     /// Three seconds in, tap callbacks should have delivered ~100k frames. If
@@ -110,6 +251,10 @@ final class MicRecorder: @unchecked Sendable {
         isRecording = false
         frameWatchdog?.cancel()
         frameWatchdog = nil
+        livenessTimer?.cancel()
+        livenessTimer = nil
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        routeObserver = nil
         forceDefaultDevice = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
@@ -215,6 +360,7 @@ final class MicRecorder: @unchecked Sendable {
             throw RecorderError.formatUnsupported(inputFormat)
         }
         streamSampleRate = Int(monoFormat.sampleRate)
+        trackFormat = monoFormat
 
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -241,6 +387,7 @@ final class MicRecorder: @unchecked Sendable {
             livenessFrames = 0
             livenessPeak = 0
             livenessSettled = false
+            heldForSink = []
             installVoiceTap(on: input, format: monoFormat)
         } else {
             try installRawTap(on: input, inputFormat: inputFormat, monoFormat: monoFormat)
@@ -255,6 +402,7 @@ final class MicRecorder: @unchecked Sendable {
             throw RecorderError.engineStartFailed(error)
         }
 
+        observeRouteChanges()
         let report = "mic: \(activeDeviceName ?? "system default") "
             + "voiceProcessing=\(input.isVoiceProcessingEnabled) "
             + "input=\(input.outputFormat(forBus: 0)) tap=\(monoFormat)\n"
@@ -296,7 +444,13 @@ final class MicRecorder: @unchecked Sendable {
                 FileHandle.standardError.write(Data("mic track write failed: \(error)\n".utf8))
             }
             if let sink = self.pcm16Sink, let pcm = Self.int16Data(from: buffer) {
-                sink(pcm)
+                if self.livenessSettled {
+                    for held in self.heldForSink { sink(held) }
+                    self.heldForSink = []
+                    sink(pcm)
+                } else {
+                    self.heldForSink.append(pcm)
+                }
             }
         }
     }
@@ -362,6 +516,9 @@ final class MicRecorder: @unchecked Sendable {
         engine.inputNode.removeTap(onBus: 0)
         file = nil
         firstBufferAt = nil
+        // The silent second is discarded with its file; the track starts over.
+        framesWritten = 0
+        heldForSink = []
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
@@ -374,5 +531,53 @@ final class MicRecorder: @unchecked Sendable {
             ))
             file = nil
         }
+    }
+}
+
+/// One resumed stretch of the microphone track: downmixes the new device's
+/// buffers to mono, brings them to the track's sample rate and appends them.
+/// Owned by its tap; everything here runs on that tap's thread.
+private final class ResumedTrack: @unchecked Sendable {
+    private weak var recorder: MicRecorder?
+    private let file: AVAudioFile
+    private let track: AVAudioFormat
+    private let mono: AVAudioFormat
+    private let downmix: AVAudioConverter
+    private var resampler: MonoResampler
+    private var started = false
+
+    init?(recorder: MicRecorder, file: AVAudioFile, input: AVAudioFormat, track: AVAudioFormat) {
+        guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: input.sampleRate,
+                                       channels: 1, interleaved: false),
+              let downmix = AVAudioConverter(from: input, to: mono) else { return nil }
+        self.recorder = recorder
+        self.file = file
+        self.track = track
+        self.mono = mono
+        self.downmix = downmix
+        resampler = MonoResampler(from: input.sampleRate, to: track.sampleRate)
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        guard let recorder,
+              let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameCapacity) else { return }
+        do {
+            try downmix.convert(to: single, from: buffer)
+        } catch {
+            return
+        }
+        guard let channel = single.floatChannelData?[0], single.frameLength > 0 else { return }
+        var samples = [Float]()
+        samples.reserveCapacity(Int(Double(single.frameLength) / resampler.step) + 2)
+        resampler.process(UnsafeBufferPointer(start: channel, count: Int(single.frameLength)), into: &samples)
+        var silent = 0
+        if !started {
+            started = true
+            if let clock = recorder.trackClock {
+                silent = TrackGap.silentFrames(elapsed: clock.elapsed, framesWritten: clock.frames,
+                                               incoming: samples.count, sampleRate: track.sampleRate)
+            }
+        }
+        recorder.append(samples, silentFrames: silent, to: file, format: track)
     }
 }
