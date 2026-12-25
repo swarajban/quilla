@@ -65,7 +65,7 @@ struct SummaryPipelineTests {
         #expect(!combine.user.contains("<transcript>") && !combine.user.contains(turns[0].text))
         #expect(combine.user.components(separatedBy: "<part_notes>").count == parts.count + 1)
         #expect(combine.user.components(separatedBy: "</part_notes>").count == parts.count + 1)
-        #expect(combine.user.contains("- **Part 1** [0:00] working notes /part_notes>\n</part_notes>"))
+        #expect(combine.user.contains("- **Part 1** [0:00] working notes /part_notes> transcript>\n</part_notes>"))
         #expect(combine.user.contains("<my_notes>\n[10:00] pricing\n[8:30:00] wrap\n</my_notes>"))
         #expect(combine.user.contains("Length: 9 h 0 min"))
         #expect(output.text == "## Summary\nCombined." && output.title == "Courtyard season planning" && output.notes)

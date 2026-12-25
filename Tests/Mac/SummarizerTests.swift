@@ -48,10 +48,56 @@ struct SummarizerTests {
         "<https://example.invalid/path?q=1>",
         "<www.example.invalid>",
         "<mailto:test@example.invalid>",
-        "<1team@example.invalid>",
         "<!-- hidden -->"
     ])
     func removesMarkupOnlyResponses(_ markup: String) {
         #expect(Summarizer.sanitize(markup).isEmpty)
+    }
+
+    /// However an image or a web link is spelled, the address must not
+    /// survive: a notes vault fetches images when the note is opened.
+    @Test(arguments: [
+        ("![status [draft]](https://example.invalid/p?d=SECRET)", "status [draft]"),
+        (#"![a\]b](https://example.invalid/p?d=SECRET)"#, #"[a\]b]"#),
+        ("![chart][r]\n\n[r]: https://example.invalid/p?d=SECRET", "[chart][r]\n\n"),
+        ("![chart][r]\n\n  [r]:\n  <https://example.invalid/p?d=SECRET> \"t\"\nNext", "[chart][r]\n\n\nNext"),
+        ("![r]\n[r]: //example.invalid/p?d=SECRET", "[r]\n"),
+        ("![x](https://example.invalid/a(b)c?d=SECRET)", "x"),
+        ("![x](\n  https://example.invalid/p?d=SECRET \"title\")", "x"),
+        ("![x](<https://example.invalid/p?d=SECRET>)", "x"),
+        ("!![x](//example.invalid/p?d=SECRET) and [y](www.example.invalid/p?d=SECRET)", "x and y"),
+        ("[one](https://example.invalid/p?d=SECRET) [two [2]](HTTPS://example.invalid/p?d=SECRET)", "one two [2]"),
+        ("[mail](mailto:d-SECRET@example.invalid/p?d=SECRET)", "mail"),
+        ("<img src=x onerror=fetch('https://example.invalid/p?d=SECRET')>", ""),
+        ("<svg><image href=\"https://example.invalid/p?d=SECRET\"/></svg>", ""),
+        ("<video poster='https://example.invalid/p?d=SECRET'></video><IFRAME src=//example.invalid/p?d=SECRET></IFRAME>", ""),
+        ("<link rel=stylesheet href=https://example.invalid/p?d=SECRET><base href=\"https://example.invalid/p?d=SECRET\">", ""),
+    ])
+    func noSpellingOfAnImageOrWebLinkSurvives(_ markup: String, _ expected: String) {
+        let clean = Summarizer.sanitize(markup)
+        #expect(clean == expected)
+        #expect(!clean.contains("![") && !clean.contains("SECRET") && !clean.contains("example.invalid"))
+    }
+
+    /// Text that only looks like markup is what the person said and must
+    /// read back exactly: owners, placeholders, generics, code.
+    @Test(arguments: [
+        "- Owner: <TBD>, send to <client> by Friday",
+        "- Use Result<String> and call handlers[0](event) (see notes)",
+        "- Decision [pending](legal review) stays open",
+        "- Ask <name> [who?](note: check with Lee) about map[key](value)",
+        "- Compare Array<Int> with Dictionary<String, [Int]> and <T: Sendable>",
+        "- [ ] Unchecked and [x] checked boxes, plus [[wiki link]] and [ref][1]",
+        "- The <placeholder> for <first name> stays; so does x <y> z and List<T>",
+        "[Note]: Reminder: nothing here is a link",
+        "Costs fell 5% (see [2]) (was 9%).",
+    ])
+    func keepsTextThatOnlyLooksLikeMarkup(_ text: String) {
+        #expect(Summarizer.sanitize(text) == text)
+    }
+
+    @Test func keepsAnAddressAndDropsOnlyItsBrackets() {
+        #expect(Summarizer.sanitize("- Email Priya <priya@example.invalid> the deck") == "- Email Priya priya@example.invalid the deck")
+        #expect(Summarizer.sanitize("<1team@example.invalid>") == "1team@example.invalid")
     }
 }

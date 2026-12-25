@@ -82,22 +82,27 @@ enum SummaryMarkdown {
 
     /// Belt-and-braces output hygiene for when the model gets talked into
     /// mischief anyway: summary.md lands in the user's Obsidian vault, which
-    /// fetches remote images on open, an exfiltration channel. Images,
-    /// Obsidian embeds, links, and HTML are rewritten to plain text before
-    /// the summary is written or mirrored.
+    /// fetches remote images on open, an exfiltration channel. Rather than
+    /// recognize every way Markdown can spell an image or a link, the syntax
+    /// itself is defused: nothing can be an image, no link or reference can
+    /// carry a web address, and real HTML elements are dropped. Ordinary text
+    /// that only looks like markup (`<TBD>`, `Result<String>`, `handlers[0](event)`,
+    /// an address in angle brackets) is left as written.
     static func sanitize(_ text: String) -> String {
         var out = text
         // Obsidian embeds: ![[target]] → target
         out = out.replacingOccurrences(
             of: #"!\[\[([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
-        // Markdown images: ![alt](url) → alt
+        // No image of any spelling: inline, nested brackets, reference-style.
+        out = out.replacingOccurrences(of: #"!+(?=\[)"#, with: "", options: .regularExpression)
+        // Reference definitions that point at the web, which would otherwise
+        // turn a harmless-looking [text][ref] back into a link.
         out = out.replacingOccurrences(
-            of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        // Markdown links: [text](url) → text
-        out = out.replacingOccurrences(
-            of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        // HTML tags (incl. <img>) and autolinks: drop the tag
-        let name = #"[A-Za-z][A-Za-z0-9:-]*"#
+            of: #"(?m)^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "", options: .regularExpression)
+        // Inline links to the web: [text](address) → text
+        out = unlinked(out)
+        // HTML elements (incl. <img>), comments and web autolinks: drop the tag
+        let name = #"(?i:\#(elements))"#
         let attribute = #"[A-Za-z_:][A-Za-z0-9_.:-]*"#
         let attributeNames = #"(?:[\s/]+\#(attribute))+"#
         let value = #"\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']++)"#
@@ -105,11 +110,88 @@ enum SummaryMarkdown {
         let flagTag = #"(?<!\w)<\#(name)\#(attributeNames)\s*/?>"#
         let attributedTag = #"<\#(name)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
         let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
-        let autolink = #"<(?:(?:[A-Za-z][A-Za-z0-9+.-]*:|(?i:www\.))[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>"#
+        let autolink = #"<\#(web)[^\s<>]*>"#
         out = out.replacingOccurrences(
             of: [image, tag, flagTag, attributedTag, autolink, #"<[!?][^>]*>"#].joined(separator: "|"),
             with: "", options: .regularExpression)
+        // An address in angle brackets is contact detail, not markup.
+        out = out.replacingOccurrences(
+            of: #"<([^\s<>@]+@[^\s<>@]+)>"#, with: "$1", options: .regularExpression)
         return out
+    }
+
+    /// How a destination that leaves the machine starts: a scheme followed by
+    /// a slash, a protocol-relative or www address, or a scheme that needs no
+    /// slashes. "note: later" and "event" are not destinations.
+    private static let web = #"(?:[A-Za-z][A-Za-z0-9+.-]*:[/\\]|[/\\]{2}|(?i:www\.|mailto:|tel:|sms:|data:|javascript:|vbscript:|blob:|obsidian:))"#
+
+    /// Every HTML element a renderer might act on. A name outside this list
+    /// in angle brackets is a placeholder or a generic type, and stays.
+    private static let elements = [
+        "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body",
+        "br", "button", "canvas", "caption", "center", "cite", "code", "col", "colgroup", "data", "datalist", "dd",
+        "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure",
+        "font", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup",
+        "hr", "html", "i", "iframe", "image", "img", "input", "ins", "kbd", "label", "legend", "li", "link", "main",
+        "map", "mark", "marquee", "math", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup",
+        "option", "output", "p", "param", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp",
+        "script", "search", "section", "select", "slot", "small", "source", "span", "strike", "strong", "style",
+        "sub", "summary", "sup", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead",
+        "time", "title", "tr", "track", "tt", "u", "ul", "use", "var", "video", "wbr",
+    ].sorted { $0.count > $1.count }.joined(separator: "|") + #")(?![A-Za-z0-9:-]"#
+
+    /// Unwrap inline links whose destination is a web address, however the
+    /// text is bracketed and however the address is parenthesized. A bracket
+    /// followed by parentheses that hold anything else is not touched.
+    private static func unlinked(_ text: String) -> String {
+        let characters = Array(text)
+        var out = [Character]()
+        out.reserveCapacity(characters.count)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            guard character == "]", index + 1 < characters.count, characters[index + 1] == "(",
+                  let close = closing(characters, from: index + 1),
+                  isWeb(String(characters[(index + 2)..<close])) else {
+                out.append(character)
+                index += 1
+                continue
+            }
+            // Drop the bracket that opened this link's text, if there is one.
+            var depth = 1, back = out.count - 1
+            while back >= 0, out.count - back < 2_000, depth > 0 {
+                if out[back] == "]" { depth += 1 } else if out[back] == "[" { depth -= 1 }
+                if depth > 0 { back -= 1 }
+            }
+            if depth == 0, back >= 0 { out.remove(at: back) } else { out.append("]") }
+            index = close + 1
+        }
+        return String(out)
+    }
+
+    /// The index of the parenthesis that closes the one at `open`.
+    private static func closing(_ characters: [Character], from open: Int) -> Int? {
+        var depth = 0, index = open, lines = 0
+        while index < characters.count, index - open < 4_000 {
+            switch characters[index] {
+            case "\\": index += 1
+            case "(": depth += 1
+            case ")":
+                depth -= 1
+                if depth == 0 { return index }
+            case "\n", "\r\n":
+                lines += 1
+                if lines > 2 { return nil }
+            default: break
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    private static func isWeb(_ destination: String) -> Bool {
+        let start = destination.drop { $0.isWhitespace || $0 == "<" }
+        return String(start.prefix(40)).range(of: "^" + web, options: .regularExpression) != nil
     }
 
     /// Some models wrap the whole reply in one code fence. A reply that is a
