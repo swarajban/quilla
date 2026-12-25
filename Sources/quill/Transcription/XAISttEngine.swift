@@ -317,6 +317,13 @@ struct XAIWord: Decodable {
 
     enum CodingKeys: CodingKey { case text, start, end, speaker }
 
+    init(text: String, start: Double, end: Double, speaker: Int?) {
+        self.text = text
+        self.start = start
+        self.end = end
+        self.speaker = speaker
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         text = try values.decode(String.self, forKey: .text)
