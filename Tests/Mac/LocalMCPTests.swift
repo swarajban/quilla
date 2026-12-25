@@ -185,7 +185,10 @@ private func rows(_ library: MCPLibrary, _ tool: MCPTool = .list, _ args: MCPObj
 @Test func localMCPIndexCannotReturnStaleOrExcludedContent() async throws {
     let fixture = try MCPFixture()
     defer { fixture.clean() }
-    let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let temporary = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+    defer { free(temporary) }
+    let cache = URL(fileURLWithPath: String(cString: temporary), isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: cache) }
     let path = cache.appendingPathComponent("index.sqlite")
     let index = try #require(LibraryIndex(at: path))
@@ -197,6 +200,9 @@ private func rows(_ library: MCPLibrary, _ tool: MCPTool = .list, _ args: MCPObj
     _ = try await index.sync(meetings)
     let library = MCPLibrary(root: fixture.root, provider: "anthropic", includeOlder: true, index: path)
     #expect(MCPIndex.exclusions(at: path, needles: ["unknown"]).count == 2)
+    let alias = cache.appendingPathComponent("alias.sqlite")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: path)
+    #expect(MCPIndex.exclusions(at: alias, needles: ["unknown"]).isEmpty)
     #expect(try rows(library, .search, ["query": "hidden"]).isEmpty)
     #expect(try rows(library, .search, ["query": "original"]).count == 1)
     try "Now updated".write(to: summary, atomically: true, encoding: .utf8)
