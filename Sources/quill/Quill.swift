@@ -529,9 +529,9 @@ final class AppController {
             return
         }
         session = newSession
-        LiveSignals.shared.recordOnly = newSession.policy == .recordOnly
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
+        LiveSignals.shared.recordOnly = newSession.policy == .recordOnly
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
