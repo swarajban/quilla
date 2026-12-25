@@ -56,14 +56,22 @@ actor TranscriptionCoordinator {
         statusHandler = handler
     }
 
+    /// The user renamed a meeting: pass the displayed title to the library
+    /// if, and only if, that meeting is already uploaded there.
+    func titleChanged(_ dir: URL, to title: String) async {
+        guard !EngineAccess.browseOnly else { return }
+        await library.rename(dir, to: title)
+    }
+
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try await library.saveMeetSpeakers(edits, in: dir)
     }
 
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
-        guard CaptureMarker.state(in: sessionDir) == .clear else { return }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: sessionDir) == .clear else { return }
         guard policy != .recordOnly else {
             WorkLedger.finish(.transcript, for: sessionDir)
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
@@ -81,6 +89,7 @@ actor TranscriptionCoordinator {
     /// meeting this install did not record reaches a transcription engine.
     /// Throws the state that rules the action out.
     func request(_ action: MeetingWork.Action, for dir: URL) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         switch action {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
@@ -102,6 +111,7 @@ actor TranscriptionCoordinator {
     /// meetings from an older version or another Mac are not read, written,
     /// transcribed, mirrored or uploaded here. Oldest first by folder name.
     func resumePending(root: URL) async {
+        guard !EngineAccess.browseOnly else { return }
         let policy = engines.policy()
         let work = WorkLedger.entries(in: root).sorted { $0.folder < $1.folder }
         guard !work.isEmpty else { return }
@@ -176,7 +186,7 @@ actor TranscriptionCoordinator {
             publish(.transcribing(session: dir.lastPathComponent, queued: queue.count))
             do {
                 guard try await transcribe(dir, policy: engines.policy()) else { continue }
-                notifyUser(title: "quill — transcript ready", body: dir.lastPathComponent)
+                Notify.notesReady(dir)
                 runHook(for: dir)
             } catch {
                 log(dir, "transcription failed: \(error)")
@@ -199,7 +209,7 @@ actor TranscriptionCoordinator {
 
     func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
-        guard CaptureMarker.state(in: dir) == .clear else { return false }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         // Decided again here, for the engine about to be used: a meeting can
         // wait in the queue while Settings change, and consent given for one
@@ -245,6 +255,7 @@ actor TranscriptionCoordinator {
         let completed = Set(previous?.completedFiles ?? (previous == nil ? [] : meta.legacyFiles))
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
+        var fresh = [Transcript.Segment]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -261,9 +272,12 @@ actor TranscriptionCoordinator {
             // One bad track (empty, truncated) shouldn't cost us the other's
             // transcript — log it and keep going.
             let segments: [TranscriptSegment]
+            // A stream that ran to its end covers the whole track, words or
+            // not: a silent side (the system track of an in-person meeting)
+            // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
-               meta.revision == nil || entry.finished,
-               !entry.words.isEmpty || !entry.gaps.isEmpty {
+               (meta.revision == nil && !meta.recovered) || entry.finished,
+               entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
                 var trackSegments = Segmentizer.segments(from: entry.words)
@@ -301,7 +315,7 @@ actor TranscriptionCoordinator {
                 }
             }
             let offset = TimeInterval(track.offsetMs) / 1000
-            merged += segments.map {
+            fresh += segments.map {
                 let voice = remote ? labels.number(for: $0.voice) : nil
                 return Transcript.Segment(
                     speaker: remote ? Transcript.remote(voice) : track.speaker,
@@ -312,6 +326,13 @@ actor TranscriptionCoordinator {
             }
         }
         guard !failed else { throw Incomplete.tracks }
+        // Only what was transcribed just now is tidied; turns published by an
+        // earlier leg stay exactly as they are.
+        let cleaned = TranscriptCleanup.apply(fresh)
+        if cleaned.echoes > 0 {
+            log(dir, "marked \(cleaned.echoes) microphone segment(s) as probably repeating the other side (speaker bleed); nothing was removed")
+        }
+        merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }
 
         return Transcript(
@@ -556,6 +577,7 @@ struct SessionMeta {
 
     let tracks: [Track]
     let snapshot: Data
+    let recovered: Bool
     let meet: Bool
     let policy: TranscriptionPolicy?
     let summary: SummaryDestination
@@ -630,7 +652,8 @@ struct SessionMeta {
         let summary = (json["summary_destination"] as? String).flatMap(SummaryDestination.init(rawValue:))
         let revision = (json["recordingRevision"] as? String).flatMap(UUID.init(uuidString:))
         guard json["recordingRevision"] == nil || revision != nil else { throw MetaError.unreadable(url) }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true,
+        return SessionMeta(tracks: tracks, snapshot: data, recovered: json["recovered"] as? Bool == true,
+                           meet: json["google_meet"] as? Bool == true,
                            policy: policy, summary: summary ?? .disabled, revision: revision,
                            emptyTracks: Set(json["empty_tracks"] as? [String] ?? []),
                            legacyFiles: json["legacy_files"] as? [String] ?? [])

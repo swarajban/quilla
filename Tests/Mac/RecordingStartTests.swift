@@ -14,6 +14,16 @@ import Testing
 }
 
 #if canImport(AppKit)
+@MainActor @Test func startPanelRemovesTheSameDeviceListener() {
+    let start = RecordingStart()
+    for _ in 0..<2 {
+        start.observeDevices(true)
+        #expect(start.observingDevices)
+        start.observeDevices(false)
+        #expect(!start.observingDevices)
+    }
+}
+
 @MainActor @Test func lastMicrophoneChoiceWinsAcrossTheMenuAndPanel() {
     let options = RecordingPrompt.Options()
     options.selectedFromMenu("built-in")

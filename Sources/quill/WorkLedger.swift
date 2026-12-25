@@ -84,6 +84,7 @@ enum WorkLedger {
     }
 
     private static func update(_ dir: URL, _ change: (Entry?) -> Entry?) -> Bool {
+        guard !EngineAccess.browseOnly else { return false }
         let root = dir.deletingLastPathComponent()
         let folder = dir.lastPathComponent
         return gate.withLock { _ in
@@ -135,5 +136,6 @@ extension LibrarySync.Tracking {
     /// Uploads this install started are retried after a relaunch.
     static let ledger = Self(
         pending: { WorkLedger.begin(.sync, for: $0) },
-        settled: { WorkLedger.finish(.sync, for: $0) })
+        settled: { WorkLedger.finish(.sync, for: $0) },
+        title: { MeetingTitle.sidecar(in: $0)?.text })
 }

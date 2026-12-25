@@ -45,10 +45,21 @@ final class RecordingStart {
     private var devices = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
-    private lazy var refresh: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+    private lazy var refresh: @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void = { [weak self] _, _ in
         MainActor.assumeIsolated {
             self?.current?.updatedInputs = InputDevices.inputs()
         }
+    }
+
+    private(set) var observingDevices = false
+
+    func observeDevices(_ enabled: Bool) {
+        guard observingDevices != enabled else { return }
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let result = enabled
+            ? AudioObjectAddPropertyListenerBlock(system, &devices, .main, refresh)
+            : AudioObjectRemovePropertyListenerBlock(system, &devices, .main, refresh)
+        if result == noErr { observingDevices = enabled }
     }
 
     func selectedFromMenu(_ uid: String?) {
@@ -78,7 +89,7 @@ final class RecordingStart {
         let options = RecordingPrompt.Options()
         options.selectedFromMenu(InputDevices.selectedUID)
         current = options
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, refresh)
+        observeDevices(true)
         options.meet = Self.separatesMeetSpeakers
         options.template = RecordingHooks.defaultTemplate()
         let processing = RecordingDisclosure.text(
@@ -116,7 +127,7 @@ final class RecordingStart {
 
     func close() {
         guard let panel else { return }
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, .main, refresh)
+        observeDevices(false)
         current = nil
         self.panel = nil
         panel.orderOut(nil)

@@ -15,7 +15,7 @@ export function visibleNotes(notes = "") {
   });
 }
 
-function attribution({ owner, due }) {
+export function attribution({ owner, due }) {
   return [owner, due && `Due ${due}`].filter(Boolean).join(" · ");
 }
 
@@ -46,8 +46,9 @@ export function renderDetails(container, meeting, copyText) {
 
   if (actions.length) {
     const list = document.createElement("ul");
-    for (const action of actions) {
+    for (const [index, action] of actions.entries()) {
       const row = document.createElement("li");
+      row.dataset.action = index;
       row.textContent = action.text;
       const details = attribution(action);
       if (details) {

@@ -37,11 +37,16 @@
         <a class="brand" href="/"><img src="/assets/quill.svg" alt="">Quilla</a>
         <button id="filters" aria-haspopup="dialog"><svg><use href="#filter-icon"/></svg>Filters</button>
       </div>
+      <div class="views" role="group" aria-label="Library view">
+        <button id="meetings-view" aria-pressed="true">Meetings</button>
+        <button id="actions-view" aria-pressed="false">Action items</button>
+      </div>
       <label class="search">
         <svg><use href="#search"/></svg>
         <input type="search" id="query" aria-label="Search meetings" aria-keyshortcuts="/" placeholder="Search meetings" maxlength="200" autocomplete="off" enterkeyhint="search" spellcheck="false">
         <kbd>/</kbd>
       </label>
+      <p id="actions-help" hidden>Synced items, newest meetings first.</p>
       <div id="active-filters" hidden>
         <span></span>
         <button aria-label="Clear filters">Clear</button>
@@ -94,9 +99,15 @@
     </div>
   </dialog>
   <main id="reader" aria-label="Meeting reader" tabindex="-1">
-    <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
+    <a class="back" href="#"><svg><use href="#back"/></svg><span>Meetings</span></a>
     <p id="notice" role="status"></p>
     <button id="retry-read" hidden>Try again</button>
+    <div id="no-actions" hidden>
+      <img src="/assets/quill.svg" alt="">
+      <h2>No synced action items yet</h2>
+      <p>Only action items uploaded with a meeting appear here. You can still search your summaries and transcripts for next steps.</p>
+      <button>Search meetings</button>
+    </div>
     <article hidden>
       <header>
         <div class="meeting-heading">
