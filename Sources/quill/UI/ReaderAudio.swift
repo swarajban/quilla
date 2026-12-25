@@ -75,6 +75,23 @@ struct AudioTimeline: Equatable, Sendable {
     }
 }
 
+/// What the transcript's find bar and speaker colours are worked out from.
+enum TranscriptFind {
+    /// The turns holding `query` in their words or speaker name, in order.
+    static func matches(_ query: String, in segments: [Transcript.Segment]) -> [Int] {
+        query.isEmpty ? [] : segments.indices.filter { segments[$0].matches(query) }
+    }
+
+    /// Each speaker other than you, numbered in the order they first speak.
+    static func voices(in segments: [Transcript.Segment]) -> [String: Int] {
+        var voices = [String: Int]()
+        for segment in segments where segment.speaker != "me" && voices[segment.speaker] == nil {
+            voices[segment.speaker] = voices.count
+        }
+        return voices
+    }
+}
+
 /// One open audio file. AVAudioPlayer is the real one.
 protocol AudioVoice: AnyObject {
     var currentTime: TimeInterval { get set }
@@ -102,6 +119,10 @@ final class MeetingPlayer {
     private(set) var turn: Int?
     /// Counts the times the user chose where to listen, so the transcript can return there.
     private(set) var jumps = 0
+    /// A turn another part of the app asked the reader to show, such as one an answer cites.
+    private(set) var spotlight: Int?
+    /// Counts those requests, so asking for the same turn twice shows it twice.
+    private(set) var reveals = 0
     var speed: Float {
         didSet {
             guard speed != oldValue else { return }
@@ -123,6 +144,9 @@ final class MeetingPlayer {
     @ObservationIgnored private var voices: [Int: any AudioVoice] = [:]
     @ObservationIgnored private var active: [(clip: AudioTimeline.Clip, voice: any AudioVoice)] = []
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var wanted: (dir: URL, turn: Int, time: Double)?
+    @ObservationIgnored private var loading = false
+    @ObservationIgnored private var placed = false
 
     var available: Bool { !timeline.clips.isEmpty }
 
@@ -138,8 +162,32 @@ final class MeetingPlayer {
         clear()
         dir = folder
         guard let folder else { return }
+        loading = true
+        arrive()
         let measured = await measure(folder)
-        if dir == folder { timeline = measured }
+        guard dir == folder else { return }
+        timeline = measured
+        loading = false
+        arrive()
+    }
+
+    /// Bring a turn of a meeting into view and mark it. The meeting may be open
+    /// already or still opening; with audio, listening will start from there.
+    func reveal(turn: Int, at startMs: Int, in folder: URL) {
+        wanted = (folder, turn, Double(max(0, startMs)) / 1000)
+        arrive()
+    }
+
+    private func arrive() {
+        guard let wanted, wanted.dir == dir else { return }
+        spotlight = wanted.turn
+        reveals += 1
+        guard !loading else { return }
+        self.wanted = nil
+        guard available else { return }
+        placed = true
+        let time = min(wanted.time, timeline.duration)
+        if playing { start(from: time) } else { move(to: time) }
     }
 
     /// Let go of a meeting the reader has left, unless another has loaded since.
@@ -154,6 +202,9 @@ final class MeetingPlayer {
         voices = [:]
         timeline = AudioTimeline()
         failed = false
+        loading = false
+        placed = false
+        if spotlight != nil { spotlight = nil }
         if jumps != 0 { jumps = 0 }
         move(to: 0)
     }
@@ -164,14 +215,14 @@ final class MeetingPlayer {
 
     func play() {
         guard available, !playing, !held else { return }
-        jumps += 1
+        chose()
         start(from: position >= timeline.duration - 0.05 ? 0 : position)
     }
 
     /// Start listening at a moment in the meeting, as from a transcript turn.
     func play(from time: Double) {
         guard available else { return }
-        jumps += 1
+        chose()
         let time = min(max(0, time), timeline.duration)
         if held { move(to: time) } else { start(from: time) }
     }
@@ -185,7 +236,7 @@ final class MeetingPlayer {
 
     func seek(to time: Double) {
         guard available else { return }
-        jumps += 1
+        chose()
         let time = min(max(0, time), timeline.duration)
         if playing { start(from: time) } else { move(to: time) }
     }
@@ -207,6 +258,12 @@ final class MeetingPlayer {
             halt()
             move(to: timeline.duration)
         }
+    }
+
+    private func chose() {
+        jumps += 1
+        placed = true
+        if spotlight != nil { spotlight = nil }
     }
 
     private func current() -> Double {
@@ -259,7 +316,7 @@ final class MeetingPlayer {
     }
 
     private func locate() {
-        let found = jumps > 0 ? AudioTimeline.turn(at: Int(position * 1000), in: segments) : nil
+        let found = placed ? AudioTimeline.turn(at: Int(position * 1000), in: segments) : nil
         if turn != found { turn = found }
     }
 }

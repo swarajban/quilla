@@ -153,14 +153,11 @@ struct MeetingReader: View {
                     : live.stream.map { "Live transcription: \($0)" } ?? "Live transcription is off for this recording."
                 Text(status).foregroundStyle(Color.rust).padding(.top, 14)
             }
-            SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: $library.focusFind)
-                .padding(.vertical, 16)
-                .onChange(of: library.find) { if !library.find.isEmpty { library.showTranscript = true } }
             if segments.isEmpty {
                 missing
             } else {
-                TranscriptTurns(segments: segments, term: library.find, following: live != nil && follow,
-                                player: live == nil && player.dir == meeting.id && player.available ? player : nil)
+                TranscriptTurns(library: library, segments: segments, following: live != nil && follow,
+                                audible: live == nil && player.dir == meeting.id && player.available)
             }
         }
     }
