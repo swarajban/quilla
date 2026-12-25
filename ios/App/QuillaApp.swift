@@ -34,7 +34,7 @@ private struct RenderScene: View {
             Color.paper.ignoresSafeArea()
             if scene == "library" || scene == "reader" {
                 LibraryPreview(detail: scene == "reader")
-            } else if scene == "drafts" {
+            } else if scene == "drafts" || scene == "shortcut" {
                 HomeView()
             } else if scene == "review" {
                 MeetingView(recorder: recorder, hasKey: true, library: nil, settings: {}, close: { _ in })
@@ -46,7 +46,7 @@ private struct RenderScene: View {
                 LiveCapture(recorder: recorder, cancel: {})
             }
         }
-        .allowsHitTesting(scene == "library")
+        .allowsHitTesting(scene == "library" || scene == "shortcut")
     }
 }
 #endif
@@ -108,6 +108,8 @@ struct HomeView: View {
     @State private var current: Recorder?
     @State private var showSettings = false
     @State private var showLibrary = false
+    @State private var credentialsLoaded = false
+    @State private var confirmRecording = false
     @State private var message: String?
     @State private var problem: String?
     private let store = DraftStore(directory: URL.applicationSupportDirectory.appending(path: "Drafts"))
@@ -127,9 +129,14 @@ struct HomeView: View {
             }
         }
         .task {
+            defer {
+                credentialsLoaded = true
+                handleRecordingRequest()
+            }
             #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["QUILLA_RENDER"] == "drafts" {
+            if let scene = ProcessInfo.processInfo.environment["QUILLA_RENDER"] {
                 hasKey = true
+                if scene == "shortcut" { RecordingRequest.shared.request() }
                 return
             }
             #endif
@@ -140,14 +147,46 @@ struct HomeView: View {
             catch { problem = "Couldn’t open Keychain. Check Settings." }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active { handleRecordingRequest() }
+            if phase == .background { confirmRecording = false }
             if phase != .active, let current, current.phase == .live || current.phase == .finishing {
                 current.checkpoint()
             }
+        }
+        .onChange(of: RecordingRequest.shared.issuedAt) { _, _ in handleRecordingRequest() }
+        .alert("Record this meeting?", isPresented: $confirmRecording) {
+            Button("Start recording") { startRecording() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ask everyone first. Room audio streams to xAI, even when locked. Wait for Recording before locking your iPhone.")
         }
         .sheet(isPresented: $showSettings) { SettingsView(connection: $connection, hasKey: $hasKey) }
         .sheet(isPresented: $showLibrary) {
             if let connection { LibraryView(library: Library(connection: connection)) }
         }
+    }
+
+    private var busy: Bool { current != nil || opening != nil || showSettings || showLibrary }
+
+    private func handleRecordingRequest() {
+        switch RecordingRequest.shared.take(active: scenePhase == .active, ready: credentialsLoaded,
+                                           busy: busy, hasKey: hasKey) {
+        case .confirm: confirmRecording = true
+        case .setup: showSettings = true
+        case nil: break
+        }
+    }
+
+    private func startRecording() {
+        guard current == nil, hasKey, scenePhase == .active else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["QUILLA_RENDER"] != nil { return }
+        #endif
+        opening = nil
+        let title = "Meeting · " + Date.now.meetingLabel
+        let recorder = Recorder(meeting: Meeting(title: title), store: store, mic: DeviceMic())
+        current = recorder
+        recorder.begin()
     }
 
     private var home: some View {
@@ -174,12 +213,7 @@ struct HomeView: View {
                     if hasKey {
                         Text("Ask everyone first. Wait for Recording before locking. Audio streams to xAI. Only 30 seconds stay in memory for reconnects. No audio files are saved.")
                             .foregroundStyle(.secondary)
-                        PrimaryAction(title: "Record meeting", icon: "mic.fill") {
-                            let title = "Meeting · " + Date.now.meetingLabel
-                            let recorder = Recorder(meeting: Meeting(title: title), store: store, mic: DeviceMic())
-                            current = recorder
-                            recorder.begin()
-                        }
+                        PrimaryAction(title: "Record meeting", icon: "mic.fill", action: startRecording)
                     } else {
                         Text("Add your own xAI API key to transcribe meetings. Text drafts stay on this iPhone until you save them to your library.")
                             .foregroundStyle(.secondary)
@@ -258,7 +292,7 @@ struct HomeView: View {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["QUILLA_RENDER"] == "drafts" {
+            if ProcessInfo.processInfo.environment["QUILLA_RENDER"] != nil {
                 drafts = DraftIndex(rows: [
                     DraftRow(Meeting(title: "Garden walk", durationMs: 754000, interrupted: true)),
                     DraftRow(Meeting(title: "Station signs", durationMs: 321000, syncPending: true))
