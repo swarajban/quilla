@@ -30,7 +30,7 @@ const transcript = `[0:03] Me: How did the new proofs look in daylight?
 [0:35] Studio: Four hundred for opening weekend. We can check in again after the exhibition.
 [0:47] Me: Let’s take another look at the foldout before we send anything to print.`;
 
-async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
+async function fixture(t, firstTranscript = transcript, firstDetails = {}, device = {}) {
   const library = openLibrary(":memory:");
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -51,7 +51,7 @@ async function fixture(t, firstTranscript = transcript, firstDetails = {}) {
     });
   }
   const context = await chromium.launchPersistentContext("", {
-    executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", timezoneId: "UTC", reducedMotion: "reduce",
+    executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", timezoneId: "UTC", reducedMotion: "reduce", ...device,
   });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -358,6 +358,45 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await render(page, "compact");
   await page.click(".back");
   await page.waitForSelector("#results a:focus");
+});
+
+test("touch layouts expose one main landmark, named actions and result counts across rotation", async t => {
+  const page = await fixture(t, transcript, {}, {
+    isMobile: true, hasTouch: true, deviceScaleFactor: 2, viewport: { width: 320, height: 568 },
+  });
+  const main = page.getByRole("main");
+  assert.equal(await main.getAttribute("aria-label"), "Meeting library");
+  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Meeting library");
+  assert.equal(await page.textContent("#result-count"), "25 meetings shown. More available.");
+  await render(page, "touch-list");
+  await page.tap("#results a");
+  await page.waitForSelector("#notes");
+  assert.equal(await main.getAttribute("aria-label"), "Meeting reader");
+  await page.getByRole("button", { name: "Copy summary" }).waitFor();
+  await page.tap("#transcript");
+  const copy = page.getByRole("button", { name: "Copy transcript" });
+  assert.ok((await copy.boundingBox()).width >= 44);
+  await render(page, "touch-reader");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole("complementary", { name: "Meeting library" }).waitFor();
+  assert.equal(await main.count(), 1);
+  assert.equal(await page.locator("#query").evaluate(input => getComputedStyle(input).fontSize), "16px");
+  assert.equal(await page.isVisible("kbd"), false);
+  assert.ok((await page.locator(".turn p").first().boundingBox()).y < 350);
+  await render(page, "landscape");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.tap(".back");
+  await page.tap("#more");
+  await page.locator("#result-count", { hasText: "30 meetings shown" }).waitFor();
+  assert.equal(await main.getAttribute("aria-label"), "Meeting library");
+  await page.route("**/assets/library.css", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}\nhtml { text-size-adjust: 200%; }` });
+  });
+  await page.reload();
+  await page.waitForSelector("#results a");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "32px");
+  await render(page, "touch-large");
 });
 
 test("read and copy only uploaded actions and notes, independently of the summary", async t => {
