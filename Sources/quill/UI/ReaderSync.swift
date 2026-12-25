@@ -7,8 +7,15 @@ struct ReaderSync: View {
     enum Status: Equatable, Sendable {
         case synced
         case pending
-        /// Waiting to retry, with the worker's short reason.
         case waiting(String)
+
+        var detail: String {
+            switch self {
+            case .synced: "In your Quilla library"
+            case .pending: "This meeting hasn’t synced to your Quilla library yet."
+            case .waiting(let reason): "\(reason). The meeting is safe on this Mac."
+            }
+        }
     }
 
     let dir: URL
@@ -32,17 +39,19 @@ struct ReaderSync: View {
 
     var body: some View {
         ZStack {
-            switch status {
-            case .synced:
-                Image(systemName: "checkmark.icloud")
-                    .help("In your Quilla library").accessibilityLabel("In your Quilla library")
-            case .pending:
-                Label("Syncing", systemImage: "arrow.triangle.2.circlepath.icloud")
-                    .help("Sending this meeting to your Quilla library")
-            case .waiting(let reason):
-                Label("Sync waiting", systemImage: "exclamationmark.icloud").foregroundStyle(Color.rust)
-                    .help("\(reason). Quilla tries again every five minutes; the meeting is safe on this Mac.")
-            case nil:
+            if let status {
+                Group {
+                    switch status {
+                    case .synced:
+                        Image(systemName: "checkmark.icloud")
+                    case .pending:
+                        Label("Sync pending", systemImage: "arrow.triangle.2.circlepath.icloud")
+                    case .waiting:
+                        Label("Not synced", systemImage: "exclamationmark.icloud").foregroundStyle(Color.rust)
+                    }
+                }
+                .help(Text(verbatim: status.detail)).accessibilityLabel(Text(verbatim: status.detail))
+            } else {
                 Color.clear.frame(width: 0, height: 0).padding(.leading, -spacing).accessibilityHidden(true)
             }
         }
