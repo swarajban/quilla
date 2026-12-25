@@ -13,94 +13,34 @@ enum AskFile {
     static func object(_ name: String, in dir: URL) -> [String: Any]? {
         data(name, in: dir).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
     }
-}
 
-/// The slice of meta.json that decides whether a meeting's text may be sent
-/// to answer a question. Read raw, so a recording that never pinned a text
-/// policy stays distinct from one that pinned "disabled".
-struct AskMeta: Equatable, Sendable {
-    var transcription: String?
-    var summary: String?
-    var revision: UUID?
-
-    static func read(in dir: URL) -> AskMeta? {
-        guard let json = AskFile.object("meta.json", in: dir) else { return nil }
-        func pinned(_ key: String) -> String? {
-            guard let value = json[key] else { return nil }
-            return value as? String ?? ""
-        }
-        return AskMeta(transcription: pinned("transcription_policy"), summary: pinned("summary_destination"),
-                       revision: (json["recordingRevision"] as? String).flatMap(UUID.init(uuidString:)))
+    /// The recording revision in meta.json, which says whether a summary is current.
+    static func revision(in dir: URL) -> UUID? {
+        (object("meta.json", in: dir)?["recordingRevision"] as? String).flatMap(UUID.init(uuidString:))
     }
 }
 
 extension SummaryDestination {
-    var askName: String {
-        switch self {
-        case .xai: "xAI"
-        case .anthropic: "Anthropic"
-        case .disabled: "no provider"
-        }
-    }
+    var askName: String { self == .disabled ? "no provider" : MeetingPolicy.name(rawValue) }
 }
 
-/// Whether one meeting's text may leave this Mac to answer a question. Text
-/// goes only to the summary provider configured now, and only when that is
-/// also what the recording pinned. Anything unknown fails closed.
-enum AskAccess: Equatable, Sendable {
-    case allowed
-    /// Recorded before Quilla pinned a text policy: the user decides, per meeting.
-    case unpinned
-    case excluded(Reason)
-
-    enum Reason: Hashable, Sendable {
-        case recordOnly
-        case summariesOff
-        case pinned(to: SummaryDestination)
-        case unreadable
-    }
-
-    static func decide(_ meta: AskMeta?, provider: SummaryDestination, consent: String? = nil) -> AskAccess {
-        guard provider != .disabled, let meta else { return .excluded(.unreadable) }
-        if let pinned = meta.transcription {
-            guard let policy = TranscriptionPolicy(rawValue: pinned) else { return .excluded(.unreadable) }
-            if policy == .recordOnly { return .excluded(.recordOnly) }
-        }
-        guard let pinned = meta.summary else { return consent == provider.rawValue ? .allowed : .unpinned }
-        guard let destination = SummaryDestination(rawValue: pinned) else { return .excluded(.unreadable) }
-        if destination == .disabled { return .excluded(.summariesOff) }
-        return destination == provider ? .allowed : .excluded(.pinned(to: destination))
-    }
-}
-
-extension AskAccess.Reason {
-    /// Why Ask will not send this meeting's text, in plain words.
-    func explanation(provider: SummaryDestination) -> String {
-        switch self {
-        case .recordOnly:
-            "This meeting was recorded with transcription off, so Quilla keeps it on this Mac and never sends its text anywhere."
-        case .summariesOff:
-            "Summaries were off when this meeting was recorded, so its text stays on this Mac."
-        case .pinned(let destination):
-            "This meeting was recorded with \(destination.askName) as its summary provider. Quilla only sends a meeting’s text to the provider chosen when it was recorded, and Settings now uses \(provider.askName)."
-        case .unreadable:
-            "Quilla can’t read this recording’s settings, so its text stays on this Mac."
-        }
-    }
-
+extension MeetingPolicy.Refusal {
     /// A few words for a count, as in "2 recorded with transcription off".
-    var short: String {
+    var counted: String {
         switch self {
+        case .recording: "being recorded now"
+        case .interrupted: "interrupted"
+        case .unreadable: "with unreadable settings"
         case .recordOnly: "recorded with transcription off"
         case .summariesOff: "recorded with summaries off"
-        case .pinned(let destination): "recorded for \(destination.askName)"
-        case .unreadable: "with unreadable settings"
+        case .pinned(let provider): "recorded for \(MeetingPolicy.name(provider))"
         }
     }
 }
 
 /// Where a question would go right now, from Settings. Ask has no provider
-/// of its own: it is the summary provider or nothing.
+/// of its own: it is the summary provider or nothing. Whether a meeting's
+/// text may go there is `MeetingPolicy`'s decision, never Ask's.
 enum AskProviderState: Equatable, Sendable {
     case ready(SummaryDestination, model: String)
     case off

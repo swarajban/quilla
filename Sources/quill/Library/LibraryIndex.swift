@@ -39,6 +39,9 @@ actor LibraryIndex {
             let database = try Database(path: url.path)
             try database.run("PRAGMA journal_mode = WAL")
             try database.run("PRAGMA synchronous = NORMAL")
+            // What is removed from the index is overwritten, not merely unlinked: a trashed meeting's
+            // words should not linger in a cache file.
+            try database.run("PRAGMA secure_delete = ON")
             let version = try database.scalar("PRAGMA user_version")
             if version != Int64(Self.schema) {
                 try database.run("DROP TABLE IF EXISTS meeting")
@@ -53,10 +56,12 @@ actor LibraryIndex {
                     """)
                 try database.run("PRAGMA user_version = \(Self.schema)")
             }
+            try? database.run("INSERT INTO passage(passage, rank) VALUES('secure-delete', 1)")
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             let meetings = try database.scalar("SELECT count(*) FROM meeting")
             return (database, Reader(try Database(path: url.path, readOnly: true)), meetings > 0)
         }
+        Self.prune(beside: url)
         do {
             (database, reader, populated) = try open()
         } catch {
@@ -64,6 +69,33 @@ actor LibraryIndex {
             guard let fresh = try? open() else { return nil }
             (database, reader, populated) = fresh
         }
+    }
+
+    /// Remove index files left for other recordings folders that have not been opened for a month.
+    private static func prune(beside url: URL, olderThan age: TimeInterval = 30 * 86_400) {
+        let keep = url.lastPathComponent
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: url.deletingLastPathComponent(), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where !file.lastPathComponent.hasPrefix(keep) && file.lastPathComponent.contains(".sqlite") {
+            guard let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  changed.timeIntervalSinceNow < -age else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Forget everything, so the next `sync` reads every meeting again. For when the user asks to rebuild.
+    func reset() throws {
+        try database.run("BEGIN IMMEDIATE")
+        do {
+            try database.run("DELETE FROM meeting")
+            try database.run("DELETE FROM passage")
+            try database.run("COMMIT")
+        } catch {
+            try? database.run("ROLLBACK")
+            throw error
+        }
+        try? database.run("PRAGMA wal_checkpoint(TRUNCATE)")
+        populated = false
     }
 
     // MARK: - Keeping up with the folder
@@ -192,6 +224,8 @@ actor LibraryIndex {
             try? database.run("ROLLBACK")
             throw error
         }
+        // Fold the log back into the file when something was taken out, so the old pages are gone too.
+        if !gone.isEmpty { try? database.run("PRAGMA wal_checkpoint(TRUNCATE)") }
         let meetings = try database.scalar("SELECT count(*) FROM meeting")
         populated = meetings > 0
     }

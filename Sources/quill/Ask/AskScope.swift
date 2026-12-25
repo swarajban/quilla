@@ -6,24 +6,39 @@ struct AskDisclosure: Equatable, Sendable {
     var sources = [AskChat.Source]()
     /// Meetings that were allowed and searched.
     var searched = 0
-    /// Meetings left out by their pinned policy.
-    var excluded = [AskAccess.Reason: Int]()
+    /// Meetings the meeting policy refused, counted by a short reason.
+    var excluded = [String: Int]()
     /// Meetings recorded before policies were pinned and not included.
     var older = 0
     var turnsSent = 0
     var turnsTotal = 0
 
+    /// What a library question is about to send, for the confirmation.
+    func headline(provider: SummaryDestination) -> String {
+        "Excerpts from \(sources.count) \(sources.count == 1 ? "meeting" : "meetings") will be sent to \(provider.askName)."
+    }
+
+    /// What was searched and what was left out, in a sentence or three.
+    var detail: String {
+        var parts = ["Searched \(searched) \(searched == 1 ? "meeting" : "meetings") on this Mac."]
+        if !excluded.isEmpty { parts.append("Left out: \(exclusions).") }
+        if older > 0 {
+            parts.append("\(older) older \(older == 1 ? "meeting" : "meetings") recorded before Quilla saved a text policy \(older == 1 ? "is" : "are") not searched.")
+        }
+        return parts.joined(separator: " ")
+    }
+
     /// "2 recorded with transcription off, 1 recorded with summaries off".
     var exclusions: String {
-        excluded.sorted { $0.value == $1.value ? $0.key.short < $1.key.short : $0.value > $1.value }
-            .map { "\($0.value) \($0.key.short)" }.joined(separator: ", ")
+        excluded.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .map { "\($0.value) \($0.key)" }.joined(separator: ", ")
     }
 }
 
 struct AskPrepared: Sendable {
     enum Outcome: Equatable, Sendable {
         case send(AskPacket)
-        case blocked(AskAccess)
+        case blocked(MeetingPolicy.Decision)
         /// Nothing to send; the text says why. Nothing leaves this Mac.
         case nothing(String)
     }
@@ -39,9 +54,20 @@ protocol AskScope: Sendable {
     var store: AskStore { get }
     /// The user confirms what will be sent before a conversation's first question goes out.
     var confirms: Bool { get }
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess
+    /// Whether this scope's meeting text may go to `provider`: MeetingPolicy's decision.
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision
     /// Local only: reads files, never the network.
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared
+    /// The provider allowed to read meetings recorded before policies were
+    /// pinned, across the library (`MeetingPolicy.olderMeetingsProvider`).
+    var olderMeetings: String? { get nonmutating set }
+}
+
+extension AskScope {
+    var olderMeetings: String? {
+        get { nil }
+        nonmutating set {}
+    }
 }
 
 struct AskMeetingScope: AskScope {
@@ -53,19 +79,18 @@ struct AskMeetingScope: AskScope {
     var store: AskStore { .meeting(dir) }
     var confirms: Bool { false }
 
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess {
-        AskAccess.decide(AskMeta.read(in: dir), provider: provider, consent: chat.consent)
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision {
+        MeetingPolicy.decide(.text, for: dir, provider: provider.rawValue)
     }
 
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared {
-        let meta = AskMeta.read(in: dir)
-        let access = AskAccess.decide(meta, provider: provider, consent: chat.consent)
-        guard access == .allowed else { return AskPrepared(outcome: .blocked(access)) }
-        let material = AskMaterial.load(dir, title: title, started: started, meta: meta)
+        let decision = access(provider: provider)
+        guard decision.isAllowed else { return AskPrepared(outcome: .blocked(decision)) }
+        let material = AskMaterial.load(dir, title: title, started: started)
         guard !material.isEmpty else {
             return AskPrepared(outcome: .nothing("This meeting has no transcript, summary or notes to ask about yet."))
         }
-        let packet = AskPrompt.packet(question: question, meeting: material, history: chat.history)
+        let packet = AskPrompt.packet(question: question, meeting: material, history: chat.history(for: provider))
         return AskPrepared(outcome: .send(packet), disclosure: AskDisclosure(
             searched: 1, turnsSent: packet.turnsSent, turnsTotal: packet.turnsTotal))
     }
@@ -85,23 +110,33 @@ struct AskLibraryScope: AskScope {
     let entries: @Sendable () async -> [Entry]
     var now: @Sendable () -> Date = { Date() }
     var corpus = AskCorpus()
+    /// Where the library-wide consent for older meetings is kept. It is
+    /// MeetingPolicy's, reached through these two so tests need not share
+    /// one process-wide default.
+    var older: @Sendable () -> String? = { MeetingPolicy.olderMeetingsProvider }
+    var setOlder: @Sendable (String?) -> Void = { MeetingPolicy.olderMeetingsProvider = $0 }
+
+    var olderMeetings: String? {
+        get { older() }
+        nonmutating set { setOlder(newValue) }
+    }
 
     var confirms: Bool { true }
 
-    func access(_ chat: AskChat, provider: SummaryDestination) -> AskAccess { .allowed }
+    func access(provider: SummaryDestination) -> MeetingPolicy.Decision { .allowed(pinned: true) }
 
     func prepare(_ question: String, chat: AskChat, provider: SummaryDestination) async -> AskPrepared {
         var disclosure = AskDisclosure()
         var allowed = [Entry]()
-        var metas = [AskMeta?]()
+        let everyOlder = older() == provider.rawValue
         for entry in await entries() {
-            let meta = AskMeta.read(in: entry.dir)
-            switch AskAccess.decide(meta, provider: provider, consent: chat.include_older == true ? provider.rawValue : nil) {
-            case .allowed:
-                allowed.append(entry)
-                metas.append(meta)
-            case .unpinned: disclosure.older += 1
-            case .excluded(let reason): disclosure.excluded[reason, default: 0] += 1
+            // Each meeting is MeetingPolicy's call. One that still needs the
+            // person's consent joins only under the library-wide consent for
+            // older meetings, given for this same provider.
+            switch MeetingPolicy.decide(.text, for: entry.dir, provider: provider.rawValue) {
+            case .allowed: allowed.append(entry)
+            case .needsConsent: if everyOlder { allowed.append(entry) } else { disclosure.older += 1 }
+            case .refused(let refusal): disclosure.excluded[refusal.counted, default: 0] += 1
             }
         }
         disclosure.searched = allowed.count
@@ -111,10 +146,11 @@ struct AskLibraryScope: AskScope {
                 : "There are no meetings Ask may search."
             return AskPrepared(outcome: .nothing(why), disclosure: disclosure)
         }
-        let (pool, index) = await corpus.load(allowed, metas: metas)
+        let (pool, index) = await corpus.load(allowed)
+        guard !Task.isCancelled else { return AskPrepared(outcome: .nothing(""), disclosure: disclosure) }
         var registry = chat.meetings ?? []
         guard let packet = AskPrompt.packet(
-            question: question, pool: pool, index: index, registry: &registry, history: chat.history,
+            question: question, pool: pool, index: index, registry: &registry, history: chat.history(for: provider),
             window: AskWindow.range(in: question, now: now()))
         else {
             return AskPrepared(outcome: .nothing("Nothing in your meetings matched that question, so nothing was sent. Try naming a person, project or topic."),
@@ -143,23 +179,38 @@ actor AskCorpus {
     private var cache = [URL: (stamp: Stamp, material: AskMaterial)]()
     private var built: (folders: [String], stamps: [Stamp], index: AskIndex)?
 
-    func load(_ entries: [AskLibraryScope.Entry], metas: [AskMeta?]) -> (pool: [AskMaterial], index: AskIndex) {
-        var pool = [AskMaterial]()
-        var stamps = [Stamp]()
-        for (entry, meta) in zip(entries, metas) {
-            let stamp = Stamp(title: entry.promptTitle, files: ["transcript.json", "summary.md", "summary.json", "notes.md"].map {
+    func load(_ entries: [AskLibraryScope.Entry]) async -> (pool: [AskMaterial], index: AskIndex) {
+        let stamps = entries.map { entry in
+            Stamp(title: entry.promptTitle, files: ["transcript.json", "summary.md", "summary.json", "notes.md"].map {
                 (try? entry.dir.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate
             })
-            if let hit = cache[entry.dir], hit.stamp == stamp {
-                pool.append(hit.material)
-            } else {
-                let material = AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta)
-                cache[entry.dir] = (stamp, material)
-                pool.append(material)
-            }
-            stamps.append(stamp)
         }
+        let stale = entries.indices.filter { cache[entries[$0].dir]?.stamp != stamps[$0] }
+        // Reading and decoding transcripts is the slow part of a first
+        // question, so changed meetings are read a few at a time in parallel.
+        let fresh = await withTaskGroup(of: (Int, AskMaterial).self) { group in
+            var loaded = [Int: AskMaterial]()
+            var next = stale.makeIterator()
+            func add() {
+                guard let index = next.next() else { return }
+                let entry = entries[index]
+                group.addTask {
+                    // Stopping the question stops the reading; what was read so far is kept.
+                    guard !Task.isCancelled else { return (index, AskMaterial(folder: "", title: "", started: entry.started)) }
+                    return (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started))
+                }
+            }
+            for _ in 0..<min(6, stale.count) { add() }
+            for await (index, material) in group {
+                loaded[index] = material
+                add()
+            }
+            return loaded
+        }
+        guard !Task.isCancelled else { return ([], AskIndex([])) }
+        for (index, material) in fresh { cache[entries[index].dir] = (stamps[index], material) }
+        let pool = entries.compactMap { cache[$0.dir]?.material }
         let folders = pool.map(\.folder)
         if let built, built.folders == folders, built.stamps == stamps { return (pool, built.index) }
         let index = AskIndex(pool)
