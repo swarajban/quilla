@@ -236,6 +236,7 @@ final class AppController {
 
     /// Stop any live session cleanly (finalizing files) and exit.
     func prepareToQuit() -> Bool {
+        NotesStore.flushAll()
         if starting { quitAfterStart = true; return false }
         dictation.stop()
         stopSession()

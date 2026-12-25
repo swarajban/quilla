@@ -19,7 +19,7 @@ struct LiveMeetingView: View {
                 HStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 0) {
                         title("Your notes", symbol: "square.and.pencil").padding(.leading, 30)
-                        NotesPane(dir: live.meeting.id, focused: true)
+                        NotesPane(dir: live.meeting.id, focused: true, editable: !library.readOnly)
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 0) {
@@ -84,14 +84,6 @@ struct LiveMeetingView: View {
 private struct LiveTranscript: View {
     let segments: [Transcript.Segment]
     let status: LiveStatus
-    @State private var following = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private struct Position: Equatable {
-        let offset: CGFloat
-        let remaining: CGFloat
-    }
-
     var body: some View {
         if segments.isEmpty {
             VStack(spacing: 10) {
@@ -101,64 +93,129 @@ private struct LiveTranscript: View {
             }
             .foregroundStyle(Color.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(segments.indices, id: \.self) { index in
-                            let segment = segments[index]
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 8) {
-                                    Text(segment.displayName).font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(segment.speaker == "me" ? Color.rust : Color.sage)
-                                    Text(Transcript.clock(segment.start_ms))
-                                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.muted)
-                                }
-                                Text(segment.text).font(.system(size: 14)).lineSpacing(4)
-                            }
-                            .textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 2).id("latest")
-                    }
-                    .padding(.horizontal, 22)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onScrollGeometryChange(for: Position.self) { geometry in
-                    Position(offset: geometry.contentOffset.y,
-                             remaining: geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height)
-                } action: { old, new in
-                    if new.remaining < 8 {
-                        // At the very end, however it got there.
-                        following = true
-                    } else if abs(new.offset - old.offset) > 0.5 {
-                        // The reader moved: keep following only near the end.
-                        following = new.remaining < 60
-                    } else if following {
-                        // The transcript grew underneath: stay on the newest words.
-                        proxy.scrollTo("latest", anchor: .bottom)
-                    }
-                }
-                .onChange(of: segments, initial: true) {
-                    if following { proxy.scrollTo("latest", anchor: .bottom) }
-                }
-                .overlay(alignment: .bottom) {
-                    if !following {
-                        Button {
-                            following = true
-                            proxy.scrollTo("latest", anchor: .bottom)
-                        } label: {
-                            Label("Jump to latest", systemImage: "arrow.down")
-                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 12).frame(height: 28)
-                                .background(Color.clay, in: Capsule()).contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain).shadow(color: .black.opacity(0.18), radius: 5, y: 2).pointingHand()
-                        .help("Show the newest words and keep following them")
-                        .padding(.bottom, 12)
-                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .move(edge: .bottom)))
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: following)
-            }
+            TranscriptDocument(segments: segments)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct TranscriptDocument: NSViewRepresentable {
+    let segments: [Transcript.Segment]
+
+    func makeNSView(context: Context) -> LiveTurns { LiveTurns(frame: NSRect(x: 0, y: 0, width: 320, height: 300)) }
+    func updateNSView(_ view: LiveTurns, context: Context) { view.render(segments) }
+}
+
+@MainActor
+final class LiveTurns: NSView {
+    let scroll = NSScrollView()
+    let text = NSTextView()
+    let jump = NSButton(title: "Jump to latest", target: nil, action: nil)
+    private var shown = [Transcript.Segment]()
+    private var starts = [Int]()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scroll.frame = bounds
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        text.frame = scroll.bounds
+        text.isEditable = false
+        text.drawsBackground = false
+        text.textContainerInset = NSSize(width: 17, height: 6)
+        text.autoresizingMask = [.width]
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        text.textContainer?.widthTracksTextView = true
+        text.minSize = .zero
+        text.setAccessibilityLabel("Live transcript")
+        _ = text.layoutManager
+        scroll.documentView = text
+        addSubview(scroll)
+        jump.target = self
+        jump.action = #selector(latest)
+        jump.image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)
+        jump.imagePosition = .imageLeading
+        jump.setAccessibilityLabel("Jump to latest")
+        jump.bezelStyle = .rounded
+        jump.bezelColor = NSColor(Color.clay)
+        jump.sizeToFit()
+        jump.isHidden = true
+        addSubview(jump)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification,
+                                               object: scroll.contentView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var atEnd: Bool { text.bounds.maxY - scroll.documentVisibleRect.maxY <= 24 }
+
+    @objc private func moved() { jump.isHidden = atEnd }
+
+    @objc private func latest() {
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, text.bounds.height - scroll.contentView.bounds.height)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        moved()
+    }
+
+    override func layout() {
+        super.layout()
+        jump.setFrameOrigin(NSPoint(x: (bounds.width - jump.frame.width) / 2, y: 12))
+        guard scroll.frame != bounds else { return }
+        let follow = shown.isEmpty || atEnd
+        scroll.frame = bounds
+        fit(follow: follow)
+    }
+
+    private func fit(follow: Bool) {
+        text.setFrameSize(NSSize(width: scroll.contentSize.width, height: text.bounds.height))
+        if let container = text.textContainer, let layout = text.layoutManager {
+            layout.ensureLayout(for: container)
+            let height = ceil(layout.usedRect(for: container).maxY) + 2 * text.textContainerInset.height
+            text.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, height)))
+        }
+        if follow { latest() } else { moved() }
+    }
+
+    func render(_ segments: [Transcript.Segment]) {
+        guard let storage = text.textStorage, segments != shown else { return }
+        let follow = shown.isEmpty || atEnd
+        var common = 0
+        while common < min(segments.count, shown.count), segments[common] == shown[common] { common += 1 }
+        let selection = text.selectedRange()
+        let offset = scroll.contentView.bounds.origin
+        storage.beginEditing()
+        if common < starts.count {
+            storage.deleteCharacters(in: NSRange(location: starts[common], length: storage.length - starts[common]))
+            starts.removeSubrange(common...)
+        }
+        let unchanged = storage.length
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 4
+        style.paragraphSpacing = 14
+        for turn in segments.dropFirst(common) {
+            starts.append(storage.length)
+            storage.append(NSAttributedString(string: turn.displayName, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor(turn.speaker == "me" ? Color.rust : Color.sage)
+            ]))
+            storage.append(NSAttributedString(string: "  \(Transcript.clock(turn.start_ms))\n", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor(Color.muted)
+            ]))
+            storage.append(NSAttributedString(string: turn.text + "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor(Color.type), .paragraphStyle: style
+            ]))
+        }
+        storage.endEditing()
+        shown = segments
+        if selection.length > 0, NSMaxRange(selection) <= unchanged { text.setSelectedRange(selection) }
+        fit(follow: follow)
+        if !follow {
+            scroll.contentView.scroll(to: offset)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            moved()
         }
     }
 }
