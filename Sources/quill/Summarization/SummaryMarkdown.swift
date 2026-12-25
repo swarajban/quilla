@@ -111,16 +111,20 @@ enum SummaryMarkdown {
         // Reference definitions that point at the web, which would otherwise
         // turn a harmless-looking [text][ref] back into a link.
         out = out.replacingOccurrences(
-            of: #"(?m)^[ \t]{0,3}(?:[>*+-][ \t]{0,3}){0,8}\[[^\[\]\n]+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "",
+            of: #"(?m)^[ \t]{0,3}(?:[>*+-][ \t]{0,3}){0,8}\[(?:\\.|[^\[\]\n\\])+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "",
             options: .regularExpression)
         // No image of any spelling (inline, nested brackets, reference-style),
         // and inline links to the web: [text](address) → text
         out = unlinked(out)
         // HTML elements (incl. <img>), comments and web autolinks: drop the tag
-        // A bare <name> is markup only when the name is a real element, which
-        // is what keeps <TBD> and Result<String>. Anything tag-shaped that
-        // assigns an attribute is markup whatever it is called, because any
-        // element can carry a style or a source that fetches.
+        // What counts as markup, and what is only someone writing a
+        // comparison: a bare <name> or a well-formed <name attribute=value>
+        // is a tag when the name is a real element, which keeps <TBD>,
+        // Result<String> and "p95<limit and retries=3, which is >2x". A
+        // tag-shaped run of ANY name is dropped when it assigns a value that
+        // is quoted or reads like an address, a style or a script, however
+        // sloppily it is written, because any element can carry a style or
+        // a source that fetches.
         let element = #"(?i:\#(elements))"#
         let name = #"[A-Za-z][A-Za-z0-9:-]*"#
         let attribute = #"[A-Za-z_:][A-Za-z0-9_.:-]*"#
@@ -128,9 +132,9 @@ enum SummaryMarkdown {
         let value = #"\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']++)"#
         let tag = #"<\#(element)(?:[ \t]+\#(attribute))?\s*/?>|</\#(name)\s*>"#
         let flagTag = #"(?<!\w)<\#(element)\#(attributeNames)\s*/?>"#
-        let attributedTag = #"<\#(name)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
-        // The same, for attributes written the sloppy way a browser accepts.
-        let looseTag = #"<\#(name)[\s/]+[A-Za-z_:@][^<>"'\n=]*=(?:"[^"]*"|'[^']*'|[^<>"'\n])*>"#
+        let attributedTag = #"<\#(element)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
+        let riskyValue = #"(?:"[^"]*"|'[^']*'|[^\s<>"']*[:/\\(&][^\s<>"']*)"#
+        let looseTag = #"<\#(name)[\s/][^<>"']*?=\s*\#(riskyValue)(?:"[^"]*"|'[^']*'|[^<>"'])*>"#
         let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
         let autolink = #"<\#(web)[^\s<>]*>"#
         out = out.replacingOccurrences(
