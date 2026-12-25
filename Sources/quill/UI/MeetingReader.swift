@@ -89,6 +89,7 @@ struct MeetingReader: View {
                 Text(meeting.time)
                 if live == nil && !meeting.interrupted { Label(meeting.length, systemImage: "clock") }
                 if meeting.meet { Label("Google Meet", systemImage: "video") }
+                ReaderPeople(dir: meeting.id, spacing: 17)
                 if live != nil { Label("Mic + system audio", systemImage: "waveform") }
                 if processing {
                     Label("Processing", systemImage: "hourglass")
