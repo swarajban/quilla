@@ -28,15 +28,52 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 }
                 prepare(editor)
             } catch {
-                let alert = NSAlert()
-                alert.messageText = "Can’t open Settings"
-                alert.informativeText = ((error as? SettingsError) ?? .file).rawValue
-                alert.runModal()
+                explain((error as? SettingsError) ?? .file)
                 return
             }
         }
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Settings refuses a file it can't trust. Offer the two ways forward: look
+    /// at the file, or keep it as a backup and begin with empty settings.
+    private func explain(_ failure: SettingsError) {
+        let alert = NSAlert()
+        alert.messageText = "Can’t open Settings"
+        guard failure == .malformed else {
+            alert.informativeText = failure.rawValue
+            alert.runModal()
+            return
+        }
+        let problem = Config.problem()?.explanation ?? "Quilla’s settings file can’t be used."
+        alert.informativeText = """
+            \(problem) Until it’s repaired, Quilla records without transcribing, summarizing or syncing.
+
+            Start Fresh keeps the file beside the new one as a backup and opens empty settings. \
+            Keys saved in Keychain will need to be entered again.
+            """
+        alert.addButton(withTitle: "Show in Finder")
+        alert.addButton(withTitle: "Start Fresh…")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSWorkspace.shared.activateFileViewerSelecting([Config.path])
+        case .alertSecondButtonReturn:
+            do {
+                guard canSave() else { throw SettingsError.busy }
+                _ = try SettingsFile.setAside(Config.path)
+                onSave()
+                show()
+            } catch {
+                let failed = NSAlert()
+                failed.messageText = "Couldn’t start fresh"
+                failed.informativeText = ((error as? SettingsError) ?? .file).rawValue
+                failed.runModal()
+            }
+        default:
+            break
+        }
     }
 
     func prepare(_ editor: SettingsEditor) {

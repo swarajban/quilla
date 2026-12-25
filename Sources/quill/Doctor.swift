@@ -24,8 +24,14 @@ enum DoctorReport {
             checkTranscription(),
             checkSummary(),
         ]
+        if let configuration = checkConfiguration(Config.problem()) {
+            checks.insert(configuration, at: 0)
+        }
         if let notes = checkNotes() {
             checks.append(notes)
+        }
+        if let storage = checkKeyStorage() {
+            checks.append(storage)
         }
         if let access = checkFolderAccess(Config.folders) { checks.append(access) }
         if let dictation = checkDictation() {
@@ -44,6 +50,17 @@ enum DoctorReport {
             checks.append(Check(name: "library sync configuration", status: .ok, remediation: nil))
         }
         return checks
+    }
+
+    /// A settings file that can't be used turns processing off rather than
+    /// falling back to defaults; say so before anything else.
+    static func checkConfiguration(_ problem: ConfigProblem?) -> Check? {
+        guard let problem else { return nil }
+        return Check(
+            name: "configuration",
+            status: .warn("\(problem.explanation) Transcription, summaries, sync, dictation and the stop command are off."),
+            remediation: "repair \(Config.path.path), or choose Start Fresh in Quilla → Settings to keep it as a backup and begin again"
+        )
     }
 
     static func checkFolderAccess(_ folders: FolderAccess?) -> Check? {
@@ -106,20 +123,21 @@ enum DoctorReport {
 
     /// Never discover a missing model (or API key) after an important meeting:
     /// report what the configured engine needs to actually transcribe.
-    static func checkTranscription() -> Check {
-        guard Config.transcriptionEnabled() else {
+    static func checkTranscription(_ config: ConfigSnapshot = Config.current(),
+                                   key: (String) -> String? = Config.apiKey) -> Check {
+        guard config.transcriptionEnabled else {
             return Check(
                 name: "transcription",
-                status: .warn("disabled in config"),
+                status: .warn(config.problem == nil ? "disabled in config" : "off until the settings file is repaired"),
                 remediation: nil
             )
         }
-        if Config.transcriptionEngine() == "xai" {
-            guard Config.apiKey("XAI") != nil else {
+        if config.transcriptionEngine == "xai" {
+            if let problem = keyProblem(key("xai")) {
                 return Check(
                     name: "transcription",
-                    status: .warn("xai engine configured but no API key — recordings will not be transcribed"),
-                    remediation: "add \"api_keys\": {\"xai\": \"...\"} to ~/.config/quill/config.json (chmod 600) or export XAI_API_KEY"
+                    status: .warn("xai engine configured but \(problem) — recordings will not be transcribed"),
+                    remediation: "add the key in Quilla → Settings → API Keys, or export XAI_API_KEY"
                 )
             }
             return Check(name: "transcription", status: .ok, remediation: nil)
@@ -135,48 +153,106 @@ enum DoctorReport {
         )
     }
 
+    /// Why a provider key can't work, or nil. The placeholder from the example
+    /// config is a key that was never filled in.
+    static func keyProblem(_ key: String?) -> String? {
+        guard let key, !key.isEmpty else { return "no API key" }
+        return key.contains("REPLACE_WITH") ? "the key is still the example placeholder" : nil
+    }
+
     /// Summaries silently skip on a missing key; surface that before a user
     /// wonders why there's no summary.md.
-    static func checkSummary() -> Check {
-        guard Config.summaryEnabled() else {
+    static func checkSummary(_ config: ConfigSnapshot = Config.current(),
+                             key: (String) -> String? = Config.apiKey) -> Check {
+        guard config.problem == nil else {
+            return Check(name: "summary", status: .warn("off until the settings file is repaired"), remediation: nil)
+        }
+        guard config.summaryEnabled else {
+            return Check(name: "summary", status: .warn("disabled in config"), remediation: nil)
+        }
+        guard config.transcriptionEnabled else {
+            return Check(name: "summary", status: .warn("off while transcription is disabled"), remediation: nil)
+        }
+        let provider = config.summaryProvider
+        guard config.summaryDestination != .disabled else {
             return Check(
                 name: "summary",
-                status: .warn("disabled in config"),
-                remediation: nil
+                status: .warn("unsupported provider \"\(provider)\" — summaries are off"),
+                remediation: "choose xAI or Anthropic in Quilla → Settings → Summaries"
             )
         }
-        let provider = Config.summaryProvider()
-        guard Config.apiKey(provider) != nil else {
+        if let problem = keyProblem(key(provider)) {
             return Check(
                 name: "summary",
-                status: .warn("\(provider) provider configured but no API key — summaries will be skipped"),
-                remediation: "add \"api_keys\": {\"\(provider)\": \"...\"} to ~/.config/quill/config.json (chmod 600) or export \(provider.uppercased())_API_KEY"
+                status: .warn("\(provider) provider configured but \(problem) — summaries will be skipped"),
+                remediation: "add the key in Quilla → Settings → API Keys, or export \(provider.uppercased())_API_KEY"
             )
         }
         return Check(name: "summary", status: .ok, remediation: nil)
     }
 
-    /// Only reported when `notes_dir` is configured — a vault that can't be
-    /// created would silently swallow every markdown copy.
-    static func checkNotes() -> Check? {
-        guard let dir = Config.notesDir() else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        } catch {
-            return Check(
-                name: "notes folder",
-                status: .fail("can't create \(dir.path)"),
-                remediation: "check the notes_dir path in config"
-            )
+    /// A key kept as plain text in a settings file other accounts can read.
+    static func checkKeyStorage(_ config: ConfigSnapshot = Config.current(), file: URL = Config.path) -> Check? {
+        guard let json = config.json, Credential.allCases.contains(where: { $0.fileValue(in: json) != nil }),
+              let mode = (try? FileManager.default.attributesOfItem(atPath: file.resolvingSymlinksInPath().path))?[.posixPermissions] as? Int,
+              mode & 0o077 != 0 else { return nil }
+        return Check(
+            name: "key storage",
+            status: .warn("the settings file holds a key as plain text and other accounts on this Mac can read it"),
+            remediation: "enter the key again in Quilla → Settings → API Keys to move it to Keychain, or chmod 600 \(file.path)"
+        )
+    }
+
+    /// Whether a folder exists and can be written, or could be created,
+    /// without creating anything.
+    static func canUse(folder: URL) -> Bool {
+        let files = FileManager.default
+        var candidate = folder.standardizedFileURL
+        var directory: ObjCBool = false
+        while !files.fileExists(atPath: candidate.path, isDirectory: &directory) {
+            let parent = candidate.deletingLastPathComponent()
+            guard parent.path != candidate.path else { return false }
+            candidate = parent
         }
-        guard FileManager.default.isWritableFile(atPath: dir.path) else {
+        return directory.boolValue && files.isWritableFile(atPath: candidate.path)
+    }
+
+    /// Only reported when `notes_dir` is configured. Copying summaries is
+    /// optional, so an unreachable vault is a warning: it must never stop
+    /// Quilla from recording.
+    static func checkNotes(_ dir: URL? = Config.notesDir()) -> Check? {
+        guard let dir else { return nil }
+        guard canUse(folder: dir) else {
             return Check(
                 name: "notes folder",
-                status: .fail("\(dir.path) is not writable"),
-                remediation: "check permissions on the notes_dir"
+                status: .warn("can't write to \(dir.path) — summary copies are paused"),
+                remediation: "reconnect the folder or choose another in Quilla → Settings → Recording"
             )
         }
         return Check(name: "notes folder", status: .ok, remediation: nil)
+    }
+
+    /// What the library says while recording works but something beside it
+    /// is off: nil when all is well. The most consequential reason wins.
+    static func notice(root: URL) -> String? {
+        if let problem = Config.problem() { return problem.notice(recordings: root) }
+        if let guidance = Config.folders?.guidance { return guidance }
+        if let dir = Config.notesDir(), !canUse(folder: dir) {
+            return "Summary copies are paused: Quilla can’t write to \(dir.lastPathComponent). Recording works. Check the folder in Settings → Recording."
+        }
+        return nil
+    }
+
+    @MainActor private static var standing: String?
+
+    /// The notice to show now. It stands until its cause is repaired: it is
+    /// read again at launch, at every recording start and after Settings is
+    /// saved, so a file that breaks while Quilla runs is reported too. A
+    /// message about something else (a failed recording) is left in place.
+    @MainActor static func standingNotice(replacing current: String?, root: URL) -> String? {
+        let notice = notice(root: root)
+        defer { standing = notice }
+        return current == nil || current == standing ? notice : current
     }
 
     /// Dictation's global hotkey and synthetic paste need Input Monitoring
