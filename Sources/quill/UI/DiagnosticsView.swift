@@ -221,7 +221,7 @@ struct AboutView: View {
                 Button("Run Setup Again…", action: setup).pointingHand()
             }
             SettingsCard("Where your meetings go") {
-                SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")
+                SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts and meeting notes only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")
             }
         }
     }

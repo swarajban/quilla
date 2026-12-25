@@ -182,7 +182,7 @@ struct SettingsView: View {
                 credential(.xai, "xAI API key")
             }
             group("Anthropic") {
-                hint("Claude summaries from your meeting transcripts.")
+                hint("Claude summaries from your transcripts and meeting notes.")
                 credential(.anthropic, "Anthropic API key")
             }
             Label {
@@ -333,7 +333,7 @@ struct SettingsView: View {
         Group {
             group("After transcription") {
                 toggle("Generate a summary", $editor.draft.summarize)
-                hint("Sends the transcript to your provider. Usage may incur charges. Resume requires the original provider and summary setting.")
+                hint("Sends the transcript and any meeting notes to your provider. Usage may incur charges. Resume requires the original provider and summary setting.")
                 Picker("Provider", selection: $editor.draft.provider) {
                     Text("xAI").tag("xai")
                     Text("Anthropic").tag("anthropic")
