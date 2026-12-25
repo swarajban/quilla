@@ -105,7 +105,7 @@ struct MeetingReader: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 14) {
             if live == nil {
                 ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript && !notes) {
                     library.showTranscript = false
@@ -138,6 +138,7 @@ struct MeetingReader: View {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .pointingHand().help("Review Google Meet speaker names")
             }
+            AskButton().labelStyle(.iconOnly)
             Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
                 library.copyContent()
             }
