@@ -2,54 +2,76 @@ import AppKit
 import SwiftUI
 
 /// Plain text view for Markdown notes. The meeting time of each stamped line
-/// is drawn in the left margin, so the text itself stays clean.
+/// is shown in the left margin, so the text itself stays clean.
 final class NotesTextView: NSTextView {
     static let margin: CGFloat = 58
 
     var stamps = [Int?]() {
-        didSet { if stamps != oldValue { needsDisplay = true } }
+        didSet { if stamps != oldValue { times.needsDisplay = true } }
     }
     var placeholder = ""
+    private let times = Times()
+
+    /// The margin is its own view: the text view redraws only the lines that
+    /// change, and the times beside them must not depend on that.
+    private final class Times: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let notes = superview as? NotesTextView, let layoutManager = notes.layoutManager else { return }
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]
+            let text = notes.string as NSString
+            let offset = notes.textContainerOrigin.y
+            var index = 0
+            var line = 0
+            while line < notes.stamps.count, index < text.length {
+                let range = text.lineRange(for: NSRange(location: index, length: 0))
+                if let seconds = notes.stamps[line] {
+                    let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+                    let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    let top = fragment.minY + offset
+                    if top > dirtyRect.maxY { break }
+                    if top + fragment.height >= dirtyRect.minY {
+                        let label = MeetingNotes.clock(seconds) as NSString
+                        let size = label.size(withAttributes: attributes)
+                        label.draw(at: NSPoint(x: bounds.width - 8 - size.width, y: top + (fragment.height - size.height) / 2),
+                                   withAttributes: attributes)
+                    }
+                }
+                index = NSMaxRange(range)
+                line += 1
+            }
+        }
+    }
 
     override var textContainerOrigin: NSPoint {
         NSPoint(x: Self.margin, y: super.textContainerOrigin.y)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if times.superview !== self { addSubview(times) }
+        times.frame = NSRect(x: 0, y: 0, width: Self.margin, height: newSize.height)
+        times.needsDisplay = true
+    }
+
+    /// Lines may have wrapped or moved: bring the margin up to date.
+    func refreshTimes() {
+        times.needsDisplay = true
+    }
+
     override func draw(_ rect: NSRect) {
         super.draw(rect)
-        guard let layoutManager, let textContainer else { return }
+        guard string.isEmpty, let textContainer else { return }
         let origin = textContainerOrigin
-        let text = string as NSString
-        if text.length == 0 {
-            let inset = textContainer.lineFragmentPadding
-            (placeholder as NSString).draw(
-                in: NSRect(x: origin.x + inset, y: origin.y, width: textContainer.size.width - inset * 2, height: 80),
-                withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.placeholderTextColor])
-            return
-        }
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-            .foregroundColor: NSColor.tertiaryLabelColor,
-        ]
-        var index = 0
-        var line = 0
-        while line < stamps.count, index < text.length {
-            let range = text.lineRange(for: NSRange(location: index, length: 0))
-            if let seconds = stamps[line] {
-                let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
-                let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                let top = fragment.minY + origin.y
-                if top > rect.maxY { break }
-                if top + fragment.height >= rect.minY {
-                    let label = MeetingNotes.clock(seconds) as NSString
-                    let size = label.size(withAttributes: attributes)
-                    label.draw(at: NSPoint(x: origin.x - 8 - size.width, y: top + (fragment.height - size.height) / 2),
-                               withAttributes: attributes)
-                }
-            }
-            index = NSMaxRange(range)
-            line += 1
-        }
+        let inset = textContainer.lineFragmentPadding
+        (placeholder as NSString).draw(
+            in: NSRect(x: origin.x + inset, y: origin.y, width: textContainer.size.width - inset * 2, height: 80),
+            withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.placeholderTextColor])
     }
 }
 
@@ -73,9 +95,11 @@ struct NotesEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NotesTextView else { return }
             store.edit(view.string)
+            // The placeholder is drawn by the text view itself.
+            if shown.isEmpty != store.notes.text.isEmpty { view.needsDisplay = true }
             shown = store.notes.text
             view.stamps = store.notes.lines.map(\.at)
-            view.needsDisplay = true
+            view.refreshTimes()
         }
 
         /// Return continues a list, or ends it on an empty item.
@@ -150,6 +174,7 @@ struct NotesEditor: NSViewRepresentable {
             view.string = text
             context.coordinator.shown = text
             view.undoManager?.removeAllActions(withTarget: view)
+            view.refreshTimes()
             view.needsDisplay = true
         }
         view.stamps = store.notes.lines.map(\.at)
