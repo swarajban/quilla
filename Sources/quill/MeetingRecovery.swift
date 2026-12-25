@@ -83,6 +83,7 @@ enum MeetingRecovery {
     @discardableResult
     static func rebuild(_ dir: URL, liveTranscript: Bool = true,
                         length: (URL) -> Double? = audioSeconds) throws -> Outcome {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         guard !ActiveCaptures.contains(dir) else { throw Failure.recording }
         guard !exists("meta.json", in: dir) else { throw Failure.alreadyListed }
         guard let candidate = candidate(dir) else { throw Failure.notRecoverable }
@@ -151,6 +152,10 @@ enum MeetingRecovery {
     /// stopped mid-append, which is exactly when recovery is needed.
     static func liveWords(in dir: URL) -> [String: StreamingIndex.Entry] {
         let url = dir.appendingPathComponent("transcript.streaming.jsonl")
+        #if os(macOS)
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) == 0 else { return [:] }
+        #endif
         guard size(url.lastPathComponent, in: dir) > 0, let data = try? Data(contentsOf: url) else { return [:] }
         var index = [String: StreamingIndex.Entry]()
         let decoder = JSONDecoder()

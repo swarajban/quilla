@@ -29,25 +29,31 @@ actor TranscriptionCoordinator {
     private nonisolated let active = Mutex(false)
     nonisolated var isProcessing: Bool { active.withLock { $0 } || library.isSending }
     private var draining = false {
-        didSet { active.withLock { $0 = draining } }
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
+    }
+    private var regenerating = 0 {
+        didSet { active.withLock { $0 = draining || regenerating > 0 } }
     }
     private var engine: TranscriptionEngine?
     private let library: LibrarySync
     private let notesDir: @Sendable () -> URL?
     private let summaryDestination: @Sendable () -> SummaryDestination
-    private let generateSummary: @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output
+    private let hasSummaryKey: @Sendable (SummaryDestination) -> Bool
+    private let generateSummary: @Sendable (SummaryRequest) async throws -> Summarizer.Output
     private let engines: Engines
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
 
     init(library: LibrarySync = LibrarySync(tracking: .ledger),
          notesDir: @escaping @Sendable () -> URL? = Config.notesDir,
+         hasSummaryKey: @escaping @Sendable (SummaryDestination) -> Bool = { Config.apiKey($0.rawValue) != nil },
          summaryDestination: @escaping @Sendable () -> SummaryDestination = Config.summaryDestination,
          engines: Engines = Engines(),
-         generateSummary: @escaping @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output = Summarizer.summarize) {
+         generateSummary: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) {
         self.library = library
         self.notesDir = notesDir
         self.summaryDestination = summaryDestination
+        self.hasSummaryKey = hasSummaryKey
         self.engines = engines
         self.generateSummary = generateSummary
     }
@@ -56,14 +62,22 @@ actor TranscriptionCoordinator {
         statusHandler = handler
     }
 
+    /// The user renamed a meeting: pass the displayed title to the library
+    /// if, and only if, that meeting is already uploaded there.
+    func titleChanged(_ dir: URL, to title: String) async {
+        guard !EngineAccess.browseOnly else { return }
+        await library.rename(dir, to: title)
+    }
+
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try await library.saveMeetSpeakers(edits, in: dir)
     }
 
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
-        guard CaptureMarker.state(in: sessionDir) == .clear else { return }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: sessionDir) == .clear else { return }
         guard policy != .recordOnly else {
             WorkLedger.finish(.transcript, for: sessionDir)
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
@@ -80,12 +94,34 @@ actor TranscriptionCoordinator {
     /// `.transcribe` (also the retry after a failure) is the only way a
     /// meeting this install did not record reaches a transcription engine.
     /// Throws the state that rules the action out.
-    func request(_ action: MeetingWork.Action, for dir: URL) throws {
+    func request(_ action: MeetingWork.Action, for dir: URL) async throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         switch action {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
             guard state == .untranscribed(nil) else { throw MeetingWork.Refused(state: state) }
             start(dir)
+        case .summarize(let id, let plan):
+            let fresh = try SummaryRegeneration.plan(for: dir, current: summaryDestination(), hasKey: hasSummaryKey)
+            guard fresh.matches(plan), fresh.consent == nil else {
+                throw MeetingWork.SummaryRefused(message: fresh.consent?.message ?? "The meeting or its settings changed. Try again.")
+            }
+            let template = SummaryTemplates.template(id)
+            guard id == nil || template != nil else {
+                throw MeetingWork.SummaryRefused(message: "That summary template is no longer available.")
+            }
+            regenerating += 1
+            defer { regenerating -= 1 }
+            let result = await SummaryRegeneration.run(in: dir, template: template, plan: plan,
+                current: summaryDestination(), hasKey: hasSummaryKey, generate: generateSummary)
+            for line in result.log { log(dir, line) }
+            guard result.written else {
+                publish(.finished(session: dir.lastPathComponent, failed: true))
+                throw MeetingWork.SummaryRefused(message: result.failure?.message ?? "The summary could not be updated. Try again.")
+            }
+            _ = mirrorNotes(from: dir, revision: plan.revision, prior: result.replaced)
+            await library.summaryChanged(dir, revision: plan.revision)
+            publish(.finished(session: dir.lastPathComponent, failed: false))
         }
     }
 
@@ -102,6 +138,7 @@ actor TranscriptionCoordinator {
     /// meetings from an older version or another Mac are not read, written,
     /// transcribed, mirrored or uploaded here. Oldest first by folder name.
     func resumePending(root: URL) async {
+        guard !EngineAccess.browseOnly else { return }
         let policy = engines.policy()
         let work = WorkLedger.entries(in: root).sorted { $0.folder < $1.folder }
         guard !work.isEmpty else { return }
@@ -199,7 +236,7 @@ actor TranscriptionCoordinator {
 
     func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
-        guard CaptureMarker.state(in: dir) == .clear else { return false }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         // Decided again here, for the engine about to be used: a meeting can
         // wait in the queue while Settings change, and consent given for one
@@ -245,6 +282,7 @@ actor TranscriptionCoordinator {
         let completed = Set(previous?.completedFiles ?? (previous == nil ? [] : meta.legacyFiles))
         guard !meta.tracks.isEmpty, completed.isSubset(of: meta.tracks.map(\.file)) else { throw Incomplete.tracks }
         var merged = previous?.segments ?? []
+        var fresh = [Transcript.Segment]()
         var labels = VoiceLabels(previous: previous?.voiceCount ?? 0)
         let previousLegs = completed.isEmpty ? (previous?.meetTrackCount ?? 0) / 2 : 0
         var failed = false
@@ -261,9 +299,12 @@ actor TranscriptionCoordinator {
             // One bad track (empty, truncated) shouldn't cost us the other's
             // transcript — log it and keep going.
             let segments: [TranscriptSegment]
+            // A stream that ran to its end covers the whole track, words or
+            // not: a silent side (the system track of an in-person meeting)
+            // is finished, not something to upload again in one piece.
             if let entry = streamed?[track.file],
-               meta.revision == nil || entry.finished,
-               !entry.words.isEmpty || !entry.gaps.isEmpty {
+               (meta.revision == nil && !meta.recovered) || entry.finished,
+               entry.finished || !entry.words.isEmpty || !entry.gaps.isEmpty {
                 log(dir, "merging streamed \(track.file) "
                     + "(\(entry.words.count) words, \(entry.gaps.count) gaps)")
                 var trackSegments = Segmentizer.segments(from: entry.words)
@@ -301,7 +342,7 @@ actor TranscriptionCoordinator {
                 }
             }
             let offset = TimeInterval(track.offsetMs) / 1000
-            merged += segments.map {
+            fresh += segments.map {
                 let voice = remote ? labels.number(for: $0.voice) : nil
                 return Transcript.Segment(
                     speaker: remote ? Transcript.remote(voice) : track.speaker,
@@ -312,6 +353,13 @@ actor TranscriptionCoordinator {
             }
         }
         guard !failed else { throw Incomplete.tracks }
+        // Only what was transcribed just now is tidied; turns published by an
+        // earlier leg stay exactly as they are.
+        let cleaned = TranscriptCleanup.apply(fresh)
+        if cleaned.echoes > 0 {
+            log(dir, "marked \(cleaned.echoes) microphone segment(s) as probably repeating the other side (speaker bleed); nothing was removed")
+        }
+        merged += cleaned.segments
         merged.sort { $0.start_ms < $1.start_ms }
 
         return Transcript(
@@ -392,34 +440,17 @@ actor TranscriptionCoordinator {
               meta.isCurrent(in: dir) else { return }
         let model = Config.summaryModelResolved(for: destination)
         log(dir, "summarizing with \(destination.rawValue)/\(model)")
-        let start = Date()
-        do {
-            let output = try await generateSummary(transcript.summaryText, destination, model)
-            guard meta.isCurrent(in: dir) else { return }
-            try SummaryDocument.write(output, to: dir, revision: meta.revision)
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary done in \(ms)ms (\(output.provider)/\(output.model))")
-        } catch {
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary failed after \(ms)ms: \(error)")
-        }
+        let result = await SummaryRun.run(
+            transcript, in: dir, meta: meta.snapshot, revision: meta.revision, destination: destination, model: model,
+            generate: generateSummary, isCurrent: { meta.isCurrent(in: dir) })
+        for line in result.log { log(dir, line) }
     }
 
     private func retireSummary(in dir: URL, revision: UUID?) -> String? {
         guard revision != nil else { return nil }
-        let json = dir.appendingPathComponent("summary.json")
-        let prior = (try? Data(contentsOf: json)).flatMap { try? JSONDecoder().decode(SummaryDocument.self, from: $0) }
-        for ext in ["json", "md"] {
-            let file = dir.appendingPathComponent("summary.\(ext)")
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            do {
-                try Data(contentsOf: file).write(to: dir.appendingPathComponent("summary.previous.\(ext)"), options: .atomic)
-                try FileManager.default.removeItem(at: file)
-            } catch {
-                log(dir, "couldn't archive prior summary.\(ext): \(error)")
-            }
-        }
-        return prior?.summary
+        let prior = SummaryDocument.retire(in: dir)
+        for failure in prior.failures { log(dir, failure) }
+        return prior.summary
     }
 
     private func syncNotes(from dir: URL, revision: UUID?, notesRoot: URL, prior: String? = nil) -> Bool {
@@ -471,9 +502,9 @@ actor TranscriptionCoordinator {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         let url = dir.appendingPathComponent("transcribe.log")
         if let handle = FileHandle(forWritingAtPath: url.path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
+            defer { try? handle.close() }
+            guard (try? handle.seekToEnd()) != nil else { return }
+            try? handle.write(contentsOf: Data(line.utf8))
         } else {
             try? Data(line.utf8).write(to: url)
         }
@@ -556,6 +587,7 @@ struct SessionMeta {
 
     let tracks: [Track]
     let snapshot: Data
+    let recovered: Bool
     let meet: Bool
     let policy: TranscriptionPolicy?
     let summary: SummaryDestination
@@ -630,7 +662,8 @@ struct SessionMeta {
         let summary = (json["summary_destination"] as? String).flatMap(SummaryDestination.init(rawValue:))
         let revision = (json["recordingRevision"] as? String).flatMap(UUID.init(uuidString:))
         guard json["recordingRevision"] == nil || revision != nil else { throw MetaError.unreadable(url) }
-        return SessionMeta(tracks: tracks, snapshot: data, meet: json["google_meet"] as? Bool == true,
+        return SessionMeta(tracks: tracks, snapshot: data, recovered: json["recovered"] as? Bool == true,
+                           meet: json["google_meet"] as? Bool == true,
                            policy: policy, summary: summary ?? .disabled, revision: revision,
                            emptyTracks: Set(json["empty_tracks"] as? [String] ?? []),
                            legacyFiles: json["legacy_files"] as? [String] ?? [])

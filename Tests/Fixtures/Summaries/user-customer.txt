@@ -1,0 +1,27 @@
+Meeting date: Thursday, 4 June 2026
+Length: 1 min
+Speakers: You (the person who recorded this meeting); Them (the other side of the call, possibly several people)
+
+<context>
+Calendar title: Harbor Street pilot review
+Invited: Mina Castell; Priya Raman
+</context>
+
+<my_notes>
+# Harbor St pilot
+[0:10] export = 3 hrs every Friday!!
+[0:40] 9k budget, Priya approves >5k
+follow up w/ hardware
+</my_notes>
+
+<transcript>
+[0:00] You: Thanks for making time. I wanted to hear how the pilot went at the Harbor Street store.
+[0:08] Them: Honestly the scanning is great. The part that hurts is the weekly export, it takes Mina about three hours every Friday.
+[0:16] You: Three hours is a lot. Is that the CSV export or the accounting sync?
+[0:24] Them: The CSV. We paste it into the ledger by hand. If you had a direct ledger sync we would roll this out to all six stores.
+[0:32] You: We have that on the roadmap for the autumn. I can send you the draft spec by Tuesday.
+[0:40] Them: That works. Budget wise we have about nine thousand for this year, and Priya signs off on anything above five.
+[0:48] You: Understood. Let's agree that the pilot continues at Harbor Street through the end of July.
+[0:56] Them: Agreed. One thing we still don't know is whether the scanners work in the cold room.
+[1:04] You: Good question, I don't know either. I'll ask our hardware team.
+</transcript>

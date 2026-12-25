@@ -119,3 +119,26 @@ private struct LoginFixture {
     lock = nil
     #expect(try RecorderLock(at: url) != nil)
 }
+
+@Test func loginJobLogsLiveInTheUsersLibraryAndAnEarlierJobStillCounts() throws {
+    let f = try LoginFixture()
+    defer { f.clean() }
+    try f.agent.install(binary: f.binary)
+    let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: f.agent.plistURL), format: nil) as? [String: Any]
+    let logs = f.home.appendingPathComponent("Library/Logs/Quilla").path
+    #expect(plist?["StandardOutPath"] as? String == logs + "/quill.out.log")
+    #expect(plist?["StandardErrorPath"] as? String == logs + "/quill.err.log")
+    #expect(try FileManager.default.attributesOfItem(atPath: logs)[.posixPermissions] as? Int == 0o700)
+
+    let earlier = try f.agent.job(binary: f.binary, logs: "/tmp")
+    try earlier.write(to: f.agent.plistURL)
+    try f.agent.install(binary: f.binary)
+    #expect(try Data(contentsOf: f.agent.plistURL) == earlier)
+    #expect(try f.calls.suffix(2) == ["print", "kickstart"])
+    #expect(throws: (any Error).self) { try f.agent.install(binary: "/other/quill") }
+
+    try f.agent.remove()
+    try f.agent.install(binary: f.binary)
+    #expect(try Data(contentsOf: f.agent.plistURL) == f.agent.job(binary: f.binary, logs: logs))
+}
+
