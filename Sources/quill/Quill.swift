@@ -436,7 +436,7 @@ final class AppController {
             alert.runModal()
             return
         }
-        guard let edits = MeetSpeakerEditor.review(transcript, in: dir) else { return }
+        guard let edits = MeetSpeakerEditor.review(transcript, in: dir, player: library.beginSpeakerReview()) else { return }
         pendingTasks += 1
         Task {
             defer { pendingTasks -= 1 }
