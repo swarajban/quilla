@@ -57,13 +57,14 @@ actor TranscriptionCoordinator {
     }
 
     func saveMeetSpeakers(_ edits: MeetSpeakers, in dir: URL) async throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         try await library.saveMeetSpeakers(edits, in: dir)
     }
 
     /// Queue a finished session. With transcription disabled in config, the
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL, policy: TranscriptionPolicy) {
-        guard CaptureMarker.state(in: sessionDir) == .clear else { return }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: sessionDir) == .clear else { return }
         guard policy != .recordOnly else {
             WorkLedger.finish(.transcript, for: sessionDir)
             publish(.finished(session: sessionDir.lastPathComponent, failed: false))
@@ -81,6 +82,7 @@ actor TranscriptionCoordinator {
     /// meeting this install did not record reaches a transcription engine.
     /// Throws the state that rules the action out.
     func request(_ action: MeetingWork.Action, for dir: URL) throws {
+        guard !EngineAccess.browseOnly else { throw EngineAccess.BrowseOnly() }
         switch action {
         case .transcribe:
             let state = MeetingWork.state(of: dir, policy: engines.policy())
@@ -102,6 +104,7 @@ actor TranscriptionCoordinator {
     /// meetings from an older version or another Mac are not read, written,
     /// transcribed, mirrored or uploaded here. Oldest first by folder name.
     func resumePending(root: URL) async {
+        guard !EngineAccess.browseOnly else { return }
         let policy = engines.policy()
         let work = WorkLedger.entries(in: root).sorted { $0.folder < $1.folder }
         guard !work.isEmpty else { return }
@@ -196,7 +199,7 @@ actor TranscriptionCoordinator {
 
     func transcribe(_ dir: URL, policy: TranscriptionPolicy = .current,
                     using prepared: TranscriptionEngine? = nil) async throws -> Bool {
-        guard CaptureMarker.state(in: dir) == .clear else { return false }
+        guard !EngineAccess.browseOnly, CaptureMarker.state(in: dir) == .clear else { return false }
         let meta = try SessionMeta.read(from: dir)
         guard policy.permits(meta.policy), !meta.isPublished(in: dir) else { return false }
         let engine: TranscriptionEngine

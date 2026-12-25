@@ -408,6 +408,37 @@ private struct Archive {
     #expect(after == before)
 }
 
+@Test func browseOnlyRefusesEveryEngineEntryPointEvenWithItsOwnWorkPending() async throws {
+    let archive = try Archive()
+    defer { archive.remove() }
+    _ = try archive.populate()
+    let session = try archive.recorded("Standup")
+    let before = try archive.snapshot()
+    try await EngineAccess.$scoped.withValue(true) {
+        #expect(EngineAccess.browseOnly)
+        let worker = archive.worker(.xai)
+        try await archive.launch(worker)
+        await worker.enqueue(session.dir, policy: .xai)
+        await #expect(throws: EngineAccess.BrowseOnly.self) { try await worker.request(.transcribe, for: session.dir) }
+        await #expect(throws: EngineAccess.BrowseOnly.self) {
+            try await worker.request(.transcribe, for: archive.dir("2026-08-20-0900-untranscribed"))
+        }
+        #expect(try await !worker.transcribe(session.dir, policy: .xai, using: ProbeEngine(name: "xai", probe: archive.probe)))
+        try await archive.settle(worker)
+        #expect(throws: EngineAccess.BrowseOnly.self) {
+            _ = try RecordingSession(root: archive.root, name: "New", policy: .xai, summary: .xai, sync: archive.config)
+        }
+        #expect(throws: EngineAccess.BrowseOnly.self) {
+            _ = try RecordingSession(resumeInto: session.dir, policy: .xai, summary: .xai, sync: archive.config)
+        }
+        #expect(!WorkLedger.begin(.sync, for: session.dir) && !WorkLedger.finish(.transcript, for: session.dir))
+        for meeting in try await LocalMeeting.scan(archive.root) { _ = await LocalMeeting.document(meeting.id) }
+    }
+    #expect(archive.probe.quiet)
+    #expect(try archive.snapshot() == before)
+    #expect(!EngineAccess.browseOnly && WorkLedger.entries(in: archive.root).count == 1)
+}
+
 @Test func ledgerKeepsOnlyOutstandingStepsAndIgnoresDamage() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

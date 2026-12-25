@@ -84,6 +84,7 @@ enum WorkLedger {
     }
 
     private static func update(_ dir: URL, _ change: (Entry?) -> Entry?) -> Bool {
+        guard !EngineAccess.browseOnly else { return false }
         let root = dir.deletingLastPathComponent()
         let folder = dir.lastPathComponent
         return gate.withLock { _ in
