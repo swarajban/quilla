@@ -127,13 +127,27 @@ final class AskCenter {
             dir = library.root.appendingPathComponent(source.folder, isDirectory: true)
         }
         guard library.meetings.contains(where: { $0.id == dir }) else { return }
-        if library.selection != dir { library.select(dir) }
-        library.find = ""
+        library.select(dir)
         library.showTranscript = ref.turn > 0
         landing?.cancel()
         landing = nil
         jump = ref.turn > 0 ? AskJump(meeting: dir, turn: ref.turn - 1, startMs: startMs) : nil
+        revealCitation()
         if covering { visible = false }
+    }
+
+    func revealCitation() {
+        guard let library, let jump, landing == nil else { return }
+        guard library.selection == jump.meeting else {
+            self.jump = nil
+            return
+        }
+        guard let document = library.document else { return }
+        if let segments = document.transcript?.segments,
+           let index = jump.index(in: segments.map(\.start_ms)) {
+            library.player.reveal(turn: index, at: segments[index].start_ms, in: jump.meeting)
+        }
+        landed()
     }
 
     /// The cited turn to mark in the transcript on screen, if that is the meeting it belongs to.

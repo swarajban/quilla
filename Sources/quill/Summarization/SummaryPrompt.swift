@@ -205,7 +205,7 @@ enum SummaryPrompt {
     static func user(_ request: SummaryRequest, turns: [Turn]) -> String {
         var blocks = [header(request, turns: turns)]
         if let context = context(request.context) { blocks.append(context) }
-        if hasNotes(request) { blocks.append(block("my_notes", clean(request.notes ?? "", lines: true))) }
+        if hasNotes(request) { blocks.append(block("my_notes", notes(request))) }
         blocks.append(block("transcript", turns.map(\.line).joined(separator: "\n")))
         return blocks.joined(separator: "\n\n")
     }
@@ -225,12 +225,32 @@ enum SummaryPrompt {
     static func combineUser(_ request: SummaryRequest, parts: [[Turn]], notes: [String], all: [Turn]) -> String {
         var blocks = [header(request, turns: all)]
         if let context = context(request.context) { blocks.append(context) }
-        if hasNotes(request) { blocks.append(block("my_notes", clean(request.notes ?? "", lines: true))) }
+        if hasNotes(request) { blocks.append(block("my_notes", self.notes(request))) }
         for (index, part) in parts.enumerated() {
             blocks.append("Part \(index + 1) of \(parts.count), \(span(part)).\n"
                 + block("part_notes", clean(notes[index], lines: true)))
         }
         return blocks.joined(separator: "\n\n")
+    }
+
+    /// Estimated tokens the person's notes may take in one request. Notes
+    /// are meant to be a page or two; a pasted document is cut at a line.
+    static let notesBudget = 6_000
+
+    /// The notes as quoted for the final summary, within the budget.
+    static func notes(_ request: SummaryRequest) -> String {
+        boundedNotes(clean(request.notes ?? "", lines: true).split(separator: "\n", omittingEmptySubsequences: false))
+    }
+
+    private static func boundedNotes(_ lines: [Substring]) -> String {
+        var kept = [Substring](), size = 0
+        for line in lines {
+            size += tokens(String(line)) + 1
+            if size > notesBudget { break }
+            kept.append(line)
+        }
+        guard kept.count < lines.count else { return kept.joined(separator: "\n") }
+        return (kept + ["[\(lines.count - kept.count) more lines of notes not shown]"]).joined(separator: "\n")
     }
 
     static func hasNotes(_ request: SummaryRequest) -> Bool {
@@ -284,15 +304,15 @@ enum SummaryPrompt {
     /// go with the first part, so every note reaches exactly one reader.
     private static func notes(_ notes: String?, from: Int?, until: Int?) -> String {
         guard let notes else { return "" }
-        var kept = [String]()
+        var kept = [Substring]()
         for line in clean(notes, lines: true).split(separator: "\n", omittingEmptySubsequences: true) {
             if let at = stamp(line) {
-                if at * 1000 >= from ?? .min, at * 1000 < until ?? .max { kept.append(String(line)) }
+                if at * 1000 >= from ?? .min, at * 1000 < until ?? .max { kept.append(line) }
             } else if from == nil {
-                kept.append(String(line))
+                kept.append(line)
             }
         }
-        return kept.joined(separator: "\n")
+        return boundedNotes(kept)
     }
 
     /// Seconds for a line that starts with a `[m:ss]` or `[h:mm:ss]` time.

@@ -45,12 +45,9 @@ import Testing
     review.edits.names[2] = "Lee Okafor"
     let editor = MeetSpeakerEditor(review: review, title: "Courtyard planning", participants: ["Ari Lund", "Lee Okafor", "Jo Marsh"],
                                    player: player)
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled],
-                          backing: .buffered, defer: false)
+    let window = editor.makePanel()
     window.isReleasedWhenClosed = false
-    let view = NSHostingView(rootView: editor)
-    window.contentView = view
-    window.setContentSize(NSSize(width: 620, height: 560))
+    let view = try #require(window.contentView)
     window.orderFront(nil)
     defer { window.close() }
     for dark in [false, true] {
@@ -58,7 +55,10 @@ import Testing
         try await Task.sleep(for: .milliseconds(400))
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
+        #expect(view.bounds.size == NSSize(width: 620, height: 560))
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        let pixels = view.convertToBacking(view.bounds).size
+        #expect(bitmap.pixelsWide == Int(pixels.width) && bitmap.pixelsHigh == Int(pixels.height))
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try #require(bitmap.representation(using: .png, properties: [:]))
             .write(to: output.appendingPathComponent("speakers-\(dark ? "dark" : "light").png"))

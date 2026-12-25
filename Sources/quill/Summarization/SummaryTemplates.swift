@@ -91,6 +91,35 @@ enum SummaryTemplates {
         return SummaryTemplate(id: id, name: name, detail: detail, sections: sections)
     }
 
+    static let starter = """
+    # My template
+    > One line that describes it in menus
+
+    ## Summary
+    Two sentences at most: what this meeting was about and what came out of it.
+
+    ## Highlights
+    The three to five points that matter most, one bullet each.
+
+    ## Action items
+    One bullet for each commitment, in the action item format.
+
+    """
+
+    /// Write a starter template the person can edit, never over a file that
+    /// is already there, and return where it is.
+    static func createStarter(in folder: URL = folder) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var file = folder.appendingPathComponent("my-template.md")
+        var count = 2
+        while FileManager.default.fileExists(atPath: file.path) {
+            file = folder.appendingPathComponent("my-template-\(count).md")
+            count += 1
+        }
+        try Data(starter.utf8).write(to: file, options: .withoutOverwriting)
+        return file
+    }
+
     /// The template new meetings use unless one is chosen for the meeting.
     static func defaultID(_ defaults: UserDefaults = .standard) -> String {
         defaults.string(forKey: defaultKey) ?? SummaryTemplate.general.id

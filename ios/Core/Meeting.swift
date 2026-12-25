@@ -1,5 +1,45 @@
 import Foundation
 
+extension Date {
+    var meetingLabel: String { formatted(date: .abbreviated, time: .shortened) }
+}
+
+struct SpokenTurn {
+    let time: String?
+    let confirmed: Substring
+    let provisional: Substring?
+
+    init(_ line: Substring) {
+        var words = line
+        if line.first == "[", let end = line.prefix(14).firstIndex(of: "]"),
+           line[line.index(after: end)...].first == " ",
+           let label = Self.timeLabel(line[line.index(after: line.startIndex)..<end]) {
+            time = label
+            words = line[end...].dropFirst(2)
+        } else {
+            time = nil
+        }
+        if let marker = words.range(of: "[Unconfirmed] "),
+           marker.upperBound != words.endIndex,
+           marker.lowerBound == words.startIndex || words[..<marker.lowerBound].last?.isWhitespace == true {
+            confirmed = words[..<marker.lowerBound]
+            provisional = words[marker.upperBound...]
+        } else {
+            confirmed = words
+            provisional = nil
+        }
+    }
+
+    private static func timeLabel(_ value: Substring) -> String? {
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count), parts[0].count > 0,
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              parts.dropFirst().allSatisfy({ $0.count == 2 && $0 < "60" }) else { return nil }
+        if parts.count == 3 && parts[0] == "00" { return String(value.dropFirst(3)) }
+        return String(value)
+    }
+}
+
 struct Meeting: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
     var title: String
