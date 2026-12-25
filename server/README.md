@@ -41,6 +41,8 @@ Open `http://127.0.0.1:8080/` in a browser that permits secure cookies on loopba
 
 ## Deploy on Fly
 
+**Updating an existing app?** Follow [Upgrade and rollback](ROLLOUT.md) instead. The commands below provision a new app and volume.
+
 Use an authenticated `fly` CLI from `server/`. This creates billable resources. Pick one region and a new app name. The checked-in `fly.toml` intentionally has no personal app or region. In a private mode-600 file outside this repository, set one `NAME=value` per line:
 
 ```dotenv
@@ -105,7 +107,7 @@ Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Exis
 
 An upgrade adds a separate `details` table and replacement trigger in one transaction; existing records and search entries are not rewritten. Older binaries can still write their seven-column format. On rollback, restore the old device-token configuration (reads unavailable); old PUTs clear details just like any full replacement.
 
-File-backed full-text queries run on one read-only SQLite worker, shared by browser, device and agent requests. Retry later on 503 (eight searches already outstanding or worker unavailable). Excerpts show up to 500 UTF-16 units around the first matching word in title, summary or transcript, not necessarily every term. The preview uses the browser’s Unicode folding; a rare SQLite-only match can have an empty excerpt.
+File-backed full-text queries run on one read-only SQLite worker, shared by browser, device and agent requests. Respect `Retry-After` on 503 (eight searches already outstanding or worker unavailable). Search checks composed and decomposed prefixes without rewriting stored text. SQLite’s Unicode tokenizer can fold accents, so matches need not be verbatim. Excerpts show up to 500 UTF-16 units around the first matching word in title, summary or transcript, not necessarily every term. When browser and SQLite word boundaries disagree, the excerpt falls back to a leading preview.
 
 ### Optional iOS helpers
 

@@ -9,6 +9,7 @@ import { mcp } from "./mcp.js";
 import { openAI } from "./openai.js";
 
 const file = path => fileURLToPath(new URL(`../${path}`, import.meta.url));
+const files = { root: file(".") };
 const markdown = new MarkdownIt({ html: false, linkify: false })
   .disable(["image", "link", "autolink", "reference"]);
 const json = express.json({ limit: "8mb", inflate: false });
@@ -50,11 +51,11 @@ export function createApp(library, env, request = fetch) {
   for (const font of ["dm-sans", "newsreader"]) {
     const path = `node_modules/@fontsource-variable/${font}`;
     app.get(`/assets/${font}.woff2`, (_req, res) =>
-      res.set("Cache-Control", "public, max-age=604800").sendFile(file(`${path}/files/${font}-latin-wght-normal.woff2`)));
-    app.get(`/assets/${font}-license`, (_req, res) => res.sendFile(file(`${path}/LICENSE`)));
+      res.set("Cache-Control", "public, max-age=604800").sendFile(`${path}/files/${font}-latin-wght-normal.woff2`, files));
+    app.get(`/assets/${font}-license`, (_req, res) => res.sendFile(`${path}/LICENSE`, files));
   }
 
-  app.get("/", (req, res) => res.sendFile(file(access.signedIn(req) ? "library.html" : "login.html")));
+  app.get("/", (req, res) => res.sendFile(access.signedIn(req) ? "library.html" : "login.html", files));
   app.use("/owner", (req, res, next) => {
     if (req.get("origin") !== origin.origin) return res.sendStatus(403);
     next();
@@ -65,7 +66,17 @@ export function createApp(library, env, request = fetch) {
   async function listMeetings(req, res) {
     const args = search.safeParse(req.body);
     if (!args.success) return res.sendStatus(400);
-    res.json(await library.search(args.data));
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    try {
+      const page = await library.search(args.data, controller.signal);
+      if (!res.destroyed) res.json(page);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      res.off("close", cancel);
+    }
   }
   function readMeeting(req, res) {
     const args = read.safeParse(req.body);
@@ -110,6 +121,7 @@ export function createApp(library, env, request = fetch) {
   app.use((_req, res) => res.sendStatus(404));
   app.use((err, _req, res, _next) => {
     if (res.headersSent) return res.end();
+    if (err.status === 503) return res.set("Retry-After", "1").sendStatus(503);
     res.sendStatus(err.status >= 400 && err.status < 500 ? err.status : 500);
   });
   return app;

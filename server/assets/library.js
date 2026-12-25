@@ -2,6 +2,7 @@ import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./sea
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
 import { setupMeetingActions } from "./meeting-actions.js";
+import { renderDetails } from "./meeting-details.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -195,6 +196,7 @@ async function select() {
     $("#duration").textContent = duration(current.durationMs);
     $("#device-icon").setAttribute("href", `#${current.source}`);
     $("#device").textContent = current.source === "mac" ? "Mac" : "iPhone";
+    renderDetails($("#meeting-details"), current, copyText);
     $("#notes").innerHTML = current.html;
     highlight($("#notes"));
     $("#words").replaceChildren();
@@ -237,6 +239,7 @@ const actions = setupMeetingActions({
   refresh() {
     current = undefined;
     $("h1").textContent = "";
+    $("#meeting-details").replaceChildren();
     $("#notes").replaceChildren();
     $("#words").replaceChildren();
     refresh(0);
@@ -253,8 +256,15 @@ $("#transcript").onclick = () => switchView(true);
 $("#copy").onclick = () => $("#words").hidden
   ? copyText(current.summary, "Summary copied")
   : copyText(current.transcript, "Transcript copied");
+results.addEventListener("click", event => {
+  if (wide.matches && !event.detail && event.target.closest("a")
+    && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    reader.focus({ preventScroll: true });
+  }
+});
 window.addEventListener("keydown", event => {
-  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey
+    || (event.shiftKey && event.key !== "/")) return;
   if (event.target === input && event.key === "Enter") {
     event.preventDefault();
     const first = results.querySelector("a");

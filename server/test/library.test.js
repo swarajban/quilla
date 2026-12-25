@@ -32,8 +32,9 @@ async function fixture(t, { config = {}, request, path = ":memory:" } = {}) {
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
     server.close();
+    server.closeAllConnections();
     await once(server, "close");
-    library.close();
+    await library.close();
   });
   function send(path, headers = {}, body = {}) {
     return fetch(base + path, {
@@ -131,6 +132,53 @@ test("title-only edits preserve details and owner-confirmed deletion clears the 
   assert.equal((await search("sunset")).length, 0);
   assert.equal((await search("projector")).length, 0);
   assert.equal((await search("new")).length, 1);
+});
+
+test("concurrent file-backed HTTP searches signal overload with retry guidance and recover", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "quilla-queue-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const reader = token();
+  const { send, library } = await fixture(t, {
+    path: join(dir, "meetings.sqlite"), config: { LIBRARY_DEVICE_TOKENS: reader },
+  });
+  library.save(id, { ...meeting, transcript: "Synthetic words ".repeat(20_000) + "needle" });
+  const search = () => send("/api/list", bearer(reader), { query: "needle" });
+  const responses = await Promise.all(Array.from({ length: 12 }, search));
+  for (const res of responses) {
+    if (res.status === 200) assert.equal((await res.json()).meetings[0].id, id);
+    else {
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get("retry-after"), "1");
+      assert.equal(await res.text(), "Service Unavailable");
+    }
+  }
+  assert.equal((await search()).status, 200);
+  library.search = () => { throw Object.assign(new Error("internal detail"), { status: 503 }); };
+  const unavailable = await search();
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "1");
+  assert.equal(await unavailable.text(), "Service Unavailable");
+});
+
+test("abandoning a browser search cancels its wait for the worker", { timeout: 5000 }, async t => {
+  const { library, base, login } = await fixture(t);
+  const ready = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  library.search = async (_, signal) => {
+    ready.resolve();
+    await once(signal, "abort");
+    cancelled.resolve();
+    signal.throwIfAborted();
+  };
+  const controller = new AbortController();
+  const response = fetch(base + "/owner/list", {
+    method: "POST", signal: controller.signal, headers: { ...await login(), "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "stale" }),
+  });
+  await ready.promise;
+  controller.abort();
+  await assert.rejects(response, { name: "AbortError" });
+  await cancelled.promise;
 });
 
 test("owner and device filter by source and half-open UTC range before paging and search", async t => {

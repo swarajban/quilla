@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -50,6 +50,32 @@ test("only public fonts cache; private endpoints use strict browser policies and
     assert.equal(res.status, res.url === `${base}/` ? 200 : 413);
   }
   assert.equal((await post("/api/summarize", { transcript: "x".repeat(3 * 1024 * 1024) })).status, 413);
+});
+
+test("a hidden parent directory does not hide explicit pages or expose dotfiles under assets", async t => {
+  const dir = mkdtempSync(join(tmpdir(), ".quilla-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  for (const name of ["src", "assets", "library.html", "login.html", "package.json"]) {
+    cpSync(new URL(`../${name}`, import.meta.url), join(dir, name), { recursive: true });
+  }
+  symlinkSync(fileURLToPath(new URL("../node_modules", import.meta.url)), join(dir, "node_modules"), "dir");
+  writeFileSync(join(dir, "assets", ".private"), "hidden");
+  const { createApp } = await import(join(dir, "src/app.js"));
+  const library = openLibrary(":memory:");
+  const server = createApp(library, env).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    await once(server, "close");
+    library.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const path of ["/", "/assets/library.js", "/assets/newsreader.woff2", "/assets/dm-sans-license"]) {
+    const res = await fetch(base + path);
+    assert.equal(res.status, 200, path);
+    await res.arrayBuffer();
+  }
+  assert.equal((await fetch(base + "/assets/.private")).status, 404);
 });
 
 test("helper quotas are separate by credential and route, and only count valid requests", async t => {

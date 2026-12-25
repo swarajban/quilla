@@ -77,14 +77,14 @@
       <button id="copy-link">Copy private link</button>
       <button class="danger" id="remove">Delete synced copy…</button>
     </div>
-    <p id="warning" hidden>This permanently removes the meeting from your web library and connected tools. It won’t delete local recordings or backups. A later upload can add it again.</p>
+    <p id="warning" hidden>This removes the meeting from your web library and connected tools, not local recordings or backups. The next full upload restores it, including a Mac sync after a speaker edit or a pending retry.</p>
     <p id="action-status" role="status"></p>
     <div class="dialog-actions">
       <button id="cancel-action" autofocus>Done</button>
       <button id="confirm-delete" aria-describedby="action-meeting action-date warning" class="primary" hidden>Delete copy</button>
     </div>
   </dialog>
-  <main id="reader" tabindex="-1">
+  <main id="reader" aria-label="Meeting reader" tabindex="-1">
     <a class="back" href="#"><svg><use href="#back"/></svg>Meetings</a>
     <p id="notice" role="status"></p>
     <button id="retry-read" hidden>Try again</button>
@@ -106,6 +106,7 @@
         <button id="transcript"><svg><use href="#wave"/></svg>Transcript</button>
         <button id="copy" aria-label="Copy text"><svg><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
       </div>
+      <div id="meeting-details"></div>
       <section id="notes" aria-label="Summary"></section>
       <section id="words" aria-label="Transcript"></section>
     </article>
