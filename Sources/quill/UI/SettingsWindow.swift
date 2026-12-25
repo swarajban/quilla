@@ -28,15 +28,56 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 }
                 prepare(editor)
             } catch {
-                let alert = NSAlert()
-                alert.messageText = "Can’t open Settings"
-                alert.informativeText = ((error as? SettingsError) ?? .file).rawValue
-                alert.runModal()
+                explain((error as? SettingsError) ?? .file)
                 return
             }
         }
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Settings refuses a file it can't trust. Offer the two ways forward: look
+    /// at the file, or keep it as a backup and begin with empty settings.
+    private func explain(_ failure: SettingsError) {
+        let alert = NSAlert()
+        alert.messageText = "Can’t open Settings"
+        // A healthy file Settings won't edit (a link) only gets the reason. A
+        // file the recorder can't use either gets the way out.
+        let problem = Config.problem()
+        guard failure == .malformed || problem != nil else {
+            alert.informativeText = failure.rawValue
+            alert.runModal()
+            return
+        }
+        alert.informativeText = """
+            \(problem?.explanation ?? "Quilla’s settings file can’t be used.") Until it’s repaired, Quilla records \
+            without transcribing, summarizing or syncing.
+
+            Start Fresh keeps the file beside the new one as a backup and opens empty settings. Quilla then \
+            goes back to its defaults, xAI transcription and summaries once a key is available, until you \
+            choose otherwise. Keys saved in Keychain will need to be entered again.
+            """
+        alert.addButton(withTitle: "Show in Finder")
+        alert.addButton(withTitle: "Start Fresh…")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSWorkspace.shared.activateFileViewerSelecting([Config.path])
+        case .alertSecondButtonReturn:
+            do {
+                guard canSave() else { throw SettingsError.busy }
+                _ = try SettingsFile.setAside(Config.path)
+                onSave()
+                show()
+            } catch {
+                let failed = NSAlert()
+                failed.messageText = "Couldn’t start fresh"
+                failed.informativeText = ((error as? SettingsError) ?? .file).rawValue
+                failed.runModal()
+            }
+        default:
+            break
+        }
     }
 
     func prepare(_ editor: SettingsEditor) {
