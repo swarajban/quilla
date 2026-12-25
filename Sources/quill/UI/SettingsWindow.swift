@@ -11,6 +11,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     var setMic: (String?) -> Void = { InputDevices.selectedUID = $0 }
     private(set) var window: NSWindow?
     private var editor: SettingsEditor?
+    /// Shown after a save that only takes effect at the next launch.
+    var offerRestart: ([String]) -> Void = { reasons in
+        let alert = NSAlert()
+        alert.messageText = "Saved. Restart Quilla to finish"
+        alert.informativeText = SettingsDocument.restartNotice(reasons)
+        if Relaunch.available { alert.addButton(withTitle: "Restart Now") }
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn && Relaunch.available { Relaunch.now() }
+    }
     /// Asked before unsaved edits are thrown away; true means discard them.
     var confirmDiscard: () -> Bool = {
         let alert = NSAlert()
@@ -121,6 +130,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         editor.save = { [weak self, weak editor] in
             guard let self, let editor else { return }
             do {
+                let restart = editor.document.restartReasons(editor.draft)
                 let cleanupFailed = try editor.document.save(editor.draft, currentMic: readMic(),
                                                             idle: canSave(), setMic: setMic)
                 onSave()
@@ -131,6 +141,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                     alert.informativeText = "Quilla no longer uses that item. Review Quilla Mac entries in Keychain Access."
                     alert.runModal()
                 }
+                if !restart.isEmpty { offerRestart(restart) }
             } catch {
                 editor.error = ((error as? SettingsError) ?? .file).rawValue
             }

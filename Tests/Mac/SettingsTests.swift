@@ -495,10 +495,17 @@ private final class SettingsFixture {
         let next = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
         settings.prepare(next)
         settings.canSave = { true }
+        var offered: [[String]] = []
+        settings.offerRestart = { offered.append($0) }
         next.draft.voice = true
         next.save()
         #expect(try fixture.open().initial.voice == true)
-        #expect(settings.window == nil)
+        #expect(settings.window == nil && offered.isEmpty)
+        let last = SettingsEditor(document: try fixture.open(), inputs: [], rootOverride: false)
+        settings.prepare(last)
+        last.draft.detection.toggle()
+        last.save()
+        #expect(settings.window == nil && offered == [["meeting detection"]])
         try await renderFirstRun(into: directory)
     }
 }
