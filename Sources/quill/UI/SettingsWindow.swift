@@ -41,17 +41,21 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private func explain(_ failure: SettingsError) {
         let alert = NSAlert()
         alert.messageText = "Can’t open Settings"
-        guard failure == .malformed else {
+        // A healthy file Settings won't edit (a link) only gets the reason. A
+        // file the recorder can't use either gets the way out.
+        let problem = Config.problem()
+        guard failure == .malformed || problem != nil else {
             alert.informativeText = failure.rawValue
             alert.runModal()
             return
         }
-        let problem = Config.problem()?.explanation ?? "Quilla’s settings file can’t be used."
         alert.informativeText = """
-            \(problem) Until it’s repaired, Quilla records without transcribing, summarizing or syncing.
+            \(problem?.explanation ?? "Quilla’s settings file can’t be used.") Until it’s repaired, Quilla records \
+            without transcribing, summarizing or syncing.
 
-            Start Fresh keeps the file beside the new one as a backup and opens empty settings. \
-            Keys saved in Keychain will need to be entered again.
+            Start Fresh keeps the file beside the new one as a backup and opens empty settings. Quilla then \
+            goes back to its defaults, xAI transcription and summaries once a key is available, until you \
+            choose otherwise. Keys saved in Keychain will need to be entered again.
             """
         alert.addButton(withTitle: "Show in Finder")
         alert.addButton(withTitle: "Start Fresh…")

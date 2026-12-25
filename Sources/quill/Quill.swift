@@ -294,7 +294,7 @@ final class AppController {
 
     private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
         guard isIdle else { return }
-        library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
