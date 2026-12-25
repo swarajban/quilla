@@ -100,16 +100,16 @@ Sidecar names reserved for work in progress, one owner each, so features do not 
 
 | Change touches | Runs | Where |
 |---|---|---|
-| `Sources/**`, `Tests/**`, `Package.*`, `bin/**`, `macos/**` | **Mac** (`.github/workflows/mac.yml`): one job. App steps build and test `quill` and drive the real AppKit window, Settings and Keychain; distribution steps run the verifier tests, Xcode product discovery, an unsigned archive and the installer rehearsal. Each group runs only when its files changed | one hosted Mac |
-| `ios/**` | **iPhone** (`iphone.yml`): core tests on Linux first, then simulator build, first launch, UI test and unsigned archive | Linux, then one hosted Mac |
+| `Sources/**`, `Tests/**`, `Package.*`, `macos/**`, the packaging files under `bin/` | **Mac** (`.github/workflows/mac.yml`): one job. App steps build and test `quill` and drive the real AppKit window, Settings and Keychain; distribution steps run the verifier tests, Xcode product discovery, an unsigned archive and the installer rehearsal. Each group runs only when its files changed | one hosted Mac |
+| `ios/**` | **iPhone** (`iphone.yml`): core tests on Linux first, then simulator build, unsigned archive, encryption inventory, first launch, optional `ios/render.sh` screenshots and the UI test | Linux, then one hosted Mac |
 | `server/**` | **Server** (`server.yml`): locked install, parse check, tests | Linux |
 | only `*.md` | nothing | |
 
-Hosted Macs are scarce and slow to arrive, so validate on Linux before pushing:
+Hosted Macs are scarce and arrive unpredictably, so validate on Linux before pushing. When GitHub cancels a Mac job before a runner arrives, `retry.yml` reruns it, up to twice.
 
 ```sh
 bin/check            # everything this machine can run: server, release tooling, iPhone core, Mac on macOS
 bin/check server ios # or name the checks
 ```
 
-Releases are built by Apple, not by a laptop. A tag starting `quilla-mac-build-` starts an Xcode Cloud archive of `QuillaMac`; `macos/ci_scripts` stamps Apple's build number, then verifies the signed installer and app and inventories their encryption inside that build ([details](macos/README.md#xcode-cloud-hooks)). The iPhone build uploads through the manual, approval-gated `testflight.yml` workflow. The server deploys to Fly by hand. Nothing deploys on merge.
+Releases are built by Apple, not by a laptop. A tag starting `quilla-mac-build-` starts an Xcode Cloud archive of `QuillaMac`; `macos/ci_scripts` stamps Apple's build number, then verifies the signed installer and app and inventories their encryption inside that build ([details](macos/README.md#xcode-cloud-hooks)). The iPhone build uploads through the manual, approval-gated `testflight.yml` workflow, which runs the same encryption inventory on the archive before signing. The inventory fails any build whose app reaches beyond operating-system encryption, because the export-compliance answer depends on it. The server deploys to Fly by hand. Nothing deploys on merge.
