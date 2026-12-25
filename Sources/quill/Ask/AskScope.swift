@@ -121,6 +121,17 @@ struct AskLibraryScope: AskScope {
         nonmutating set { setOlder(newValue) }
     }
 
+    /// The library's own full-text index, when there is one: folder names of
+    /// the meetings that best match some words, best first, or nil when it
+    /// cannot answer. With it a question reads only the meetings that might
+    /// hold the answer instead of every transcript.
+    var ranked: (@Sendable (_ words: String, _ passages: Int) async -> [String]?)?
+
+    /// Libraries up to this size are simply read whole.
+    static let small = 40
+    /// How many of the index's best meetings are read and ranked precisely.
+    static let shortlist = 24
+
     var confirms: Bool { true }
 
     func access(provider: SummaryDestination) -> MeetingPolicy.Decision { .allowed(pinned: true) }
@@ -140,23 +151,40 @@ struct AskLibraryScope: AskScope {
             }
         }
         disclosure.searched = allowed.count
+        let titles = Dictionary(allowed.map { ($0.dir.lastPathComponent, $0.title) }) { first, _ in first }
         guard !allowed.isEmpty else {
             let why = disclosure.older > 0
                 ? "None of your meetings can be searched yet. Older meetings are left out until you include them."
                 : "There are no meetings Ask may search."
             return AskPrepared(outcome: .nothing(why), disclosure: disclosure)
         }
+        let window = AskWindow.range(in: question, now: now())
+        let history = chat.history(for: provider)
+        if let ranked, allowed.count > Self.small {
+            let words = AskText.keywords(([question] + history.suffix(1).map(\.question)).joined(separator: " "))
+            if let folders = await ranked(words, 600) {
+                var keep = Set<String>()
+                let eligible = Set(allowed.filter { window?.contains($0.started) ?? true }.map(\.dir.lastPathComponent))
+                for folder in folders where keep.count < Self.shortlist && eligible.contains(folder) { keep.insert(folder) }
+                if window != nil {
+                    // A question about a time, not a topic, still looks at that time's newest meetings.
+                    let newest = allowed.filter { eligible.contains($0.dir.lastPathComponent) }
+                        .sorted { $0.started > $1.started }.prefix(8)
+                    keep.formUnion(newest.map(\.dir.lastPathComponent))
+                }
+                let chosen = allowed.indices.filter { keep.contains(allowed[$0].dir.lastPathComponent) }
+                allowed = chosen.map { allowed[$0] }
+            }
+        }
         let (pool, index) = await corpus.load(allowed)
         guard !Task.isCancelled else { return AskPrepared(outcome: .nothing(""), disclosure: disclosure) }
         var registry = chat.meetings ?? []
         guard let packet = AskPrompt.packet(
-            question: question, pool: pool, index: index, registry: &registry, history: chat.history(for: provider),
-            window: AskWindow.range(in: question, now: now()))
+            question: question, pool: pool, index: index, registry: &registry, history: history, window: window)
         else {
             return AskPrepared(outcome: .nothing("Nothing in your meetings matched that question, so nothing was sent. Try naming a person, project or topic."),
                                disclosure: disclosure)
         }
-        let titles = Dictionary(allowed.map { ($0.dir.lastPathComponent, $0.title) }) { first, _ in first }
         disclosure.sources = packet.meetings.map {
             let folder = registry[$0 - 1]
             return AskChat.Source(number: $0, folder: folder, title: titles[folder] ?? folder)
@@ -215,8 +243,10 @@ actor AskCorpus {
         if let built, built.folders == folders, built.stamps == stamps { return (pool, built.index) }
         let index = AskIndex(pool)
         built = (folders, stamps, index)
-        let current = Set(entries.map(\.dir))
-        cache = cache.filter { current.contains($0.key) }
+        if cache.count > 96 {
+            let current = Set(entries.map(\.dir))
+            cache = cache.filter { current.contains($0.key) }
+        }
         return (pool, index)
     }
 }

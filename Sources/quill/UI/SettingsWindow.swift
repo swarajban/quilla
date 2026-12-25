@@ -47,7 +47,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 let overridden = rootOverride
                 editor.diagnostics.gather = { await DiagnosticsProbe.facts(root: root, rootOverride: overridden) }
                 editor.diagnostics.usage = { DiagnosticsProbe.usage(root: root) }
-                if let guidance = Config.folders?.guidance {
+                if let guidance = Config.folders?.guidance ?? FirstRunWindow.shared.renewalWarning {
                     editor.pane = .recording
                     editor.error = guidance
                 }

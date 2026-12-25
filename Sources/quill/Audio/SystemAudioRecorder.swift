@@ -39,6 +39,8 @@ final class SystemAudioRecorder: @unchecked Sendable {
     /// Wall-clock time of the first captured buffer — the track's true start,
     /// used to offset-align the two tracks' transcript timestamps.
     private(set) var firstBufferAt: Date?
+    /// Loudest recent output from other apps, for the interface's level meter.
+    let level = AudioLevel()
 
     /// Optional live-consumer of the captured audio as pcm16le mono at the
     /// tap's native sample rate — the streaming STT client. Set before start().
@@ -161,6 +163,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
                 bufferListNoCopy: inInputData,
                 deallocator: nil
             ) else { return }
+            self.level.note(buffer)
             do {
                 try self.writes.write { try file.write(from: buffer) }
             } catch {

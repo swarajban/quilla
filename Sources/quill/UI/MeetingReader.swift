@@ -135,7 +135,7 @@ struct MeetingReader: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 14) {
             if live == nil {
                 ReaderTab(name: "Summary", symbol: "text.alignleft", current: !transcript && !notes) {
                     library.showTranscript = false
@@ -168,6 +168,7 @@ struct MeetingReader: View {
                 Button("Speakers", systemImage: "person.2") { library.review(meeting.id) }
                     .pointingHand().help("Review Google Meet speaker names")
             }
+            AskButton().labelStyle(.iconOnly)
             Button(library.copied ? "Copied" : "Copy", systemImage: library.copied ? "checkmark" : "doc.on.doc") {
                 library.copyContent()
             }
@@ -191,14 +192,11 @@ struct MeetingReader: View {
                     : live.stream.map { "Live transcription: \($0)" } ?? "Live transcription is off for this recording."
                 Text(status).foregroundStyle(Color.rust).padding(.top, 14)
             }
-            SearchBox(prompt: "Find words or a speaker", text: $library.find, shortcut: "⌘F", focus: $library.focusFind)
-                .padding(.vertical, 16)
-                .onChange(of: library.find) { if !library.find.isEmpty { library.showTranscript = true } }
             if segments.isEmpty {
                 missing
             } else {
-                TranscriptTurns(segments: segments, term: library.find, following: live != nil && follow,
-                                player: live == nil && player.dir == meeting.id && player.available ? player : nil)
+                TranscriptTurns(library: library, segments: segments, following: live != nil && follow,
+                                audible: live == nil && player.dir == meeting.id && player.available)
             }
         }
     }

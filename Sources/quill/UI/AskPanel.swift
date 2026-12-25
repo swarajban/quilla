@@ -168,6 +168,7 @@ private struct AskConversation: View {
     }
 
     private var gate: Gate {
+        if EngineAccess.browseOnly { return .excluded(EngineAccess.BrowseOnly().localizedDescription) }
         guard case .ready(let provider, let model) = thread.provider else {
             return .settings(thread.provider.explanation ?? "")
         }
@@ -220,6 +221,10 @@ private struct AskConversation: View {
                 .onChange(of: thread.pending?.answer.count) { proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: thread.phase) { proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: thread.chat.exchanges.count, initial: true) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: thread.chat.exchanges.last?.id) { _, latest in
+                    // VoiceOver users hear that the answer they were waiting for has arrived.
+                    if latest != nil, focused { AccessibilityNotification.Announcement("Answer ready").post() }
+                }
             }
             Divider()
             footer.padding(14)
@@ -438,6 +443,24 @@ private struct AskAnswer: View {
                     }
                 }
                 .padding(.top, 2)
+            }
+            if finished, !sources.isEmpty {
+                // Which meeting each "M" number is, and a way to open it.
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(sources, id: \.number) { source in
+                        Button { open(AskRef(meeting: source.number, turn: 0)) } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Text("M\(source.number)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(Color.rust)
+                                Text(source.title).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).pointingHand()
+                        .help("Open \(source.title)").accessibilityLabel("Open meeting \(source.number), \(source.title)")
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Color.muted)
             }
             if finished {
                 HStack(spacing: 8) {
