@@ -26,7 +26,28 @@ private struct Metadata: Decodable {
     let duration_seconds: Int
     let library: LibraryMeeting?
     let recordingRevision: UUID?
-    let transcription_policy: String?
+    /// False for a meeting recorded with transcription off, and for one whose
+    /// engine pin is present but null, not a string or unknown: neither is
+    /// ever uploaded. A meeting from before pins existed has no such key.
+    let mayUpload: Bool
+
+    private enum Keys: String, CodingKey {
+        case started, duration_seconds, library, recordingRevision, transcription_policy
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Keys.self)
+        started = try values.decode(Date.self, forKey: .started)
+        duration_seconds = try values.decode(Int.self, forKey: .duration_seconds)
+        library = try values.decodeIfPresent(LibraryMeeting.self, forKey: .library)
+        recordingRevision = try values.decodeIfPresent(UUID.self, forKey: .recordingRevision)
+        if values.contains(.transcription_policy) {
+            let pin = try? values.decode(String.self, forKey: .transcription_policy)
+            mayUpload = pin == "xai" || pin == "parakeet"
+        } else {
+            mayUpload = true
+        }
+    }
 
     static func read(_ dir: URL) throws -> Self {
         let decoder = JSONDecoder()
@@ -111,6 +132,10 @@ actor LibrarySync {
     }
     private var retries: [URL: Task<Void, Never>] = [:]
     private var attempts: [URL: Int] = [:]
+    /// Uploads the server refused. They are not retried on a timer, but the
+    /// next upload that succeeds (a fixed token, a server back in order)
+    /// gives each of them one more try.
+    private var stopped = Set<URL>()
     private let retryDelay: Duration
     private let tracking: Tracking
     static let longestRetryDelay = Duration.seconds(1800)
@@ -171,6 +196,7 @@ actor LibrarySync {
         queue.removeAll { $0 == dir }
         retries.removeValue(forKey: dir)?.cancel()
         attempts[dir] = nil
+        stopped.remove(dir)
         Receipt(revision: UUID(), state: .pending).write(dir)
         tracking.pending(dir)
     }
@@ -180,7 +206,7 @@ actor LibrarySync {
     /// configured: a rename never enrolls or uploads a meeting. One that is
     /// still waiting to upload simply carries its current title when it goes.
     func rename(_ dir: URL, to title: String) {
-        let title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+        let title = Self.title(title)
         guard !title.isEmpty, CaptureMarker.state(in: dir) == .clear,
               LibraryMeeting.resuming(in: dir, config: config()) != nil,
               var receipt = Receipt.read(dir), receipt.state == .synced else { return }
@@ -249,7 +275,7 @@ actor LibrarySync {
             let request: URLRequest
             do {
                 let metadata = try Metadata.read(dir)
-                guard metadata.transcription_policy != "recordOnly",
+                guard metadata.mayUpload,
                       let meeting = metadata.library, meeting.destination == baseURL,
                       !publishing.contains(dir.path) else { continue }
                 if receipt.state == .synced, let title = receipt.title {
@@ -281,6 +307,7 @@ actor LibrarySync {
                 receipt.write(dir)
                 attempts[dir] = nil
                 tracking.settled(dir)
+                rearmStopped()
             } else {
                 failed(dir, receipt, status.map { "HTTP \($0)" } ?? "network error", retry: outcome == .retry)
             }
@@ -300,15 +327,43 @@ actor LibrarySync {
             return
         }
         let outcome = Outcome(status: status)
-        if outcome == .done || status == 404 {
-            current.title = nil
-            current.failure = nil
-            current.write(dir)
-            attempts[dir] = nil
-            tracking.settled(dir)
-        } else {
-            failed(dir, current, status.map { "HTTP \($0)" } ?? "network error", retry: outcome == .retry)
+        if outcome == .retry {
+            failed(dir, current, status.map { "HTTP \($0)" } ?? "network error")
+            return
         }
+        // Sent, or refused for good (404 is a server without the endpoint):
+        // either way the rename is finished with. The meeting itself stays
+        // uploaded and the title in the app is unaffected.
+        if outcome == .stop {
+            FileHandle.standardError.write(Data("library: rename not accepted (\(status.map { "HTTP \($0)" } ?? "no response")); dropped\n".utf8))
+        }
+        current.title = nil
+        current.failure = nil
+        current.write(dir)
+        attempts[dir] = nil
+        tracking.settled(dir)
+        if outcome == .done { rearmStopped() }
+    }
+
+    private func rearmStopped() {
+        let waiting = stopped
+        stopped = []
+        for dir in waiting.sorted(by: { $0.path < $1.path }) where !queue.contains(dir) {
+            if Receipt.read(dir)?.outstanding == true { queue.append(dir) }
+        }
+    }
+
+    /// One line, at most 500 UTF-16 units (the server's limit), never cut
+    /// inside a character.
+    static func title(_ raw: String) -> String {
+        var title = ""
+        var units = 0
+        for character in raw.trimmingCharacters(in: .whitespacesAndNewlines) {
+            units += character.utf16.count
+            guard units <= 500 else { break }
+            title.append(character)
+        }
+        return title
     }
 
     private func failed(_ dir: URL, _ receipt: Receipt, _ reason: String, retry: Bool = true) {
@@ -317,6 +372,7 @@ actor LibrarySync {
         pending.write(dir)
         guard retry else {
             attempts[dir] = nil
+            stopped.insert(dir)
             FileHandle.standardError.write(Data("library: \(reason); not retrying until Quilla restarts or settings change\n".utf8))
             return
         }
@@ -361,7 +417,7 @@ actor LibrarySync {
         let (duration, overflow) = max(0, metadata.duration_seconds).multipliedReportingOverflow(by: 1000)
         guard !overflow else { throw CocoaError(.fileReadCorruptFile) }
         let body: [String: Any] = [
-            "title": String(title.prefix(500)),
+            "title": Self.title(title),
             "startedAt": ISO8601DateFormatter().string(from: metadata.started),
             "durationMs": duration,
             "source": "mac",
