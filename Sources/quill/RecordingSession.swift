@@ -104,7 +104,12 @@ final class RecordingSession: @unchecked Sendable {
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: 0, meet: meet)
         try marker.begin(in: dir)
         priorWork = nil
+        ActiveCaptures.begin(dir)
         authorizeWork()
+    }
+
+    deinit {
+        ActiveCaptures.end(dir)
     }
 
     /// Resume a stopped meeting in place: new audio lands in the SAME folder
@@ -136,6 +141,7 @@ final class RecordingSession: @unchecked Sendable {
         marker = CaptureMarker(revision: UUID(), started: startedAt, leg: n, meet: meet)
         try marker.begin(in: dir)
         priorWork = WorkLedger.entry(for: dir)
+        ActiveCaptures.begin(dir)
         authorizeWork()
     }
 
@@ -230,6 +236,7 @@ final class RecordingSession: @unchecked Sendable {
         } catch {
             system.stop()
             streaming?.cancel()
+            ActiveCaptures.end(dir)
             if ![systemFile, micFile].contains(where: { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
                 marker.clear(in: dir)
                 if let priorWork, priorWork.steps.contains(.transcript) {
@@ -255,6 +262,9 @@ final class RecordingSession: @unchecked Sendable {
         system.stop()
         mic.writes.close()
         system.writes.close()
+        // Capture is over either way; from here the folder is a finished or
+        // an interrupted meeting like any other.
+        defer { ActiveCaptures.end(dir) }
         guard !writeFailed, CaptureMarker.state(in: dir) == .interrupted(marker) else { return false }
 
         let ended = Date()

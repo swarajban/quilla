@@ -60,7 +60,9 @@ download a model, run a hook or move meetings.
   Missing or unknown summary destinations skip automatic summarization.
   Older sessions without a transcript are never processed on launch, whatever
   the settings say; each one is transcribed only when you ask for that
-  meeting. User-configured shell hooks still run after recording, even with
+  meeting and confirm the engine its audio goes to. A meeting pinned to one
+  engine or provider is never sent to another, and one recorded with
+  transcription or summaries off stays that way. User-configured shell hooks still run after recording, even with
   transcription off.
 - **Library Sync** — set an HTTPS destination and a distinct device token.
   To change destinations, replace the token or disable sync and clear it.
@@ -275,6 +277,7 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `summary.json` | LLM meeting summary — provider provenance + the summary text |
 | `summary.md` | the same summary rendered for reading |
 | `transcribe.log` | transcription + summary progress/errors for this session |
+| `consent.json` | only for a meeting recorded before engines and providers were pinned, or recovered locally: which provider you confirmed its audio or text may go to, and when |
 
 The recordings root itself holds `.quilla-work.json` only while this
 installation has unfinished work (a transcript, notes mirror or upload it

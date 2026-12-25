@@ -74,10 +74,12 @@ actor TranscriptionCoordinator {
     }
 
     /// The single entry point for acting on an existing meeting because the
-    /// user asked: every pinned-policy check lives here. `.transcribe` (also
-    /// the retry after a failure) is the only way a meeting this install did
-    /// not record reaches a transcription engine. Throws the state that rules
-    /// the action out.
+    /// user asked. Whether its audio may go to the configured engine is
+    /// `MeetingPolicy`'s decision: a pinned meeting only to its own engine, an
+    /// unpinned one only after the person confirmed (`MeetingPolicy.grant`).
+    /// `.transcribe` (also the retry after a failure) is the only way a
+    /// meeting this install did not record reaches a transcription engine.
+    /// Throws the state that rules the action out.
     func request(_ action: MeetingWork.Action, for dir: URL) throws {
         switch action {
         case .transcribe:
@@ -122,7 +124,9 @@ actor TranscriptionCoordinator {
             }
             if meta.isPublished(in: dir) {
                 if mirrorNotes(from: dir, revision: meta.revision) { WorkLedger.finish(.transcript, for: dir) }
-            } else if policy.permits(meta.policy), !queue.contains(dir) {
+            } else if MeetingPolicy.decide(.audio, for: dir, provider: policy.rawValue).isAllowed, !queue.contains(dir) {
+                // Pinned to the engine configured now, or an unpinned meeting
+                // the person already confirmed for it. Never anything else.
                 queue.append(dir)
                 resumed += 1
             }

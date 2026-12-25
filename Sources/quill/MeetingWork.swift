@@ -30,6 +30,10 @@ enum MeetingWork {
         case engine(recorded: TranscriptionPolicy)
         /// meta.json lists no audio, or a listed track is missing.
         case missingAudio
+        /// Recorded before meetings were pinned to an engine, or recovered
+        /// locally: needs the person's confirmation first. Show `ask.message`
+        /// and call `MeetingPolicy.grant(ask)` when they agree.
+        case consent(MeetingPolicy.Ask)
     }
 
     struct Refused: Error, Equatable, LocalizedError {
@@ -45,6 +49,7 @@ enum MeetingWork {
             case .untranscribed(.engine(let recorded)):
                 "This meeting was recorded for \(MeetingWork.name(recorded)). Switch transcription back to it in Settings, then try again."
             case .untranscribed(.missingAudio): "The audio for this meeting is missing from its folder."
+            case .untranscribed(.consent(let ask)): "This needs your confirmation first. \(ask.message)"
             case .untranscribed(nil): nil
             }
         }
@@ -59,16 +64,25 @@ enum MeetingWork {
     }
 
     static func state(of dir: URL, policy: TranscriptionPolicy = .current) -> State {
-        guard CaptureMarker.state(in: dir) == .clear else { return .interrupted }
+        guard !ActiveCaptures.contains(dir), CaptureMarker.state(in: dir) == .clear else { return .interrupted }
         guard let meta = try? SessionMeta.read(from: dir) else { return .unreadable }
         if meta.policy == .recordOnly { return .recordOnly }
         if meta.isPublished(in: dir) { return .transcribed }
         if policy == .recordOnly { return .untranscribed(.transcriptionOff) }
-        if let recorded = meta.policy, recorded != policy { return .untranscribed(.engine(recorded: recorded)) }
+        let decision = MeetingPolicy.decide(.audio, for: dir, provider: policy.rawValue)
+        switch decision {
+        case .refused(.pinned(let other)):
+            return .untranscribed(.engine(recorded: TranscriptionPolicy(rawValue: other) ?? .recordOnly))
+        case .refused(.recordOnly): return .recordOnly
+        case .refused(.interrupted), .refused(.recording): return .interrupted
+        case .refused: return .unreadable
+        case .allowed, .needsConsent: break
+        }
         let files = meta.tracks.map(\.file).filter { !meta.emptyTracks.contains($0) }
         guard !files.isEmpty, files.allSatisfy({
             FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
         }) else { return .untranscribed(.missingAudio) }
+        if case .needsConsent(let ask) = decision { return .untranscribed(.consent(ask)) }
         return .untranscribed(nil)
     }
 }

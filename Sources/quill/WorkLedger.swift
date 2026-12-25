@@ -7,10 +7,13 @@ import Synchronization
 /// recordings folder, so an archive from another Mac or an older version is
 /// opened without a provider call, an upload, a notes copy or a write.
 ///
-/// Kept in the recordings root as `.quilla-work.json` and bound to this
-/// install by an id in the app's preferences: a ledger that arrives inside a
-/// copied archive authorizes nothing here. The file exists only while work is
-/// outstanding, so a folder with nothing pending stays exactly as it was.
+/// Kept in the recordings root as `.quilla-work.json`, one list per install,
+/// each under an id from that app's preferences. This install reads and
+/// changes only its own list: a ledger that arrives inside a copied archive
+/// authorizes nothing here, and two builds sharing a folder (the local and
+/// the sandboxed one) leave each other's outstanding work alone. The file
+/// exists only while some install has work outstanding, so a folder with
+/// nothing pending stays exactly as it was.
 enum WorkLedger {
     enum Step: String, Codable, Sendable {
         /// Transcript, summary and notes mirror for one recording revision.
@@ -28,8 +31,8 @@ enum WorkLedger {
     }
 
     private struct File: Codable {
-        let install: UUID
-        var entries: [Entry]
+        /// Outstanding entries by install id.
+        var installs: [String: [Entry]]
     }
 
     static let fileName = ".quilla-work.json"
@@ -84,18 +87,20 @@ enum WorkLedger {
         let root = dir.deletingLastPathComponent()
         let folder = dir.lastPathComponent
         return gate.withLock { _ in
-            let before = load(root)
+            var all = read(root)
+            let before = valid(all.installs[install.uuidString] ?? [])
             var after = before.filter { $0.folder != folder }
             if let entry = change(before.first { $0.folder == folder }) { after.append(entry) }
             guard after != before else { return true }
+            all.installs[install.uuidString] = after.isEmpty ? nil : after
             let url = file(in: root)
             do {
-                if after.isEmpty {
+                if all.installs.isEmpty {
                     try FileManager.default.removeItem(at: url)
                 } else {
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    try encoder.encode(File(install: install, entries: after)).write(to: url, options: .atomic)
+                    try encoder.encode(all).write(to: url, options: .atomic)
                 }
                 return true
             } catch {
@@ -106,12 +111,21 @@ enum WorkLedger {
     }
 
     private static func load(_ root: URL) -> [Entry] {
+        valid(read(root).installs[install.uuidString] ?? [])
+    }
+
+    /// Every install's list as stored. Anything unreadable counts as empty.
+    private static func read(_ root: URL) -> File {
         let url = file(in: root)
         guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
               info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size <= maxBytes,
               let data = try? Data(contentsOf: url),
-              let file = try? JSONDecoder().decode(File.self, from: data), file.install == install else { return [] }
-        return file.entries.filter {
+              let file = try? JSONDecoder().decode(File.self, from: data) else { return File(installs: [:]) }
+        return file
+    }
+
+    private static func valid(_ entries: [Entry]) -> [Entry] {
+        entries.filter {
             !$0.folder.isEmpty && !$0.folder.hasPrefix(".") && !$0.folder.contains("/") && !$0.steps.isEmpty
         }
     }

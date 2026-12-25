@@ -260,11 +260,12 @@ private struct Archive {
     let archive = try Archive()
     defer { archive.remove() }
     _ = try archive.populate()
+    let other = UUID().uuidString
     let foreign = """
-    {"install":"\(UUID().uuidString)","entries":[
+    {"installs":{"\(other)":[
       {"folder":"2026-12-21-1600-revisioned-untranscribed","steps":["transcript","sync"]},
       {"folder":"2026-12-21-1700-revisioned-unsent","steps":["sync"]},
-      {"folder":"2026-08-20-0900-untranscribed","steps":["transcript"]}]}
+      {"folder":"2026-08-20-0900-untranscribed","steps":["transcript"]}]}}
     """
     try Data(foreign.utf8).write(to: WorkLedger.file(in: archive.root))
     let before = try archive.snapshot()
@@ -272,6 +273,21 @@ private struct Archive {
     try await archive.launch(archive.worker(.xai))
     #expect(archive.probe.quiet)
     #expect(try archive.snapshot() == before)
+
+    // This install's own work is added beside the other install's list and
+    // removed again without disturbing it.
+    func others() throws -> [WorkLedger.Entry] {
+        struct File: Decodable { let installs: [String: [WorkLedger.Entry]] }
+        return try JSONDecoder().decode(File.self, from: Data(contentsOf: WorkLedger.file(in: archive.root))).installs[other] ?? []
+    }
+    let original = try others()
+    let session = try archive.recorded("Standup")
+    #expect(WorkLedger.entries(in: archive.root).map(\.folder) == [session.dir.lastPathComponent])
+    #expect(try others() == original && original.count == 3)
+    try await archive.launch(archive.worker(.xai))
+    #expect(archive.probe.audio.withLock { $0 } == ["mic.caf", "system.caf"])
+    #expect(WorkLedger.entries(in: archive.root).isEmpty)
+    #expect(try others() == original)
 }
 
 @Test func workThisInstallStartedFinishesAfterRelaunchBesideUntouchedHistory() async throws {
@@ -342,7 +358,10 @@ private struct Archive {
     func state(_ name: String, _ policy: TranscriptionPolicy = .xai) -> MeetingWork.State {
         MeetingWork.state(of: archive.dir(name), policy: policy)
     }
-    #expect(state("2026-08-20-0900-untranscribed") == .untranscribed(nil))
+    // An unpinned meeting needs the person's confirmation for this engine.
+    let ask = MeetingPolicy.Ask(dir: asked, kind: .audio, provider: "xai")
+    #expect(state("2026-08-20-0900-untranscribed") == .untranscribed(.consent(ask)))
+    #expect(ask.message.contains("xAI") && ask.message.contains("audio"))
     #expect(state("2026-08-20-0900-untranscribed", .recordOnly) == .untranscribed(.transcriptionOff))
     #expect(state("2026-08-28-1200-half-transcribed", .parakeet) == .untranscribed(.engine(recorded: .xai)))
     #expect(state("2026-07-25-1430") == .transcribed && state("2026-12-21-1500-revisioned") == .transcribed)
@@ -363,6 +382,16 @@ private struct Archive {
     #expect(archive.probe.quiet && WorkLedger.entries(in: archive.root).isEmpty)
 
     var before = try archive.snapshot()
+    await #expect(throws: MeetingWork.Refused(state: .untranscribed(.consent(ask)))) {
+        try await worker.request(.transcribe, for: asked)
+    }
+    #expect(archive.probe.quiet)
+    #expect(try archive.snapshot() == before)
+    // Confirmed for xAI: that engine may have it, another still may not.
+    try MeetingPolicy.grant(ask)
+    #expect(state("2026-08-20-0900-untranscribed") == .untranscribed(nil))
+    #expect(state("2026-08-20-0900-untranscribed", .parakeet)
+        == .untranscribed(.consent(.init(dir: asked, kind: .audio, provider: "parakeet"))))
     try await worker.request(.transcribe, for: asked)
     try await archive.settle(worker)
     #expect(archive.probe.audio.withLock { $0 } == ["mic.caf", "system.caf"])
@@ -398,7 +427,7 @@ private struct Archive {
     #expect(WorkLedger.finish(.sync, for: one) && WorkLedger.finish(.sync, for: two))
     #expect(!FileManager.default.fileExists(atPath: file.path))
 
-    for damage in ["{", #"{"install":"\#(WorkLedger.install.uuidString)","entries":[{"folder":"../escape","steps":["sync"]},{"folder":".hidden","steps":["sync"]},{"folder":"empty","steps":[]}]}"#] {
+    for damage in ["{", #"{"installs":{"\#(WorkLedger.install.uuidString)":[{"folder":"../escape","steps":["sync"]},{"folder":".hidden","steps":["sync"]},{"folder":"empty","steps":[]}]}}"#] {
         try Data(damage.utf8).write(to: file)
         #expect(WorkLedger.entries(in: root).isEmpty)
         #expect(WorkLedger.finish(.sync, for: one))
