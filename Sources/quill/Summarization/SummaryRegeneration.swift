@@ -13,6 +13,8 @@ enum SummaryRegeneration {
         case noTranscript
         case recordOnly
         case recordedWithoutSummaries
+        case pinUnreadable
+        case consentNeeded(SummaryDestination)
         case summariesOff
         case provider(recorded: SummaryDestination, current: SummaryDestination)
         case noKey(SummaryDestination)
@@ -24,6 +26,10 @@ enum SummaryRegeneration {
             case .noTranscript: "This meeting has no transcript to summarize yet."
             case .recordOnly: "This meeting was recorded without transcription or summaries."
             case .recordedWithoutSummaries: "This meeting was recorded with summaries turned off."
+            case .pinUnreadable: "This meeting’s summary setting can’t be read, so its transcript is not sent anywhere."
+            case .consentNeeded(let provider):
+                "This meeting was recorded before Quilla remembered a provider for it. Confirm sending its transcript to "
+                    + "\(SummaryRegeneration.name(provider)) first."
             case .summariesOff: "Summaries are turned off in Settings."
             case .provider(let recorded, let current):
                 "This meeting’s summaries go to \(SummaryRegeneration.name(recorded)), and Settings now uses "
@@ -37,8 +43,10 @@ enum SummaryRegeneration {
     struct Plan: Equatable, Sendable {
         let destination: SummaryDestination
         let model: String
-        /// False for a meeting recorded before providers were pinned: it goes
-        /// to the provider chosen in Settings now.
+        /// False for a meeting with no recorded provider (recorded before
+        /// providers were pinned, or recovered locally). Such a meeting is
+        /// sent only after the person confirms this provider for it, and the
+        /// engine records that consent.
         let pinned: Bool
         let replaces: Bool
         let revision: UUID?
@@ -67,36 +75,54 @@ enum SummaryRegeneration {
         guard meta.policy != .recordOnly else { throw .recordOnly }
         guard meta.isPublished(in: dir), let transcript = try? Transcript.read(dir),
               transcript.segments.contains(where: { !$0.text.allSatisfy(\.isWhitespace) }) else { throw .noTranscript }
-        let recorded = (try? JSONSerialization.jsonObject(with: meta.snapshot) as? [String: Any])?["summary_destination"] as? String
-        if let recorded {
-            guard let pin = SummaryDestination(rawValue: recorded), pin != .disabled else { throw .recordedWithoutSummaries }
+        // The pin is read from the file itself: a key that is present but
+        // null, not a string or not a provider this build knows is a pin that
+        // cannot be honoured, never the same as no pin.
+        guard let json = try? JSONSerialization.jsonObject(with: meta.snapshot) as? [String: Any] else { throw .unreadable }
+        let pinned = json.keys.contains("summary_destination")
+        if pinned {
+            guard let recorded = json["summary_destination"] as? String,
+                  let pin = SummaryDestination(rawValue: recorded) else { throw .pinUnreadable }
+            guard pin != .disabled else { throw .recordedWithoutSummaries }
             guard current != .disabled else { throw .summariesOff }
             guard pin == current else { throw .provider(recorded: pin, current: current) }
         } else {
             guard current != .disabled else { throw .summariesOff }
         }
         guard hasKey(current) else { throw .noKey(current) }
-        return Plan(destination: current, model: model(current), pinned: recorded != nil,
+        return Plan(destination: current, model: model(current), pinned: pinned,
                     replaces: FileManager.default.fileExists(atPath: dir.appendingPathComponent("summary.md").path),
                     revision: meta.revision)
     }
 
-    /// Write a new summary under a plan made moments ago. The meeting is
-    /// checked again before anything is sent and again when the reply
-    /// arrives; a summary that fails leaves the current one exactly as it
-    /// was. `template` nil keeps the meeting's own choice.
-    static func run(in dir: URL, template: SummaryTemplate? = nil, plan: Plan,
+    /// Write a new summary under a plan the person was just shown. The plan
+    /// is not trusted: it is made again here from the meeting as it is now,
+    /// and anything that differs (a resumed recording, another provider in
+    /// Settings, a changed pin) stops the run before anything is sent. A
+    /// meeting with no recorded provider also needs `consented`, which the
+    /// engine sets only from its record that the person confirmed this
+    /// provider for this meeting's text. The meeting is checked once more
+    /// when the reply arrives, and a summary that fails leaves the current
+    /// one exactly as it was. `template` nil keeps the meeting's own choice.
+    static func run(in dir: URL, template: SummaryTemplate? = nil, plan: Plan, consented: Bool = false,
+                    current: SummaryDestination = Config.summaryDestination(),
+                    model: (SummaryDestination) -> String = Config.summaryModelResolved(for:),
+                    hasKey: (SummaryDestination) -> Bool = { Config.apiKey($0.rawValue) != nil },
                     generate: @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) async -> SummaryRun.Result {
-        guard let meta = try? SessionMeta.read(from: dir), meta.revision == plan.revision, meta.isCurrent(in: dir),
-              meta.isPublished(in: dir), let transcript = try? Transcript.read(dir) else {
-            return SummaryRun.Result(log: ["summary not regenerated: the meeting changed"])
+        guard let fresh = try? self.plan(for: dir, current: current, model: model, hasKey: hasKey), fresh == plan,
+              let meta = try? SessionMeta.read(from: dir), meta.revision == fresh.revision,
+              let transcript = try? Transcript.read(dir) else {
+            return SummaryRun.Result(log: ["summary not regenerated: the meeting or its settings changed"])
+        }
+        guard fresh.pinned || consented else {
+            return SummaryRun.Result(log: ["summary not regenerated: \(Refusal.consentNeeded(fresh.destination).localizedDescription)"])
         }
         if let template { SummaryTemplates.remember(template.id, in: dir) }
         var result = await SummaryRun.run(
-            transcript, in: dir, meta: meta.snapshot, revision: plan.revision, destination: plan.destination,
-            model: plan.model, template: template, archive: true, generate: generate,
+            transcript, in: dir, meta: meta.snapshot, revision: fresh.revision, destination: fresh.destination,
+            model: fresh.model, template: template, archive: true, generate: generate,
             isCurrent: { meta.isCurrent(in: dir) })
-        result.log.insert("regenerating summary with \(plan.destination.rawValue)/\(plan.model)", at: 0)
+        result.log.insert("regenerating summary with \(fresh.destination.rawValue)/\(fresh.model)", at: 0)
         return result
     }
 }

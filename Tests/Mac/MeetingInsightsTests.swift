@@ -28,6 +28,11 @@ struct MeetingInsightsTests {
         ("[x] **You**: Chase finance (two people asked)", "Chase finance (two people asked)", "You", nil),
         ("**Ari** will confirm projector availability on Thursday.", "will confirm projector availability on Thursday.", "Ari", nil),
         ("**Ship** the fix before the demo", "Ship the fix before the demo", nil, nil),
+        ("**Follow up** to confirm the budget", "Follow up to confirm the budget", nil, nil),
+        ("**Lee**: Confirm the venue (by phone)", "Confirm the venue (by phone)", "Lee", nil),
+        ("**Lee**: Confirm the venue (by end of next week)", "Confirm the venue", "Lee", "end of next week"),
+        ("**Lee**: Confirm the venue (by 5pm)", "Confirm the venue", "Lee", "5pm"),
+        ("**Lee**: Confirm the venue (due whenever Dana is back)", "Confirm the venue", "Lee", "whenever Dana is back"),
         ("**Unassigned**: Book the room", "Book the room", nil, nil),
         ("Book the room (due Friday)", "Book the room", nil, "Friday"),
         ("Decide whether to buy (or rent) the projector", "Decide whether to buy (or rent) the projector", nil, nil),
@@ -59,7 +64,7 @@ struct MeetingInsightsTests {
         ## Next Steps:
         - **Ari** will confirm the projector.
           - a nested detail
-        1. Not a bullet
+        1. Check the rain plan
 
         ## Questions
         • Does it rain?
@@ -70,9 +75,34 @@ struct MeetingInsightsTests {
         """)
         #expect(insights.gist == "Short meeting. Nothing blocked.")
         #expect(insights.decisions == ["Start at dusk."])
-        #expect(insights.action_items == [.init(text: "will confirm the projector.", owner: "Ari", mine: false, due: nil)])
+        #expect(insights.action_items == [.init(text: "will confirm the projector.", owner: "Ari", mine: false, due: nil),
+                                          .init(text: "Check the rain plan", owner: nil, mine: false, due: nil)])
         #expect(insights.open_questions == ["Does it rain?"])
         #expect(insights.topics == ["Poster design"])
+    }
+
+    @Test func readsNumberedListsAndBoldLinesUsedAsHeadings() {
+        let insights = MeetingInsights(markdown: """
+        **Summary:**
+        Short meeting.
+
+        **Decisions**
+        1. Start at dusk.
+        2) Keep the screen low.
+
+        **Action items:**
+        1. **Ari**: Confirm the projector (due Thursday)
+        2. Book the room
+
+        **A bold remark that is not a section.**
+        - Not an action item… but still under the last section, as written.
+        """)
+        #expect(insights.gist == "Short meeting.")
+        #expect(insights.decisions == ["Start at dusk.", "Keep the screen low."])
+        #expect(insights.action_items.prefix(2) == [
+            .init(text: "Confirm the projector", owner: "Ari", mine: false, due: "Thursday"),
+            .init(text: "Book the room", owner: nil, mine: false, due: nil),
+        ])
     }
 
     @Test func aSummaryInAnotherShapeYieldsNothingRatherThanGuesses() {

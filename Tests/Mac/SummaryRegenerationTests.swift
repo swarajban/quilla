@@ -8,13 +8,13 @@ private struct RecordedMeeting {
     let revision: UUID?
 
     init(policy: String? = "xai", summary: String? = "xai", revision: UUID? = UUID(),
-         segments: [Transcript.Segment]? = SummaryFixtures.customer) throws {
+         segments: [Transcript.Segment]? = SummaryFixtures.customer, pin: Any? = nil) throws {
         self.revision = revision
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var meta: [String: Any] = ["started": "2026-06-04T16:00:00Z", "ended": "2026-06-04T16:30:00Z", "duration_seconds": 1800,
                                    "files": ["mic": "mic.caf", "system": "system.caf"]]
         meta["transcription_policy"] = policy
-        meta["summary_destination"] = summary
+        meta["summary_destination"] = pin ?? summary
         meta["recordingRevision"] = revision?.uuidString
         try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
             .write(to: dir.appendingPathComponent("meta.json"))
@@ -29,6 +29,13 @@ private struct RecordedMeeting {
 
     func plan(current: SummaryDestination = .xai, key: Bool = true) throws(SummaryRegeneration.Refusal) -> SummaryRegeneration.Plan {
         try SummaryRegeneration.plan(for: dir, current: current, model: { _ in "synthetic-model" }, hasKey: { _ in key })
+    }
+
+    func run(_ plan: SummaryRegeneration.Plan, template: SummaryTemplate? = nil, consented: Bool = false,
+             current: SummaryDestination = .xai,
+             generate: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output) async -> SummaryRun.Result {
+        await SummaryRegeneration.run(in: dir, template: template, plan: plan, consented: consented, current: current,
+                                      model: { _ in "synthetic-model" }, hasKey: { _ in true }, generate: generate)
     }
 
     func write(_ text: String) throws {
@@ -59,7 +66,13 @@ struct SummaryRegenerationTests {
     @Test func aMeetingIsOnlyEverSentWhereItsRecordingAllows() throws {
         #expect(refusal(try RecordedMeeting(policy: "recordOnly", summary: "disabled")) == .recordOnly)
         #expect(refusal(try RecordedMeeting(summary: "disabled")) == .recordedWithoutSummaries)
-        #expect(refusal(try RecordedMeeting(summary: "somewhere-else")) == .recordedWithoutSummaries)
+        // A pin that is there but cannot be read is a pin that cannot be honoured, never "no pin".
+        #expect(refusal(try RecordedMeeting(summary: "somewhere-else")) == .pinUnreadable)
+        #expect(refusal(try RecordedMeeting(pin: NSNull())) == .pinUnreadable)
+        #expect(refusal(try RecordedMeeting(pin: 7)) == .pinUnreadable)
+        #expect(refusal(try RecordedMeeting(pin: ["xai"])) == .pinUnreadable)
+        #expect(refusal(try RecordedMeeting(pin: "")) == .pinUnreadable)
+        #expect(refusal(try RecordedMeeting(policy: "parakeet", pin: NSNull())) == .pinUnreadable)
         #expect(refusal(try RecordedMeeting(summary: "anthropic")) == .provider(recorded: .anthropic, current: .xai))
         #expect(refusal(try RecordedMeeting(summary: "xai"), current: .anthropic) == .provider(recorded: .xai, current: .anthropic))
         #expect(refusal(try RecordedMeeting(), current: .disabled) == .summariesOff)
@@ -85,7 +98,7 @@ struct SummaryRegenerationTests {
         #expect(refusal(stale) == .noTranscript)
 
         for refusal in [SummaryRegeneration.Refusal.unreadable, .recording, .noTranscript, .recordOnly, .recordedWithoutSummaries,
-                        .summariesOff, .provider(recorded: .anthropic, current: .xai), .noKey(.anthropic)] {
+                        .pinUnreadable, .consentNeeded(.xai), .summariesOff, .provider(recorded: .anthropic, current: .xai), .noKey(.anthropic)] {
             #expect(refusal.errorDescription?.isEmpty == false)
         }
         #expect(SummaryRegeneration.Refusal.provider(recorded: .anthropic, current: .xai).errorDescription
@@ -110,6 +123,57 @@ struct SummaryRegenerationTests {
         #expect(old.destination == .xai && !old.pinned && old.revision == nil)
     }
 
+    @Test func aMeetingWithNoRecordedProviderIsSentOnlyAfterThePersonConfirmedThisProvider() async throws {
+        for policy in [nil, "xai", "parakeet"] as [String?] {
+            let legacy = try RecordedMeeting(policy: policy, summary: nil, revision: policy == nil ? nil : UUID())
+            defer { legacy.remove() }
+            let called = Recorder<SummaryDestination>()
+            let generate: @Sendable (SummaryRequest) async throws -> Summarizer.Output = { request in
+                called.add(request.destination)
+                return .init(text: "## Summary\nFirst.", provider: "xai", model: "synthetic-model")
+            }
+            let plan = try legacy.plan()
+            #expect(!plan.pinned)
+
+            var result = await legacy.run(plan, generate: generate)
+            #expect(!result.written && called.values.isEmpty && legacy.names.isEmpty)
+            #expect(result.log == ["summary not regenerated: This meeting was recorded before Quilla remembered a provider for it. "
+                + "Confirm sending its transcript to xAI first."])
+
+            // Consent is for one provider: with another one in Settings the plan no longer matches.
+            result = await legacy.run(plan, consented: true, current: .anthropic, generate: generate)
+            #expect(!result.written && called.values.isEmpty)
+            #expect(result.log == ["summary not regenerated: the meeting or its settings changed"])
+
+            result = await legacy.run(plan, consented: true, generate: generate)
+            #expect(result.written && called.values == [.xai])
+        }
+    }
+
+    @Test func aPlanIsCheckedAgainNotTrusted() async throws {
+        let meeting = try RecordedMeeting(summary: "anthropic")
+        defer { meeting.remove() }
+        let called = Recorder<Bool>()
+        let generate: @Sendable (SummaryRequest) async throws -> Summarizer.Output = { _ in
+            called.add(true)
+            return .init(text: "## Summary\nSent.", provider: "xai", model: "synthetic-model")
+        }
+        // A plan built by hand for another provider than the pin, with consent claimed.
+        for forged in [
+            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, replaces: false, revision: meeting.revision),
+            SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: false, replaces: false, revision: meeting.revision),
+            SummaryRegeneration.Plan(destination: .anthropic, model: "another-model", pinned: true, replaces: false, revision: meeting.revision),
+        ] {
+            for current in [SummaryDestination.xai, .anthropic] {
+                let result = await meeting.run(forged, consented: true, current: current, generate: generate)
+                #expect(!result.written && result.log == ["summary not regenerated: the meeting or its settings changed"])
+            }
+        }
+        #expect(called.values.isEmpty && meeting.names.isEmpty)
+        let honest = try meeting.plan(current: .anthropic)
+        #expect(await meeting.run(honest, current: .anthropic, generate: generate).written)
+    }
+
     @Test func aNewSummaryKeepsTheOneItReplacesAndEveryOneBeforeIt() async throws {
         let meeting = try RecordedMeeting()
         defer { meeting.remove() }
@@ -120,7 +184,7 @@ struct SummaryRegenerationTests {
             return try await Summarizer.summarize(request, using: ScriptedProvider(reply: SummaryFixtures.customerReply))
         }
 
-        var result = await SummaryRegeneration.run(in: meeting.dir, template: .customerCall, plan: try meeting.plan(), generate: generate)
+        var result = await meeting.run(try meeting.plan(), template: .customerCall, generate: generate)
         #expect(result.written && result.failure == nil && result.replaced == "## Summary\nFirst.")
         #expect(result.log.first == "regenerating summary with xai/synthetic-model")
         #expect(result.log.last?.hasSuffix("(xai/synthetic-model, customer-call template)") == true)
@@ -137,7 +201,7 @@ struct SummaryRegenerationTests {
 
         // Again, without naming a template: the meeting's own choice is kept, and nothing is lost.
         let second = try #require(meeting.text("summary.md"))
-        result = await SummaryRegeneration.run(in: meeting.dir, plan: try meeting.plan(), generate: { request in
+        result = await meeting.run(try meeting.plan(), generate: { request in
             seen.add(request)
             return .init(text: "## Summary\nThird.", provider: "xai", model: "synthetic-model")
         })
@@ -158,7 +222,7 @@ struct SummaryRegenerationTests {
         defer { meeting.remove() }
         try meeting.write("## Summary\nFirst.")
         let before = try Data(contentsOf: meeting.dir.appendingPathComponent("summary.json"))
-        let result = await SummaryRegeneration.run(in: meeting.dir, plan: try meeting.plan(), generate: { _ in
+        let result = await meeting.run(try meeting.plan(), generate: { _ in
             throw Summarizer.SummaryError.unreachable("offline")
         })
         #expect(!result.written && result.replaced == nil && result.failure?.kind == "offline" && result.failure?.retryable == true)
@@ -167,7 +231,7 @@ struct SummaryRegenerationTests {
         #expect(Transcript.currentSummary(in: meeting.dir, revision: meeting.revision) == "## Summary\nFirst.")
 
         // Trying again is the same call, and success clears the note.
-        let retry = await SummaryRegeneration.run(in: meeting.dir, plan: try meeting.plan(), generate: { _ in
+        let retry = await meeting.run(try meeting.plan(), generate: { _ in
             .init(text: "## Summary\nSecond.", provider: "xai", model: "synthetic-model")
         })
         #expect(retry.written && !meeting.names.contains("summary.error.json"))
@@ -176,7 +240,7 @@ struct SummaryRegenerationTests {
     @Test func aMeetingWithoutASummaryGetsItsFirstOne() async throws {
         let meeting = try RecordedMeeting()
         defer { meeting.remove() }
-        let result = await SummaryRegeneration.run(in: meeting.dir, plan: try meeting.plan(), generate: { _ in
+        let result = await meeting.run(try meeting.plan(), generate: { _ in
             .init(text: "## Summary\nFirst.", provider: "xai", model: "synthetic-model")
         })
         #expect(result.written && result.replaced == nil && meeting.names == ["insights.json", "summary.json", "summary.md"])
@@ -195,12 +259,12 @@ struct SummaryRegenerationTests {
 
         // Resumed since the plan: a new revision.
         let resumed = SummaryRegeneration.Plan(destination: .xai, model: "synthetic-model", pinned: true, replaces: true, revision: UUID())
-        var result = await SummaryRegeneration.run(in: meeting.dir, plan: resumed, generate: generate)
-        #expect(result.log == ["summary not regenerated: the meeting changed"] && !result.written && called.values.isEmpty)
+        var result = await meeting.run(resumed, generate: generate)
+        #expect(result.log == ["summary not regenerated: the meeting or its settings changed"] && !result.written && called.values.isEmpty)
 
         // Recording again when the reply arrives: nothing is written or archived.
         let dir = meeting.dir
-        result = await SummaryRegeneration.run(in: dir, plan: plan, generate: { request in
+        result = await meeting.run(plan, generate: { request in
             try Data("{".utf8).write(to: dir.appendingPathComponent("capture.json"))
             return try await generate(request)
         })

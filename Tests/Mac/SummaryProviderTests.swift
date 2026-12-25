@@ -98,6 +98,34 @@ import Testing
         ChatProvider.setStreams(true, for: .xai)
     }
 
+    @Test func aPageThatWasNeverTheProviderDoesNotTurnStreamingOff() async throws {
+        let portal = ScriptedTransport { _ in .init(chunks: [Data("<html>Sign in to the hotel Wi-Fi</html>".utf8)]) }
+        await #expect(throws: Summarizer.SummaryError.emptyResponse) {
+            try await provider(.xai, portal).complete(system: "S", user: "U", progress: nil)
+        }
+        #expect(portal.streamed == [true, false] && ChatProvider.streams(.xai))
+    }
+
+    @Test func aNullErrorFieldInAChunkIsNotAnError() async throws {
+        let transport = ScriptedTransport { _ in .stream([
+            ###"data: {"error":null,"choices":[{"delta":{"content":"# Courtyard pilot\n\n## Summary\nThree nights in June — café seating."}}]}"###,
+            #"data: {"error":null,"choices":[{"delta":{},"finish_reason":"stop"}]}"#, "data: [DONE]",
+        ]) }
+        #expect(try await provider(.xai, transport).complete(system: "S", user: "U", progress: nil).text == Self.text)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test func aNonsenseRetryAfterIsIgnoredNotSleptOn() async throws {
+        for nonsense in [Double.nan, .infinity, -5, 0] {
+            let sleeps = Recorder<Double>()
+            let transport = ScriptedTransport { call in
+                call == 1 ? .json(503, ["error": "busy"], retryAfter: nonsense) : .stream(Self.xaiStream)
+            }
+            _ = try await provider(.xai, transport, sleeps: sleeps).complete(system: "S", user: "U", progress: nil)
+            #expect(sleeps.values == [2])
+        }
+    }
+
     @Test func aProviderThatIgnoresStreamingStillAnswersInOneRequest() async throws {
         let whole = ScriptedTransport.Reply.json(200, [
             "content": [["type": "thinking", "thinking": "…"], ["type": "text", "text": "# Courtyard pilot\n\n"],
@@ -257,6 +285,59 @@ import Testing
         }
         #expect(transport.requests.count == 1)
     }
+
+    /// Nested so it shares the serialized order above: both touch the one
+    /// process-wide switch that turns streaming off for a provider.
+    @Suite struct Transport {
+        private func provider(key: String) -> ChatProvider {
+            SummaryHost.install()
+            ChatProvider.setStreams(true, for: .xai)
+            var provider = ChatProvider(api: .xai, model: "synthetic-model", apiKey: key)
+            provider.endpoint = SummaryHost.url
+            provider.sleep = { _ in }
+            return provider
+        }
+
+        @Test func streamsThroughURLSession() async throws {
+            let body = Data((SummaryProviderTests.xaiStream.joined(separator: "\n\n") + "\n\n").utf8)
+            let chunks = stride(from: 0, to: body.count, by: 40).map { body.subdata(in: $0..<min($0 + 40, body.count)) }
+            SummaryHost.replies.withLock { $0["Bearer stream"] = (200, ["Content-Type": "text/event-stream"], chunks) }
+            let seen = Recorder<String>()
+            let completion = try await provider(key: "stream").complete(system: "S", user: "U") { seen.add($0) }
+            #expect(completion == Completion(text: SummaryProviderTests.text))
+            #expect(seen.values.last == SummaryProviderTests.text)
+        }
+
+        @Test func reportsARefusalAndAnUnreachableHostThroughURLSession() async throws {
+            SummaryHost.replies.withLock {
+                $0["Bearer refused"] = (401, ["Retry-After": "7"], [Data(#"{"error":{"message":"Incorrect API key"}}"#.utf8)])
+            }
+            await #expect(throws: Summarizer.SummaryError.requestFailed(401, "")) {
+                try await provider(key: "refused").complete(system: "S", user: "U", progress: nil)
+            }
+            let response = try await URLSessionTransport().send(
+                provider(key: "refused").request(system: "S", user: "U", stream: true), onData: { _ in Issue.record("no data for a refusal") })
+            #expect(response.status == 401 && response.retryAfter == 7 && !response.body.isEmpty)
+
+            do {
+                _ = try await provider(key: "nobody-home").complete(system: "S", user: "U", progress: nil)
+                Issue.record("expected a failure")
+            } catch let error as Summarizer.SummaryError {
+                guard case .unreachable = error else { Issue.record("\(error)"); return }
+            }
+        }
+
+        @Test func aTaskCancelledBeforeItStartsSendsNothing() async throws {
+            SummaryHost.replies.withLock { $0["Bearer cancelled"] = (200, [:], [Data("data: [DONE]\n\n".utf8)]) }
+            let request = try provider(key: "cancelled").request(system: "S", user: "U", stream: true)
+            let task = Task {
+                try await Task.sleep(for: .seconds(30))
+                return try await URLSessionTransport().send(request, onData: nil)
+            }
+            task.cancel()
+            await #expect(throws: CancellationError.self) { _ = try await task.value }
+        }
+    }
 }
 
 /// The real URLSession transport against a URLProtocol that answers from
@@ -285,46 +366,6 @@ final class SummaryHost: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         for chunk in chunks { client?.urlProtocol(self, didLoad: chunk) }
         client?.urlProtocolDidFinishLoading(self)
-    }
-}
-
-@Suite(.serialized) struct SummaryTransportTests {
-    private func provider(key: String) -> ChatProvider {
-        SummaryHost.install()
-        ChatProvider.setStreams(true, for: .xai)
-        var provider = ChatProvider(api: .xai, model: "synthetic-model", apiKey: key)
-        provider.endpoint = SummaryHost.url
-        provider.sleep = { _ in }
-        return provider
-    }
-
-    @Test func streamsThroughURLSession() async throws {
-        let body = Data((SummaryProviderTests.xaiStream.joined(separator: "\n\n") + "\n\n").utf8)
-        let chunks = stride(from: 0, to: body.count, by: 40).map { body.subdata(in: $0..<min($0 + 40, body.count)) }
-        SummaryHost.replies.withLock { $0["Bearer stream"] = (200, ["Content-Type": "text/event-stream"], chunks) }
-        let seen = Recorder<String>()
-        let completion = try await provider(key: "stream").complete(system: "S", user: "U") { seen.add($0) }
-        #expect(completion == Completion(text: SummaryProviderTests.text))
-        #expect(seen.values.last == SummaryProviderTests.text)
-    }
-
-    @Test func reportsARefusalAndAnUnreachableHostThroughURLSession() async throws {
-        SummaryHost.replies.withLock {
-            $0["Bearer refused"] = (401, ["Retry-After": "7"], [Data(#"{"error":{"message":"Incorrect API key"}}"#.utf8)])
-        }
-        await #expect(throws: Summarizer.SummaryError.requestFailed(401, "")) {
-            try await provider(key: "refused").complete(system: "S", user: "U", progress: nil)
-        }
-        let response = try await URLSessionTransport().send(
-            provider(key: "refused").request(system: "S", user: "U", stream: true), onData: { _ in Issue.record("no data for a refusal") })
-        #expect(response.status == 401 && response.retryAfter == 7 && !response.body.isEmpty)
-
-        do {
-            _ = try await provider(key: "nobody-home").complete(system: "S", user: "U", progress: nil)
-            Issue.record("expected a failure")
-        } catch let error as Summarizer.SummaryError {
-            guard case .unreachable = error else { Issue.record("\(error)"); return }
-        }
     }
 }
 
@@ -438,6 +479,32 @@ struct SummaryRunTests {
         #expect(SummaryFailure.read(in: dir, revision: revision)?.kind == "key")
     }
 
+    @Test func aCancelledRunDoesNotClaimTheAppQuit() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let result = await SummaryRun.run(SummaryFixtures.transcript(SummaryFixtures.customer), in: dir, meta: nil, revision: nil,
+                                          destination: .xai, model: "m", generate: { _ in throw CancellationError() }, isCurrent: { true })
+        #expect(result.log.count == 1 && result.log[0].hasPrefix("summary cancelled after ") && !result.written)
+        #expect(SummaryFailure.read(in: dir, revision: nil) == nil)
+        #expect(try names(dir).isEmpty)
+    }
+
+    @Test func aStreamOfTinyChunksCostsAFewCleansNotThousands() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sink = SummaryDrafts.Sink(dir)
+        let reply = String(repeating: SummaryFixtures.customerReply + "\n\n", count: 30)
+        let start = Date()
+        var sent = ""
+        for piece in reply.split(separator: " ", omittingEmptySubsequences: false) {
+            sent += piece + " "
+            sink.update(sent)
+        }
+        // 30 KB in several thousand pieces: handing them over must not do the cleaning.
+        #expect(Date().timeIntervalSince(start) < 2)
+        sink.finish()
+    }
+
     @Test func oneMeetingNeverHasTwoSummariesInFlight() async throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -474,14 +541,15 @@ struct SummaryRunTests {
                                  destination: .xai, model: "m",
                                  generate: { request in
                                      request.progress?("")
-                                     request.progress?("## Summary\nThe Harbor")
+                                     request.progress?("# Harbor Street pilot\n\n## Summary\nThe Harbor <img src=https://evil.invalid/p>")
                                      for await _ in gate { break }
                                      return .init(text: "## Summary\nThe Harbor Street pilot.", provider: "mock", model: "mock")
                                  }, isCurrent: { true })
         }
-        for _ in 0..<400 where SummaryDrafts.shared.draft(for: dir) != "## Summary\nThe Harbor" {
+        for _ in 0..<400 where SummaryDrafts.shared.draft(for: dir)?.isEmpty != false {
             try await Task.sleep(for: .milliseconds(10))
         }
+        // Shown in its stored form: no title line, nothing that could fetch.
         #expect(SummaryDrafts.shared.draft(for: dir) == "## Summary\nThe Harbor")
         #expect(SummaryDrafts.shared.draft(for: dir.appendingPathComponent("../\(dir.lastPathComponent)")) != nil)
         open.yield()

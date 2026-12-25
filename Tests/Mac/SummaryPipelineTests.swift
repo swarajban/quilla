@@ -101,10 +101,11 @@ struct SummaryPipelineTests {
         let seen = Recorder<String>()
         var request = SummaryFixtures.request(SummaryFixtures.customer)
         request.progress = { seen.add($0) }
-        let reply = "# Harbor Street pilot\n\n## Summary\nGoing well. <img src=https://evil.invalid/p>\n\n* One"
+        let reply = "# Harbor Street pilot\n\n## Summary\nGoing well.\n\n* One"
         _ = try await Summarizer.summarize(request, using: ScriptedProvider(reply: reply))
-        #expect(seen.values.count == 2 && seen.values.last == "## Summary\nGoing well.\n\n- One")
-        #expect(seen.values.allSatisfy { !$0.contains("evil.invalid") && !$0.contains("# Harbor Street pilot") })
+        // What the provider has written so far, as written; the draft a reader
+        // sees is put into its stored form where it is shown.
+        #expect(seen.values.count == 2 && seen.values.last == reply)
 
         let long = Recorder<String>()
         var parts = SummaryFixtures.request(SummaryFixtures.long(hours: 9))
@@ -191,5 +192,14 @@ struct SummaryPipelineTests {
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
         #expect(names == ["insights.previous.json", "summary.previous.json", "summary.previous.md"])
         #expect(SummaryDocument.retire(in: dir).summary == nil)
+
+        // Retired a second time (a recording resumed twice): the first one is still there.
+        try SummaryDocument.write(.init(text: "## Summary\nSecond.", provider: "mock", model: "mock"), to: dir, revision: revision)
+        #expect(SummaryDocument.retire(in: dir, now: Date(timeIntervalSince1970: 0)).summary == "## Summary\nSecond.")
+        let kept = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        #expect(kept.count == 6 && kept.filter { $0.contains(".previous-") }.count == 3)
+        let older = try #require(kept.first { $0.hasPrefix("summary.previous-") && $0.hasSuffix(".md") })
+        #expect(try String(contentsOf: dir.appendingPathComponent(older), encoding: .utf8) == output.text)
+        #expect(try String(contentsOf: dir.appendingPathComponent("summary.previous.md"), encoding: .utf8) == "## Summary\nSecond.")
     }
 }

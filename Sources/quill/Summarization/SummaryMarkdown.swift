@@ -72,12 +72,27 @@ enum SummaryMarkdown {
         return text.isEmpty ? nil : (level, text)
     }
 
-    /// The text of a top-level list item, or nil for any other line.
+    /// The text of a top-level list item, bulleted or numbered, or nil for
+    /// any other line.
     static func bullet(_ line: String) -> String? {
         for marker in ["- ", "* ", "• ", "– ", "+ "] where line.hasPrefix(marker) {
             return line.dropFirst(marker.count).trimmingCharacters(in: .whitespaces)
         }
-        return nil
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        let rest = line.dropFirst(digits.count)
+        guard (1...3).contains(digits.count), let mark = rest.first, mark == "." || mark == ")",
+              rest.dropFirst().first == " " else { return nil }
+        return rest.dropFirst(2).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The text of a line that is nothing but bold, which some providers
+    /// write where a heading was asked for.
+    static func boldLine(_ line: String) -> String? {
+        guard line.hasPrefix("**"), line.hasSuffix("**"), line.count > 4 else { return nil }
+        let inner = line.dropFirst(2).dropLast(2)
+        guard !inner.contains("**") else { return nil }
+        let text = inner.trimmingCharacters(in: CharacterSet(charactersIn: " :"))
+        return text.isEmpty ? nil : text
     }
 
     /// Belt-and-braces output hygiene for when the model gets talked into
@@ -96,22 +111,30 @@ enum SummaryMarkdown {
         // Reference definitions that point at the web, which would otherwise
         // turn a harmless-looking [text][ref] back into a link.
         out = out.replacingOccurrences(
-            of: #"(?m)^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "", options: .regularExpression)
+            of: #"(?m)^[ \t]{0,3}(?:[>*+-][ \t]{0,3}){0,8}\[[^\[\]\n]+\]:[ \t]*\n?[ \t]*<?\#(web)[^\n]*$"#, with: "",
+            options: .regularExpression)
         // No image of any spelling (inline, nested brackets, reference-style),
         // and inline links to the web: [text](address) → text
         out = unlinked(out)
         // HTML elements (incl. <img>), comments and web autolinks: drop the tag
-        let name = #"(?i:\#(elements))"#
+        // A bare <name> is markup only when the name is a real element, which
+        // is what keeps <TBD> and Result<String>. Anything tag-shaped that
+        // assigns an attribute is markup whatever it is called, because any
+        // element can carry a style or a source that fetches.
+        let element = #"(?i:\#(elements))"#
+        let name = #"[A-Za-z][A-Za-z0-9:-]*"#
         let attribute = #"[A-Za-z_:][A-Za-z0-9_.:-]*"#
         let attributeNames = #"(?:[\s/]+\#(attribute))+"#
         let value = #"\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']++)"#
-        let tag = #"</?\#(name)(?:[ \t]+\#(attribute))?\s*/?>"#
-        let flagTag = #"(?<!\w)<\#(name)\#(attributeNames)\s*/?>"#
+        let tag = #"<\#(element)(?:[ \t]+\#(attribute))?\s*/?>|</\#(name)\s*>"#
+        let flagTag = #"(?<!\w)<\#(element)\#(attributeNames)\s*/?>"#
         let attributedTag = #"<\#(name)(?:\#(attributeNames)\#(value))+(?:\#(attributeNames))?\s*/?>"#
+        // The same, for attributes written the sloppy way a browser accepts.
+        let looseTag = #"<\#(name)[\s/]+[A-Za-z_:@][^<>"'\n=]*=(?:"[^"]*"|'[^']*'|[^<>"'\n])*>"#
         let image = #"<(?i:img)(?=[\s/])(?:(?:"[^"]*"|'[^']*'|[^<>"'])*|[^<>]*)>"#
         let autolink = #"<\#(web)[^\s<>]*>"#
         out = out.replacingOccurrences(
-            of: [image, tag, flagTag, attributedTag, autolink, #"<[!?][^<>]*>"#].joined(separator: "|"),
+            of: [image, tag, flagTag, attributedTag, looseTag, autolink, #"<[!?][^<>]*>"#].joined(separator: "|"),
             with: "", options: .regularExpression)
         // An address in angle brackets is contact detail, not markup.
         out = out.replacingOccurrences(
@@ -127,7 +150,9 @@ enum SummaryMarkdown {
     /// Every HTML element a renderer might act on. A name outside this list
     /// in angle brackets is a placeholder or a generic type, and stays.
     private static let elements = [
-        "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body",
+        "a", "abbr", "acronym", "address", "applet", "area", "article", "aside", "audio", "b", "base", "basefont",
+        "bdi", "bdo", "bgsound", "big", "blink", "blockquote", "body", "dir", "keygen", "listing", "nobr", "noembed",
+        "noframes", "plaintext", "spacer", "xmp",
         "br", "button", "canvas", "caption", "center", "cite", "code", "col", "colgroup", "data", "datalist", "dd",
         "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure",
         "font", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup",
@@ -171,7 +196,7 @@ enum SummaryMarkdown {
                 while out.last == "!" { out.removeLast() }
             }
             guard character == "]", index + 1 < characters.count, characters[index + 1] == "(",
-                  let close = closes[index + 1], close - index <= 4_000, newlines[close] - newlines[index] <= 2,
+                  let close = closes[index + 1], newlines[close] - newlines[index] <= 2,
                   isWeb(characters[(index + 2)..<close]) else {
                 out.append(character)
                 index += 1
@@ -189,19 +214,19 @@ enum SummaryMarkdown {
         return String(out)
     }
 
-    /// Whether a link destination leaves the machine. The same rule as `web`.
+    /// Whether a link destination leaves the machine. The same rule as
+    /// `web`, read through backslash escapes and character references, which
+    /// are other ways to spell the same address.
     private static func isWeb(_ destination: ArraySlice<Character>) -> Bool {
-        let start = destination.drop { $0.isWhitespace || $0 == "<" }.prefix(24)
+        let start = String(destination.drop { $0.isWhitespace || $0 == "<" }.prefix(40).filter { $0 != "\\" }).lowercased()
         guard let first = start.first else { return false }
-        let slashes: Set<Character> = ["/", "\\"]
-        if slashes.contains(first), start.dropFirst().first.map(slashes.contains) == true { return true }
-        let lowered = String(start).lowercased()
+        if start.hasPrefix("//") || start.contains("&#") || start.contains("&colon;") || start.contains("&sol;") { return true }
+        if destination.drop(while: { $0.isWhitespace || $0 == "<" }).prefix(2).elementsEqual(["\\", "\\"]) { return true }
         if ["www.", "mailto:", "tel:", "sms:", "data:", "javascript:", "vbscript:", "blob:", "obsidian:"]
-            .contains(where: lowered.hasPrefix) { return true }
+            .contains(where: start.hasPrefix) { return true }
         guard first.isASCII, first.isLetter else { return false }
         let scheme = start.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) }
-        let rest = start.dropFirst(scheme.count)
-        return rest.first == ":" && rest.dropFirst().first.map(slashes.contains) == true
+        return start.dropFirst(scheme.count).hasPrefix(":/")
     }
 
     /// Some models wrap the whole reply in one code fence. A reply that is a

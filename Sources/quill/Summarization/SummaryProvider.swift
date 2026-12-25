@@ -81,15 +81,23 @@ struct ChatProvider: TextCompleting {
 
     func complete(system: String, user: String, progress: (@Sendable (String) -> Void)?) async throws -> Completion {
         var attempt = 1
+        var stream = Self.streams(api), unread = false
         while true {
             do {
-                return try await once(system: system, user: user, stream: Self.streams(api), progress: progress)
+                let completion = try await once(system: system, user: user, stream: stream, progress: progress)
+                // Only a provider that answers whole but not streamed has a
+                // stream this build cannot read. A page that was never the
+                // provider (a captive portal) fails both ways and proves nothing.
+                if unread { Self.setStreams(false, for: api) }
+                return completion
             } catch is UnreadableStream {
-                Self.setStreams(false, for: api)
+                stream = false
+                unread = true
                 progress?("")
             } catch let failure as Failure where failure.retry && attempt < attempts {
                 progress?("")
-                try await sleep(min(max(failure.retryAfter ?? 0, attempt == 1 ? 2 : 8), 30))
+                let asked = failure.retryAfter.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+                try await sleep(min(max(attempt == 1 ? 2 : 8, asked), 30))
                 attempt += 1
             } catch let failure as Failure {
                 throw failure.error
@@ -237,7 +245,7 @@ struct StreamReader: Sendable {
     }
 
     private mutating func event(_ json: [String: Any]) {
-        if let error = json["error"] {
+        if let error = json["error"], !(error is NSNull) {
             let type = (error as? [String: Any])?["type"] as? String ?? ""
             let status = type.contains("overloaded") ? 529 : type.contains("rate_limit") ? 429
                 : type.contains("invalid") || type.contains("authentication") || type.contains("permission") ? 400 : 500
@@ -302,6 +310,7 @@ struct StreamReader: Sendable {
 /// platform Foundation runs on.
 struct URLSessionTransport: ChatTransport {
     func send(_ request: URLRequest, onData: (@Sendable (Data) -> Void)?) async throws -> ChatResponse {
+        try Task.checkCancellation()
         let receiver = Receiver(onData: onData)
         let session = URLSession(configuration: HTTPClient.session().configuration, delegate: receiver, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -320,6 +329,14 @@ struct URLSessionTransport: ChatTransport {
         private struct State: Sendable {
             var response = ChatResponse(status: -1)
             var continuation: CheckedContinuation<ChatResponse, Error>?
+            /// The outcome, kept when it arrives before anyone is waiting.
+            var outcome: Result<ChatResponse, any Error>?
+        }
+
+        private struct Waiting: Sendable {
+            var continuation: CheckedContinuation<ChatResponse, Error>?
+            var outcome: Result<ChatResponse, any Error>
+            var pair: (CheckedContinuation<ChatResponse, Error>?, Result<ChatResponse, any Error>) { (continuation, outcome) }
         }
 
         private let state = Locked(State())
@@ -330,7 +347,21 @@ struct URLSessionTransport: ChatTransport {
         }
 
         func start(_ continuation: CheckedContinuation<ChatResponse, Error>) {
-            state.withLock { $0.continuation = continuation }
+            let outcome = state.withLock { state -> Result<ChatResponse, any Error>? in
+                if state.outcome == nil { state.continuation = continuation }
+                return state.outcome
+            }
+            if let outcome { continuation.resume(with: outcome) }
+        }
+
+        /// A provider that answers with a redirect is not followed: the
+        /// meeting's text goes to the host it was addressed to or nowhere.
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -341,22 +372,25 @@ struct URLSessionTransport: ChatTransport {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             let http = task.response as? HTTPURLResponse
-            let finished = state.withLock { state -> State in
+            let (continuation, outcome) = state.withLock { state -> Waiting in
                 if let http {
                     state.response.status = http.statusCode
                     state.response.retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
                 }
-                let finished = state
+                let outcome: Result<ChatResponse, any Error>
+                if let error {
+                    outcome = .failure(error)
+                } else if state.response.status < 0 {
+                    outcome = .failure(URLError(.badServerResponse))
+                } else {
+                    outcome = .success(state.response)
+                }
+                let waiting = Waiting(continuation: state.continuation, outcome: outcome)
                 state.continuation = nil
-                return finished
-            }
-            if let error {
-                finished.continuation?.resume(throwing: error)
-            } else if finished.response.status < 0 {
-                finished.continuation?.resume(throwing: URLError(.badServerResponse))
-            } else {
-                finished.continuation?.resume(returning: finished.response)
-            }
+                state.outcome = outcome
+                return waiting
+            }.pair
+            continuation?.resume(with: outcome)
         }
     }
 }

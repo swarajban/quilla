@@ -54,6 +54,11 @@ struct MeetingInsights: Codable, Equatable, Sendable {
                 if section == .topic, heading.level <= 2 { topics.append(heading.text) }
                 continue
             }
+            // "**Action items**" on a line of its own, where a heading was asked for.
+            if let bold = SummaryMarkdown.boldLine(line), Self.section(bold) != .topic {
+                section = Self.section(bold)
+                continue
+            }
             guard let section else { continue }
             let bullet = SummaryMarkdown.bullet(line)
             switch section {
@@ -125,7 +130,7 @@ struct MeetingInsights: Codable, Equatable, Sendable {
             let colon = name.hasSuffix(":")
             if colon { name.removeLast() }
             let separator = [":", "—", "–", "-"].first { rest.hasPrefix($0) }
-            let verbs = ["will ", "to ", "should ", "needs to ", "is going to ", "are going to "]
+            let verbs = ["will ", "should ", "needs to ", "is going to ", "are going to "]
             name = name.trimmingCharacters(in: .whitespaces)
             if !name.isEmpty, name.count <= 60 {
                 if let separator {
@@ -147,7 +152,8 @@ struct MeetingInsights: Codable, Equatable, Sendable {
                 let rest = inside.dropFirst(prefix.count)
                 guard rest.first.map({ $0 == " " || $0 == ":" }) == true || prefix.hasSuffix(":") else { continue }
                 let date = rest.trimmingCharacters(in: CharacterSet(charactersIn: " :"))
-                if !date.isEmpty, date.count <= 80 {
+                // "(by Friday)" is a date; "(by phone)" is not.
+                if !date.isEmpty, date.count <= 80, prefix != "by" || looksLikeADate(date) {
                     due = date
                     text = text[..<open.lowerBound].trimmingCharacters(in: .whitespaces)
                 }
@@ -159,6 +165,18 @@ struct MeetingInsights: Codable, Equatable, Sendable {
         guard !text.isEmpty else { return nil }
         let mine = owner.map { ["you", "me", "i"].contains($0.lowercased()) } ?? false
         return ActionItem(text: text, owner: mine ? "You" : owner, mine: mine, due: due)
+    }
+
+    private static func looksLikeADate(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        if lowered.contains(where: \.isNumber) { return true }
+        let words = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues", "wed",
+                     "thu", "thur", "thurs", "fri", "sat", "sun", "today", "tonight", "tomorrow", "week", "month", "quarter",
+                     "year", "end", "eod", "eow", "eom", "noon", "midnight", "morning", "afternoon", "evening", "next", "this",
+                     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                     "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+                     "q1", "q2", "q3", "q4", "launch", "release", "sprint", "then", "close"]
+        return lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { words.contains(String($0)) }
     }
 
     private static func plain(_ text: String) -> String {

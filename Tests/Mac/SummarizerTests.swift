@@ -72,6 +72,22 @@ struct SummarizerTests {
         ("<svg><image href=\"https://example.invalid/p?d=SECRET\"/></svg>", ""),
         ("<video poster='https://example.invalid/p?d=SECRET'></video><IFRAME src=//example.invalid/p?d=SECRET></IFRAME>", ""),
         ("<link rel=stylesheet href=https://example.invalid/p?d=SECRET><base href=\"https://example.invalid/p?d=SECRET\">", ""),
+        // Any element can carry a style or a source, whatever it is called.
+        ("<big style=\"background:url(https://example.invalid/p?d=SECRET)\">x</big>", "x"),
+        ("<nobr style='list-style-image:url(//example.invalid/p?d=SECRET)'>x</nobr>", "x"),
+        ("<acronym style=\"content:url(https://example.invalid/p?d=SECRET)\">x</acronym>", "x"),
+        ("<x-a style=\"background-image:url(https://example.invalid/p?d=SECRET)\">x</x-a>", "x"),
+        // Attributes written the sloppy way a browser still accepts.
+        ("<video poster=\"https://example.invalid/p?d=SECRET\" @>", ""),
+        ("<audio src=\"https://example.invalid/p?d=SECRET\"autoplay>", ""),
+        ("<input type=image src=https://example.invalid/p?d=SECRET x=\"1\"y>", ""),
+        ("<body background=\"https://example.invalid/p?d=SECRET\" 1>", ""),
+        ("<svg><image href=\"https://example.invalid/p?d=SECRET\" ?/></svg>", ""),
+        ("<unknown-thing data-x=1 src=https://example.invalid/p?d=SECRET !>", ""),
+        // Other ways to spell the same address, and to hide a definition.
+        ("[x](&#104;ttps://example.invalid/p?d=SECRET) [y](https\\://example.invalid/p?d=SECRET)", "x y"),
+        ("[x](https://example.invalid/p?d=SECRET&pad=" + String(repeating: "a", count: 5_000) + ")", "x"),
+        ("> [r]: https://example.invalid/p?d=SECRET\n- [s]: <https://example.invalid/p?d=SECRET>\n> - [t]: //example.invalid/p?d=SECRET", "\n\n"),
     ])
     func noSpellingOfAnImageOrWebLinkSurvives(_ markup: String, _ expected: String) {
         let clean = Summarizer.sanitize(markup)
@@ -90,6 +106,8 @@ struct SummarizerTests {
         "- [ ] Unchecked and [x] checked boxes, plus [[wiki link]] and [ref][1]",
         "- The <placeholder> for <first name> stays; so does x <y> z and List<T>",
         "[Note]: Reminder: nothing here is a link",
+        "- Generic default Result<T = Int> and a note [see](appendix b)",
+        "> [Dana]: said she would check, quote unchanged",
         "Costs fell 5% (see [2]) (was 9%).",
     ])
     func keepsTextThatOnlyLooksLikeMarkup(_ text: String) {

@@ -99,7 +99,12 @@ enum Summarizer {
     /// Supplies calendar context for a meeting folder. Unset by default, so
     /// nothing beyond the transcript and the user's notes is sent unless a
     /// caller that holds the user's consent installs this.
-    nonisolated(unsafe) static var context: (@Sendable (URL) -> SummaryContext?)?
+    static var context: (@Sendable (URL) -> SummaryContext?)? {
+        get { contextSource.withLock { $0 } }
+        set { contextSource.withLock { $0 = newValue } }
+    }
+
+    private static let contextSource = Locked<(@Sendable (URL) -> SummaryContext?)?>(nil)
 
     /// Summarize a meeting with the provider pinned for it. Pure: the caller
     /// writes the result to disk.
@@ -128,11 +133,9 @@ enum Summarizer {
         guard words >= 12 || characters >= 80 else { throw SummaryError.tooShort(words: words) }
 
         let custom = request.customPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        // The person watching sees the summary in its stored form as it is
-        // written: sanitized, and without the title line.
-        let draft = request.progress.map { progress in
-            { @Sendable (text: String) in progress(SummaryMarkdown.clean(text, titled: !custom).body) }
-        }
+        // Only the final summary is worth watching; working notes on a part
+        // of a long meeting are not shown.
+        let draft = request.progress
         var budget = budget
         while true {
             let parts = SummaryPrompt.parts(turns, budget: budget)
@@ -222,54 +225,53 @@ struct SummaryDocument: Codable {
     }
 
     /// Keep the current summary before a new one replaces it at the person's
-    /// request: summary.md, summary.json and insights.json become
-    /// `.previous` files, and a `.previous` already there is kept under the
-    /// time it was set aside, so no summary is ever lost. Returns the text
-    /// that was current.
+    /// request: summary.md, summary.json and insights.json are copied to
+    /// `.previous` files. Returns the text that was current.
     static func archive(in dir: URL, now: Date = Date()) -> String? {
-        let fm = FileManager.default
         let current = try? String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8)
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = format.string(from: now)
-        for name in ["summary.md", "summary.json", MeetingInsights.file] {
-            let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
-            let file = dir.appendingPathComponent(name)
-            let previous = dir.appendingPathComponent("\(stem).previous.\(ext)")
-            guard current != nil else { continue }
-            if fm.fileExists(atPath: previous.path) {
-                var older = dir.appendingPathComponent("\(stem).previous-\(stamp).\(ext)")
-                var count = 2
-                while fm.fileExists(atPath: older.path) {
-                    older = dir.appendingPathComponent("\(stem).previous-\(stamp)-\(count).\(ext)")
-                    count += 1
-                }
-                try? fm.moveItem(at: previous, to: older)
-            }
-            if fm.fileExists(atPath: file.path) { try? fm.copyItem(at: file, to: previous) }
-        }
+        _ = setAside(in: dir, now: now, removing: false)
         return current
     }
 
     /// Move the summary of an earlier revision aside, with its insights, and
     /// return its text so a notes mirror that still matches can be updated.
-    static func retire(in dir: URL) -> (summary: String?, failures: [String]) {
-        let fm = FileManager.default
+    static func retire(in dir: URL, now: Date = Date()) -> (summary: String?, failures: [String]) {
         let prior = (try? Data(contentsOf: dir.appendingPathComponent("summary.json")))
             .flatMap { try? JSONDecoder().decode(SummaryDocument.self, from: $0) }
+        return (prior?.summary, setAside(in: dir, now: now, removing: true))
+    }
+
+    /// Copy each current file to its `.previous` name. A `.previous` already
+    /// there is first kept under the time it was set aside, so no summary is
+    /// ever lost, whichever way it was replaced.
+    private static func setAside(in dir: URL, now: Date, removing: Bool) -> [String] {
+        let fm = FileManager.default
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = format.string(from: now)
         var failures = [String]()
         for name in ["summary.json", "summary.md", MeetingInsights.file] {
             let file = dir.appendingPathComponent(name)
             guard fm.fileExists(atPath: file.path) else { continue }
             let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+            let previous = dir.appendingPathComponent("\(stem).previous.\(ext)")
             do {
-                try Data(contentsOf: file).write(to: dir.appendingPathComponent("\(stem).previous.\(ext)"), options: .atomic)
-                try fm.removeItem(at: file)
+                if fm.fileExists(atPath: previous.path) {
+                    var older = dir.appendingPathComponent("\(stem).previous-\(stamp).\(ext)")
+                    var count = 2
+                    while fm.fileExists(atPath: older.path) {
+                        older = dir.appendingPathComponent("\(stem).previous-\(stamp)-\(count).\(ext)")
+                        count += 1
+                    }
+                    try fm.moveItem(at: previous, to: older)
+                }
+                try Data(contentsOf: file).write(to: previous, options: .atomic)
+                if removing { try fm.removeItem(at: file) }
             } catch {
                 failures.append("couldn't archive prior \(name): \(error)")
             }
         }
-        return (prior?.summary, failures)
+        return failures
     }
 }

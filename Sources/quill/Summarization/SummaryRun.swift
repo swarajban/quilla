@@ -31,10 +31,11 @@ enum SummaryRun {
         defer { active.withLock { _ = $0.remove(key) } }
         let start = Date()
         var took: String { "\(Int(Date().timeIntervalSince(start) * 1000))ms" }
-        let draft = SummaryDrafts.Sink(dir)
-        defer { draft.finish() }
         var request = SummaryRequest.meeting(transcript, in: dir, meta: meta, destination: destination, model: model)
         if let template { request.template = template }
+        let custom = request.customPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let draft = SummaryDrafts.Sink(dir, titled: !custom)
+        defer { draft.finish() }
         request.progress = draft.update
         var result = Result()
         // If the app quits while the provider is still writing, nothing else
@@ -59,6 +60,7 @@ enum SummaryRun {
                 + (output.parts > 1 ? ", read in \(output.parts) parts" : "")
                 + (output.truncated ? ", cut short at the provider's output limit)" : ")")]
         } catch is CancellationError {
+            SummaryFailure.restore(before, replacing: interrupted, in: dir)
             result.log = ["summary cancelled after \(took)"]
         } catch {
             guard isCurrent() else {
@@ -153,9 +155,10 @@ final class SummaryDrafts {
         drafts[dir.standardizedFileURL.path]
     }
 
-    /// Feeds one meeting's draft from wherever the request runs. Updates are
-    /// coalesced so a fast stream costs the main thread a few updates a
-    /// second, and nothing arrives after the run has finished.
+    /// Feeds one meeting's draft from wherever the request runs. The reply
+    /// so far is put into its stored form (sanitized, without the title
+    /// line) a few times a second, not once per network chunk, off the main
+    /// thread; nothing arrives after the run has finished.
     final class Sink: Sendable {
         private struct State: Sendable {
             var latest = ""
@@ -164,9 +167,11 @@ final class SummaryDrafts {
         }
 
         private let key: String
+        private let titled: Bool
         private let state = Locked(State())
 
-        init(_ dir: URL) {
+        init(_ dir: URL, titled: Bool = true) {
+            self.titled = titled
             key = dir.standardizedFileURL.path
             Task { @MainActor [key, state] in
                 if !state.withLock({ $0.finished }) { SummaryDrafts.shared.drafts[key] = "" }
@@ -174,20 +179,24 @@ final class SummaryDrafts {
         }
 
         var update: @Sendable (String) -> Void {
-            { [key, state] text in
+            { [key, titled, state] text in
                 let schedule = state.withLock { state -> Bool in
                     state.latest = text
                     defer { state.scheduled = true }
                     return !state.scheduled && !state.finished
                 }
                 guard schedule else { return }
-                Task { @MainActor in
+                Task.detached(priority: .utility) {
                     try? await Task.sleep(for: .milliseconds(120))
                     let latest = state.withLock { state -> String? in
                         state.scheduled = false
                         return state.finished ? nil : state.latest
                     }
-                    if let latest { SummaryDrafts.shared.drafts[key] = latest }
+                    guard let latest else { return }
+                    let shown = SummaryMarkdown.clean(latest, titled: titled).body
+                    await MainActor.run {
+                        if !state.withLock({ $0.finished }) { SummaryDrafts.shared.drafts[key] = shown }
+                    }
                 }
             }
         }
