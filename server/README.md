@@ -85,6 +85,10 @@ All fields above are required. Use UTC ISO 8601 (fractional seconds optional), n
 
 Two fields are optional: `notes` (Markdown up to 1,000,000 characters or null) and `actionItems` (up to 100 objects like `{"text":"Book screen","owner":"Lee","due":"Friday"}`; text required up to 2,000 characters, owner and due optional up to 200 each). String limits count UTF-16 code units. Omission clears those fields on replacement. No other properties, audio, local paths or secrets. This support does not enable any additional syncing by itself. Older servers reject unknown fields; deploy server first.
 
+For an explicit rename of an already synced meeting, send `PATCH /api/meetings/{id}` with only `{"title":"New title"}` (16 KiB body limit). This updates the title and search index, leaving transcript, summary, notes and actions unchanged. Retries with the current title do no work. A missing ID is a no-op with the same 204 response, so a write-only credential cannot check membership or recreate a deleted record by renaming it. Older servers return 404; do not fall back to uploading historical meetings.
+
+Only the signed-in browser owner can delete a synced copy. After confirmation, `POST /owner/delete` with the same-origin session and `{"id":"<lowercase UUID>","title":"<exact current title>","confirm":true}` removes one meeting, its search entry, notes and actions together. Returns 204, or 409 when the title changed or the record disappeared; refresh before confirming again. This is a logical delete, **not** secure erasure. It does not touch devices, snapshots or backups, and a later full PUT can upload the record again.
+
 ### Browsing on an authorized device
 
 Use the same HTTPS bearer header with a `LIBRARY_DEVICE_TOKENS` credential. Existing write-only devices get 403 for these routes. POST JSON bodies are limited to 16 KiB. Do not put search terms or credentials in URLs.
