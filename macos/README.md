@@ -27,8 +27,8 @@ Before stamping an archive or tagged build, `ci_pre_xcodebuild.sh` runs `ci_scri
 
 For a failed **pre** hook, read the completed Xcode Cloud check’s `output.text` (not just annotations). Decode its exit code at the tagged revision:
 
-- 70 SwiftPM resolution/build; 71 unclassified Swift test failure or empty result; 72 lock comparison/checkout; 73 app warnings; 74 CLI; 75 plist/icon; 76 sync compile; 77 sync run; 78 release-tool tests; 79 packaging tests; 80 time budget.
-- 100–254: run `python3 macos/ci_scripts/gate.py --codes` from the **tagged checkout** to find the first reported failing test by code. Numbers follow source order and can change between commits. Duplicate names, unrecognized output or overflow fall back to 71. Apple’s script logs have the underlying diagnostic.
+- 70 SwiftPM resolution/build; 71 unknown or ambiguous test name; 72 lock comparison/checkout; 73 app warnings; 74 CLI; 75 plist/icon; 76 sync compile; 77 sync run; 78 release-tool tests; 79 packaging tests; 80 time budget; 81 missing nonempty success result; 82 signal/fatal error; 83 test run exited without a recognizable failed test.
+- Pre-hook only, 16–69 or 100–254: run `python3 macos/ci_scripts/gate.py --codes` from the **tagged checkout** and read all rows for the code. Consecutive tests share a code when there are more tests than available exit statuses. Codes change between commits. The post-hook uses a separate table. Apple’s script logs have the underlying diagnostic.
 
 Xcode Cloud runs the scripts in `macos/ci_scripts` for every action on `macos/Quilla.xcodeproj`. [Apple only guarantees that directory to custom scripts](https://developer.apple.com/documentation/xcode/writing-custom-build-scripts), so the verifier lives there too, with no symbolic links.
 
