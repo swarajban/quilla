@@ -83,7 +83,7 @@ Keychain protects storage, not a compromised running device.
   review still flags the interruption. An interruption, rejected credentials or app termination requires
   an explicit **Continue recording**. Relaunch never starts the mic. Open the
   text draft under **On this iPhone**; unsummarized drafts can be extended.
-  To get a local notification if microphone capture is interrupted while
+  To get a local notification if capture is interrupted or the replay buffer overflows while
   Quilla is in the background, turn on **Recording interruption alerts**
   in Settings and allow alerts. This is off by default and never includes
   the meeting title or transcript. iOS controls delivery, including Focus.

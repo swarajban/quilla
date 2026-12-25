@@ -64,6 +64,7 @@ struct AudioWindow {
 final class Recorder {
     enum Phase { case idle, connecting, live, finishing }
     enum Link { case streaming, buffering, rotating, reconnecting, catchingUp }
+    enum Alert { case stopped, audioLost }
     private(set) var phase = Phase.idle
     private(set) var link = Link.streaming
     var meeting: Meeting
@@ -104,7 +105,7 @@ final class Recorder {
     private var failures = 0
     private var draining = false
     private var interruption: Error?
-    var onInterruption: (@MainActor () -> Void)?
+    var onAlert: (@MainActor (Alert) -> Void)?
 
     init(meeting: Meeting, store: DraftStore, mic: Microphone, rotateAfterMs: Int = 55 * 60 * 1000,
          retryDelay: Duration = .seconds(1)) {
@@ -198,6 +199,7 @@ final class Recorder {
                 elapsed = startOffset + audio.captured / AudioWindow.samplesPerMs
                 if elapsed / 1000 != elapsedSeconds { elapsedSeconds = elapsed / 1000 }
                 if overflow && audio.oldest > attempted {
+                    if !droppedAudio { onAlert?(.audioLost) }
                     droppedAudio = true
                     meeting.mayHaveGaps = true
                     if receiver != nil {
@@ -371,7 +373,7 @@ final class Recorder {
     }
 
     private func endCapture(_ error: Error?) {
-        if error != nil { onInterruption?() }
+        if error != nil { onAlert?(.stopped) }
         guard link != .reconnecting, link != .catchingUp else {
             finish(error ?? TranscriptionError.stream)
             return
@@ -401,7 +403,7 @@ final class Recorder {
 
     private func finish(_ error: Error?) {
         let error = interruption ?? error
-        if phase == .connecting, let error, error as? MicError != .denied { onInterruption?() }
+        if phase == .connecting, let error, error as? MicError != .denied { onAlert?(.stopped) }
         interruption = nil
         runID = UUID()
         capture?.cancel()

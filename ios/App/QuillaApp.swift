@@ -309,7 +309,7 @@ struct HomeView: View {
 
 extension Recorder {
     func begin() {
-        onInterruption = { RecordingAlerts.interrupted() }
+        onAlert = { RecordingAlerts.post($0) }
         let key = try? Keychain.transcriptionKey()
         start {
             guard let key else { throw TranscriptionError.configuration }

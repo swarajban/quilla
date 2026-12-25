@@ -6,12 +6,18 @@ enum RecordingAlerts {
     static let preference = "alertOnRecordingInterruption"
     static let identifier = "recording-interrupted"
 
-    static func interrupted() {
+    static func post(_ alert: Recorder.Alert) {
         guard UserDefaults.standard.bool(forKey: preference),
               UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Recording isn’t running"
-        content.body = "Open Quilla to check the microphone and continue."
+        switch alert {
+        case .stopped:
+            content.title = "Recording isn’t running"
+            content.body = "Open Quilla to check the microphone and connection."
+        case .audioLost:
+            content.title = "Transcription is falling behind"
+            content.body = "The 30-second buffer filled up. Some words may be missing. Check your connection."
+        }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
@@ -89,7 +95,7 @@ struct SettingsView: View {
                         }
                     }
                 } footer: {
-                    Text("If the microphone stops while Quilla is in the background, show a local alert without meeting details. Recording never restarts automatically.")
+                    Text("Show a private local alert if the microphone stops or the 30-second buffer overflows while Quilla is in the background. Recording never restarts automatically.")
                 }
             }
             .navigationTitle("Settings")

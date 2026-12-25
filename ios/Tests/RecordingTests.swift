@@ -434,7 +434,7 @@ func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: 
     let stream = MockStream()
     let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
     var notices = 0
-    recorder.onInterruption = { notices += 1 }
+    recorder.onAlert = { if $0 == .stopped { notices += 1 } }
     recorder.start {
         #expect(mic.prepared)
         return stream
@@ -477,6 +477,8 @@ func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: 
     let mic = MockMic()
     let stream = MockStream()
     let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic, retryDelay: .seconds(30))
+    var alerts = [Recorder.Alert]()
+    recorder.onAlert = { alerts.append($0) }
     recorder.start { stream }
     try await until { recorder.phase == .live }
     stream.channel.continuation.finish()
@@ -485,11 +487,13 @@ func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: 
     for _ in 0..<30 { mic.continuation?.yield(frame) }
     try await until { recorder.elapsed == 30_000 }
     #expect(recorder.inputLevel > 0 && recorder.bufferedSeconds == 30 && !recorder.droppedAudio)
-    mic.continuation?.yield(frame)
-    try await until { recorder.elapsed == 31_000 }
+    #expect(alerts.isEmpty)
+    for _ in 0..<3 { mic.continuation?.yield(frame) }
+    try await until { recorder.elapsed == 33_000 }
     #expect(recorder.bufferedSeconds == 30 && recorder.droppedAudio)
     recorder.stop()
     #expect(recorder.phase == .idle && recorder.inputLevel == 0)
+    #expect(alerts == [.audioLost])
 }
 
 @Test @MainActor func routeChangeRequiresExplicitResumeAndIgnoresStaleCallback() async throws {
@@ -498,7 +502,7 @@ func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: 
     let mic = MockMic()
     let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: mic)
     var interruptions = 0
-    recorder.onInterruption = { interruptions += 1 }
+    recorder.onAlert = { if $0 == .stopped { interruptions += 1 } }
     mic.permission = false
     recorder.start { MockStream() }
     try await until { recorder.phase == .idle }
@@ -526,7 +530,7 @@ func providerErrorDuringRenewalOrReconnectRetriesWithoutRestartingMic(rotation: 
     let stream = MockStream()
     let recorder = Recorder(meeting: Meeting(title: "Plan"), store: store, mic: MockMic())
     var notices = 0
-    recorder.onInterruption = { notices += 1 }
+    recorder.onAlert = { if $0 == .stopped { notices += 1 } }
     recorder.start { stream }
     try await until { recorder.phase == .live }
     try await until(timeout: .seconds(10)) { recorder.phase == .idle }
