@@ -149,6 +149,8 @@ final class AppController {
     private var idleTimer: Timer?
     /// Last stopped session, offered as "Resume last meeting" in the menu.
     private var resumable: (dir: URL, stoppedAt: Date)?
+    /// The recording's notepad; lines typed while it records carry its time.
+    private var liveNotes: NotesStore?
 
     // Live transcript panel: persists its open/closed preference across
     // sessions within the process; refreshes once a second from the
@@ -347,6 +349,8 @@ final class AppController {
             return
         }
         session = newSession
+        liveNotes = NotesStore.store(for: newSession.dir)
+        liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
                                      meet: newSession.meet), stream: newSession.streaming?.stateDescription)
         resumable = nil
@@ -506,6 +510,9 @@ final class AppController {
 
     private func stopSession() {
         guard let session else { return }
+        liveNotes?.origin = nil
+        liveNotes?.flush()
+        liveNotes = nil
         let saved = session.stop()
         let elapsed = Self.format(Date().timeIntervalSince(session.startedAt))
         FileHandle.standardError.write(Data(
