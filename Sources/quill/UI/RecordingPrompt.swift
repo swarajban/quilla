@@ -1,10 +1,121 @@
 import SwiftUI
 
+/// Confirms a new recording: its name, microphone and where the audio goes.
+/// It is an ordinary panel, not a modal session, so the rest of the app keeps
+/// running while it is open and nothing can wait on it forever. Return starts,
+/// Escape cancels, and asking for it again brings the same panel forward.
+@MainActor
+final class RecordingStart {
+    static let identifier = NSUserInterfaceItemIdentifier("quilla.record")
+    private static let meetKey = "recordingSeparatesMeetSpeakers"
+
+    /// Escape always dismisses, whatever has focus inside the panel.
+    private final class Panel: NSPanel {
+        var cancel: () -> Void = {}
+        var opened = Date()
+
+        override func cancelOperation(_ sender: Any?) {
+            cancel()
+        }
+
+        /// A menu that asked for the panel can hand the keyboard back to the
+        /// window that had it as it closes. Losing it in the first moments is
+        /// that, not the user choosing another window, so take it again:
+        /// the name field must be typed into and Return must start.
+        override func resignKey() {
+            super.resignKey()
+            guard isVisible, Date().timeIntervalSince(opened) < 0.5 else { return }
+            RunLoop.main.perform { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isVisible, !self.isKeyWindow, NSApp.modalWindow == nil else { return }
+                    self.makeKeyAndOrderFront(nil)
+                }
+            }
+        }
+    }
+
+    /// A click on Start or Cancel acts even when the panel is not the key
+    /// window at that moment, instead of only bringing it forward.
+    private final class Host<Content: View>: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+    private var panel: Panel?
+    /// Rows another feature shows under the meeting name, such as a calendar
+    /// event to attach. It keeps its own state; the panel only displays it
+    /// and lends it the name being typed. Called once each time the panel opens.
+    static var accessory: ((Binding<String>) -> AnyView)?
+
+    private static var canSeparate: Bool {
+        Config.transcriptionEnabled() && Config.transcriptionEngine() == "xai"
+    }
+
+    /// The Google Meet choice made the last time a recording was confirmed.
+    static var separatesMeetSpeakers: Bool {
+        get { canSeparate && UserDefaults.standard.bool(forKey: meetKey) }
+        set { if canSeparate { UserDefaults.standard.set(newValue, forKey: meetKey) } }
+    }
+
+    func show(in root: URL, start: @escaping (RecordingPrompt.Options) -> Void) {
+        if let panel {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        let options = RecordingPrompt.Options()
+        options.mic = InputDevices.selectedUID
+        options.openedWithMic = options.mic
+        options.meet = Self.separatesMeetSpeakers
+        options.template = RecordingHooks.defaultTemplate()
+        let processing = RecordingDisclosure.text(
+            transcription: Config.transcriptionEnabled(), engine: Config.transcriptionEngine(),
+            summary: Config.summaryEnabled(), provider: Config.summaryProvider())
+        let prompt = RecordingPrompt(
+            options: options, names: Array(RecentNames.list(from: root).prefix(20)), inputs: InputDevices.inputs(),
+            canSeparate: Self.canSeparate, processing: processing, templates: RecordingHooks.templates(),
+            defaultTemplate: options.template,
+            accessory: Self.accessory?(Bindable(options).name),
+            start: { [weak self] in
+                RecordingHooks.confirmed()
+                self?.close()
+                start(options)
+            },
+            cancel: { [weak self] in self?.close() })
+        let panel = Panel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        panel.cancel = { [weak self] in self?.close() }
+        panel.identifier = Self.identifier
+        panel.title = "Record meeting"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        let view = Host(rootView: prompt)
+        panel.contentView = view
+        panel.setContentSize(view.fittingSize)
+        panel.center()
+        self.panel = panel
+        panel.opened = Date()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func close() {
+        guard let panel else { return }
+        self.panel = nil
+        panel.orderOut(nil)
+        // Closing is asked for from inside the panel's own event handling.
+        RunLoop.main.perform { withExtendedLifetime(panel) {} }
+    }
+}
+
 struct RecordingPrompt: View {
     @Observable final class Options {
         var name = ""
         var mic: String?
+        /// The microphone selected when the panel opened.
+        var openedWithMic: String?
         var meet = false
+        var template: String?
     }
 
     let options: Options
@@ -12,33 +123,12 @@ struct RecordingPrompt: View {
     let inputs: [InputDevices.Device]
     let canSeparate: Bool
     let processing: String
+    var templates = [TemplateChoice]()
+    var defaultTemplate: String?
+    var accessory: AnyView?
+    var start: () -> Void = {}
+    var cancel: () -> Void = {}
     @FocusState private var naming: Bool
-
-    static func ask(in root: URL) -> Options? {
-        let options = Options()
-        let inputs = InputDevices.inputs()
-        options.mic = InputDevices.selectedUID
-        let transcribe = Config.transcriptionEnabled()
-        let cloud = transcribe && Config.transcriptionEngine() == "xai"
-        var processing = cloud ? "Audio goes to xAI for transcription."
-            : transcribe ? "Audio is transcribed on this Mac." : "Transcription is off."
-        if transcribe && Config.summaryEnabled() {
-            let provider = Config.summaryProvider() == "xai" ? "xAI" : Config.summaryProvider().capitalized
-            processing += " \(provider) receives the transcript for a summary."
-        }
-        let prompt = Self(options: options, names: Array(RecentNames.list(from: root).prefix(20)),
-                          inputs: inputs, canSeparate: cloud, processing: processing)
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView],
-                            backing: .buffered, defer: false)
-        panel.titlebarAppearsTransparent = true
-        let view = NSHostingView(rootView: prompt)
-        panel.contentView = view
-        panel.setContentSize(view.fittingSize)
-        panel.center()
-        NSApp.activate(ignoringOtherApps: true)
-        defer { panel.orderOut(nil) }
-        return NSApp.runModal(for: panel) == .OK ? options : nil
-    }
 
     var body: some View {
         @Bindable var options = options
@@ -56,6 +146,7 @@ struct RecordingPrompt: View {
                     }.fixedSize().pointingHand()
                 }
             }
+            if let accessory { accessory }
             Picker("Microphone", selection: $options.mic) {
                 Text("System default").tag(nil as String?)
                 if let mic = options.mic, !inputs.contains(where: { $0.uid == mic }) {
@@ -63,6 +154,14 @@ struct RecordingPrompt: View {
                 }
                 ForEach(inputs, id: \.uid) { input in Text(input.name).tag(Optional(input.uid)) }
             }.pointingHand()
+            if !templates.isEmpty {
+                Picker("Summary", selection: $options.template) {
+                    if !templates.contains(where: { $0.id == defaultTemplate }) {
+                        Text("Default").tag(defaultTemplate)
+                    }
+                    ForEach(templates) { template in Text(template.name).tag(Optional(template.id)) }
+                }.pointingHand()
+            }
             if canSeparate {
                 Toggle("Google Meet — separate remote speakers", isOn: $options.meet)
                     .toggleStyle(.switch).controlSize(.small).pointingHand()
@@ -70,9 +169,10 @@ struct RecordingPrompt: View {
             Text("Quilla records your microphone and all Mac audio. Make sure everyone agrees before you start. \(processing)")
                 .foregroundStyle(Color.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             HStack {
+                Text("⌥⌘R skips this step").font(.system(size: 11)).foregroundStyle(Color.muted).lineLimit(1).fixedSize()
                 Spacer()
-                Button("Cancel") { NSApp.stopModal(withCode: .cancel) }.pointingHand().keyboardShortcut(.cancelAction)
-                Button("Start recording") { NSApp.stopModal(withCode: .OK) }
+                Button("Cancel", action: cancel).pointingHand().keyboardShortcut(.cancelAction)
+                Button("Start recording", action: start)
                     .buttonStyle(.borderedProminent).pointingHand().keyboardShortcut(.defaultAction)
             }.controlSize(.large)
         }

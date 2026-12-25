@@ -9,6 +9,7 @@ final class MenuBarController: NSObject {
     private let dictationLabel: NSMenuItem
     private let streamingLabel: NSMenuItem
     let toggleItem: NSMenuItem
+    private let nowItem = NSMenuItem(title: "Start recording now", action: #selector(MenuBarController.startNowClicked), keyEquivalent: "r")
     private let liveItem: NSMenuItem
     private let dismissMeetingItem: NSMenuItem
     private let resumeItem: NSMenuItem
@@ -37,6 +38,13 @@ final class MenuBarController: NSObject {
     private var recordDot: NSImage?
 
     var onToggle: (() -> Void)?
+    /// Starts without the confirmation panel.
+    var onStartNow: (() -> Void)?
+    /// Items other features contribute, rebuilt each time the menu opens and
+    /// shown as their own group above Settings.
+    var extraItems: () -> [NSMenuItem] = { [] }
+    private var extras = [NSMenuItem]()
+    private let extrasEnd = NSMenuItem.separator()
     var onShow: (() -> Void)?
     var onSettings: (() -> Void)?
     var onOpenFolder: (() -> Void)?
@@ -109,6 +117,9 @@ final class MenuBarController: NSObject {
 
         menu.addItem(withTitle: "Show Quilla", action: #selector(showClicked), keyEquivalent: "1").target = self
         menu.addItem(toggleItem)
+        nowItem.keyEquivalentModifierMask = [.command, .option]
+        nowItem.toolTip = "Skip the confirmation and use the microphone chosen last time"
+        menu.addItem(nowItem)
 
         resumeItem.isHidden = true
         menu.addItem(resumeItem)
@@ -136,6 +147,8 @@ final class MenuBarController: NSObject {
         menu.addItem(micItem)
 
         menu.addItem(.separator())
+        extrasEnd.isHidden = true
+        menu.addItem(extrasEnd)
 
         menu.addItem(withTitle: "Settings…", action: #selector(settingsClicked), keyEquivalent: ",").target = self
         let quit = NSMenuItem(
@@ -145,7 +158,7 @@ final class MenuBarController: NSObject {
         )
         menu.addItem(quit)
 
-        for item in [toggleItem, resumeItem, liveItem, dismissMeetingItem, openFolder, quit] {
+        for item in [toggleItem, nowItem, resumeItem, liveItem, dismissMeetingItem, openFolder, quit] {
             item.target = self
         }
 
@@ -199,8 +212,9 @@ final class MenuBarController: NSObject {
         self.recording = recording
         meetItem.isHidden = recording
         stateLabel.title = recording ? "● recording · \(elapsed ?? "0:00")" : "idle"
-        toggleItem.title = recording ? "Stop recording" : "Start recording"
+        toggleItem.title = recording ? "Stop recording" : "Start recording…"
         toggleItem.isEnabled = true
+        nowItem.isHidden = recording
         updateChrome()
     }
 
@@ -211,11 +225,13 @@ final class MenuBarController: NSObject {
         stateLabel.title = "starting…"
         toggleItem.title = "Starting recording…"
         toggleItem.isEnabled = false
+        nowItem.isHidden = true
     }
 
     func showUnavailable() {
         stateLabel.title = "Read-only · check recording permissions"
         toggleItem.isEnabled = false
+        nowItem.isHidden = true
         micItem.isHidden = true
         meetItem.isHidden = true
     }
@@ -254,7 +270,7 @@ final class MenuBarController: NSObject {
     func setMeetingHint(_ on: Bool) {
         // A disabled toggle means a start is in flight — keep its title.
         guard !recording, toggleItem.isEnabled else { return }
-        toggleItem.title = on ? "Start recording — meeting detected?" : "Start recording"
+        toggleItem.title = on ? "Start recording — meeting detected?" : "Start recording…"
     }
 
     /// Streaming connection state line while recording; nil hides it.
@@ -332,6 +348,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func toggleClicked() { onToggle?() }
+    @objc private func startNowClicked() { onStartNow?() }
     @objc private func showClicked() { onShow?() }
     @objc private func settingsClicked() { onSettings?() }
     @objc private func resumeClicked() { onResume?() }
@@ -392,6 +409,12 @@ extension MenuBarController: NSMenuDelegate {
                 return
             }
             rebuildMicMenu()
+            if let menu = statusItem.menu {
+                for item in extras { menu.removeItem(item) }
+                extras = extraItems()
+                for item in extras { menu.insertItem(item, at: menu.index(of: extrasEnd)) }
+                extrasEnd.isHidden = extras.isEmpty
+            }
             // The resume label embeds "(Nm ago)" — refresh it on every open.
             let label = resumeLabel()
             resumeItem.title = label ?? "Resume last meeting"
