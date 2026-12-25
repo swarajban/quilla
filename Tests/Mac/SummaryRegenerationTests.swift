@@ -152,7 +152,7 @@ struct SummaryRegenerationTests {
         defer { pinned.remove() }
         let plan = try pinned.plan(current: .anthropic)
         #expect(plan == .init(destination: .anthropic, model: "synthetic-model", pinned: true, consent: nil, replaces: false,
-                              revision: pinned.revision))
+                              revision: pinned.revision, notes: false))
         #expect(plan.confirmation == "Sends this meeting’s transcript to Anthropic (synthetic-model).")
         try pinned.write("## Summary\nOld.")
         #expect(try pinned.plan(current: .anthropic).confirmation
@@ -276,6 +276,33 @@ struct SummaryRegenerationTests {
         // The insights always describe the summary beside them, never an older one.
         let insights = try #require(MeetingInsights.read(in: meeting.dir))
         #expect(insights.gist == "Third." && insights.title == nil && insights.action_items.isEmpty)
+    }
+
+    @Test func yourNotesGoWithTheTranscriptAndThePlanSaysSo() async throws {
+        let meeting = try RecordedMeeting()
+        defer { meeting.remove() }
+        #expect(try !meeting.plan().notes)
+        let file = "# Harbor St pilot <!-- 0:05 -->\n- export = 3 hrs every Friday!! <!-- 0:10 -->\n\nfollow up w/ hardware\n"
+        try Data(file.utf8).write(to: meeting.dir.appendingPathComponent("notes.md"))
+        let plan = try meeting.plan()
+        #expect(plan.notes && plan.confirmation == "Sends this meeting’s transcript and your notes to xAI (synthetic-model).")
+
+        let provider = ScriptedProvider(reply: SummaryFixtures.customerReply)
+        let result = await meeting.run(plan, generate: { request in
+            try await Summarizer.summarize(request, using: provider)
+        })
+        #expect(result.written)
+        let call = try #require(await provider.calls.first)
+        #expect(call.system.contains(SummaryPrompt.notesRule))
+        #expect(call.user.contains("<my_notes>\n[0:05] # Harbor St pilot\n[0:10] - export = 3 hrs every Friday!!\n\nfollow up w/ hardware\n</my_notes>"))
+        #expect(!call.user.contains("<!--"))
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: meeting.dir.appendingPathComponent("summary.json"))) as? [String: Any]
+        #expect(stored?["notes"] as? Bool == true)
+        // The notes are read, never written.
+        #expect(meeting.text("notes.md") == file)
+
+        try Data(" \n\n".utf8).write(to: meeting.dir.appendingPathComponent("notes.md"))
+        #expect(try !meeting.plan().notes)
     }
 
     @Test func aFailedAttemptLeavesTheCurrentSummaryExactlyAsItWas() async throws {

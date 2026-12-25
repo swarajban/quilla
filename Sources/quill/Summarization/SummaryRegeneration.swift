@@ -41,10 +41,12 @@ enum SummaryRegeneration {
         let consent: MeetingPolicy.Ask?
         let replaces: Bool
         let revision: UUID?
+        /// Whether the person's own notes for this meeting go with it.
+        var notes = false
 
         /// One sentence to show before sending anything.
         var confirmation: String {
-            "Sends this meeting’s transcript to \(MeetingPolicy.name(destination.rawValue)) (\(model))."
+            "Sends this meeting’s transcript\(notes ? " and your notes" : "") to \(MeetingPolicy.name(destination.rawValue)) (\(model))."
                 + (replaces ? " The current summary is kept as summary.previous.md." : "")
         }
 
@@ -52,7 +54,7 @@ enum SummaryRegeneration {
         /// since it was made.
         func matches(_ other: Plan) -> Bool {
             destination == other.destination && model == other.model && pinned == other.pinned
-                && replaces == other.replaces && revision == other.revision
+                && replaces == other.replaces && revision == other.revision && notes == other.notes
         }
     }
 
@@ -82,7 +84,7 @@ enum SummaryRegeneration {
         }
         return Plan(destination: current, model: model(current), pinned: pinned, consent: consent,
                     replaces: FileManager.default.fileExists(atPath: dir.appendingPathComponent("summary.md").path),
-                    revision: meta.revision)
+                    revision: meta.revision, notes: MeetingNotes.read(in: dir) != nil)
     }
 
     /// Write a new summary under a plan the person was just shown. The plan
