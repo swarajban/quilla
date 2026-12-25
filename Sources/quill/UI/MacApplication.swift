@@ -206,7 +206,11 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
-        case #selector(find), #selector(reveal): return library.selected != nil
+        case #selector(find): return library.selected != nil
+        case #selector(copyContent):
+            return window?.isKeyWindow == true && (library.transcriptVisible
+                ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)
+        case #selector(reveal): return library.selected != nil
         case #selector(showSummary), #selector(showTranscript):
             let transcript = item.action == #selector(showTranscript)
             item.state = library.selected != nil && library.transcriptVisible == transcript ? .on : .off
@@ -220,9 +224,6 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             // ⌘⌫ belongs to whatever text is being typed, in this window or any other (Settings, the start panel).
             let typing = NSApp.keyWindow?.firstResponder is NSText || window?.firstResponder is NSText
             return !typing && past.map { library.trashBlocker($0) == nil } ?? false
-        case #selector(copyContent):
-            return window?.isKeyWindow == true && (library.transcriptVisible
-                ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)
         default: return true
         }
     }
