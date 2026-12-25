@@ -644,8 +644,9 @@ final class AppController {
         prompt.show(
             app: app,
             record: { [weak self] in
-                self?.prompt.close()
-                self?.startNow()
+                guard let self, self.isIdle, NSApp.modalWindow == nil else { return }
+                self.prompt.close()
+                self.startNow()
             },
             notNow: { [weak self] in self?.dismissMeetingAsk() },
             never: { [weak self] in
