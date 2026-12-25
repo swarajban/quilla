@@ -2,7 +2,7 @@ import { matchingWords, opensTranscript, prefixes, resultPreview, transcriptMatc
 import { renderTranscript } from "./transcript.js";
 import { setupFilters } from "./filters.js";
 import { setupMeetingActions } from "./meeting-actions.js";
-import { renderDetails } from "./meeting-details.js";
+import { attribution, renderDetails } from "./meeting-details.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -16,6 +16,8 @@ let openFirst = false;
 let filters = {};
 let searchAvailableAt = 0;
 let disposeTranscript;
+let actionView = false;
+let lastMeeting, actionIndex;
 
 async function post(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -46,6 +48,7 @@ function duration(ms) {
 }
 
 function highlight(node, preferred) {
+  if (actionView) return;
   const terms = prefixes(input.value);
   if (!terms.length) return;
   const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
@@ -74,8 +77,7 @@ function highlight(node, preferred) {
   }
 }
 
-function addRow(item) {
-  const started = new Date(item.startedAt);
+function addDay(started) {
   const day = date.format(started);
   if (day !== lastDay) {
     const yesterday = new Date();
@@ -87,6 +89,32 @@ function addRow(item) {
     results.append(element("h2", label));
     lastDay = day;
   }
+}
+
+function addAction(action) {
+  const { meeting } = action;
+  if (lastMeeting !== meeting.id) {
+    const started = new Date(meeting.startedAt);
+    addDay(started);
+    const heading = element("h3", meeting.title);
+    const clock = element("time", time.format(started));
+    clock.dateTime = meeting.startedAt;
+    heading.append(" · ", clock);
+    results.append(heading);
+    lastMeeting = meeting.id;
+    actionIndex = 0;
+  }
+  const link = element("a", action.text);
+  link.className = "action-link";
+  link.href = `#${meeting.id}/action/${actionIndex++}`;
+  const details = attribution(action);
+  if (details) link.append(element("small", details));
+  results.append(link);
+}
+
+function addRow(item) {
+  const started = new Date(item.startedAt);
+  addDay(started);
   const link = document.createElement("a");
   link.href = `#${item.id}`;
   link.append(element("strong", item.title));
@@ -103,7 +131,7 @@ async function list(offset = 0) {
   const controller = listing = new AbortController();
   $("#more").hidden = true;
   $("#retry-list").hidden = true;
-  $("#status").textContent = "Loading meetings…";
+  $("#status").textContent = actionView ? "Loading action items…" : "Loading meetings…";
   results.ariaBusy = "true";
   if (searchAvailableAt > Date.now()) {
     $("#status").textContent = "Waiting for the library…";
@@ -112,23 +140,29 @@ async function list(offset = 0) {
     return;
   }
   try {
-    const page = await load("list", { query: input.value, offset, ...filters }, controller.signal);
+    const page = actionView
+      ? await load("actions", { offset, ...filters }, controller.signal)
+      : await load("list", { query: input.value, offset, ...filters }, controller.signal);
     if (controller.signal.aborted) return;
     results.ariaBusy = "false";
     if (!offset) {
       results.replaceChildren();
       lastDay = null;
+      lastMeeting = null;
       $("nav").scrollTop = 0;
     }
     const previousCount = results.querySelectorAll("a").length;
-    page.meetings.forEach(addRow);
+    const rows = actionView ? page.actionItems : page.meetings;
+    rows.forEach(actionView ? addAction : addRow);
     nextOffset = page.nextOffset;
     $("#more").hidden = nextOffset === null;
     $("#status").textContent = "";
-    const count = previousCount + page.meetings.length;
-    $("#result-count").textContent = count ? `${count} ${count === 1 ? "meeting" : "meetings"} shown${nextOffset === null ? "" : ". More available."}` : "";
+    const count = previousCount + rows.length;
+    const noun = actionView ? "action item" : "meeting";
+    $("#result-count").textContent = count ? `${count} ${noun}${count === 1 ? "" : "s"} shown${nextOffset === null ? "" : ". More available."}` : "";
     if (!results.childElementCount) {
       $("#status").textContent = Object.keys(filters).length ? "No matches. Try clearing filters."
+        : actionView ? "No synced action items yet. This view only shows items uploaded with a meeting, not tasks mentioned in notes or transcripts."
         : input.value.trim() ? "No matches. Try another word."
         : "No meetings yet. Upload a meeting from your Mac or iPhone to see it here.";
     }
@@ -150,7 +184,7 @@ async function list(offset = 0) {
       searchAvailableAt = Date.now() + Math.min(60, Math.max(1, seconds)) * 1000;
       $("#status").textContent = "Library busy. Try again shortly.";
     } else {
-      $("#status").textContent = "Can’t load meetings.";
+      $("#status").textContent = actionView ? "Can’t load action items." : "Can’t load meetings.";
     }
     $("#retry-list").hidden = false;
     $("#retry-list").onclick = () => list(offset);
@@ -211,26 +245,45 @@ function clearTranscript() {
 }
 
 function markSelection() {
-  const id = location.hash.slice(1).split("/")[0] || (wide.matches && results.querySelector("a")?.hash.slice(1));
-  results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
-  return id;
+  const hash = location.hash || (wide.matches && results.querySelector("a")?.hash) || "";
+  const active = actionView ? hash : hash.split("/")[0];
+  results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === active));
+  return hash;
+}
+
+function selectAction(index) {
+  $("#meeting-details .selected-action")?.classList.remove("selected-action");
+  const selected = $(`#meeting-details li[data-action="${index}"]`);
+  if (!selected) return notify("Linked action item not found");
+  selected.closest("details").open = true;
+  selected.classList.add("selected-action");
+  const { top, bottom } = selected.getBoundingClientRect();
+  if (top < $(".reader-tools").getBoundingClientRect().bottom || bottom > reader.clientHeight - 30) {
+    selected.scrollIntoView({ block: "center" });
+  }
 }
 
 async function select() {
-  clearTranscript();
   actions.close();
   reading?.abort();
   const controller = reading = new AbortController();
-  const [selected, kind, line, timecode] = location.hash.slice(1).split("/");
-  document.body.classList.toggle("reading", !!selected);
-  const id = markSelection();
+  const [id, kind, line, timecode] = markSelection().slice(1).split("/");
+  document.body.classList.toggle("reading", !!location.hash);
+  $("#no-actions").hidden = !!id || !actionView || results.childElementCount > 0
+    || Object.keys(filters).length > 0 || results.ariaBusy === "true" || !$("#retry-list").hidden;
+  const action = kind === "action" && /^\d{1,3}$/.test(line);
+  if (action && current?.id === id && !$("article").hidden) {
+    selectAction(line);
+    return;
+  }
+  clearTranscript();
   $("article").hidden = true;
   $("#retry-read").hidden = true;
   $("#notice").textContent = id ? "Opening meeting…" : "";
   reader.ariaBusy = String(!!id);
   reader.scrollTop = 0;
   if (!id) return;
-  if (selected && (!wide.matches || document.activeElement === input)) reader.focus({ preventScroll: true });
+  if (location.hash && (!wide.matches || document.activeElement === input)) reader.focus({ preventScroll: true });
   try {
     const item = await load("read", { id }, controller.signal);
     if (controller.signal.aborted) return;
@@ -251,9 +304,10 @@ async function select() {
     $("#notice").textContent = "";
     $("article").hidden = false;
     const target = kind === "turn" && /^\d{1,8}$/.test(line) ? { line: Number(line), time: timecode } : null;
-    const terms = prefixes(input.value);
+    const terms = actionView ? [] : prefixes(input.value);
     const match = transcriptMatch(current, terms) ?? null;
     switchView(!!target || opensTranscript(current, terms, match), { target, match });
+    if (action) selectAction(line);
   } catch (error) {
     if (controller.signal.aborted) return;
     $("#notice").textContent = error.status === 404 ? "This meeting is no longer in your library."
@@ -272,7 +326,7 @@ function refresh(delay) {
   results.replaceChildren();
   results.ariaBusy = "true";
   reader.ariaBusy = "false";
-  for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, article")) node.hidden = true;
+  for (const node of document.querySelectorAll("#more, #retry-list, #retry-read, #no-actions, article")) node.hidden = true;
   $("#notice").textContent = "";
   $("#status").textContent = "Searching…";
   $("#result-count").textContent = "";
@@ -282,6 +336,28 @@ function refresh(delay) {
   searchTimer = setTimeout(() => list(), delay);
 }
 input.addEventListener("input", () => refresh(180));
+function setView(enabled) {
+  actionView = enabled;
+  $("#meetings-view").setAttribute("aria-pressed", !enabled);
+  $("#actions-view").setAttribute("aria-pressed", enabled);
+  $(".search").hidden = enabled;
+  $("#actions-help").hidden = !enabled;
+  const label = enabled ? "Action items" : "Meetings";
+  $("nav").setAttribute("aria-label", label);
+  $(".back span").textContent = label;
+  $("#filter-title").textContent = enabled ? "Filter action items" : "Filter meetings";
+}
+function showActions(enabled) {
+  if (actionView === enabled) return;
+  setView(enabled);
+  refresh(0);
+}
+$("#meetings-view").onclick = () => showActions(false);
+$("#actions-view").onclick = () => showActions(true);
+$("#no-actions button").onclick = () => {
+  showActions(false);
+  input.focus();
+};
 setupFilters(value => {
   filters = value;
   refresh(0);
@@ -324,22 +400,24 @@ window.addEventListener("keydown", event => {
     else openFirst = true;
     return;
   }
-  if (["ArrowDown", "ArrowUp"].includes(event.key) && (event.target === input || results.contains(event.target))) {
+  const origin = actionView ? $("#actions-view") : input;
+  if (["ArrowDown", "ArrowUp"].includes(event.key) && (event.target === origin || results.contains(event.target))) {
     const links = [...results.querySelectorAll("a")];
     const index = links.indexOf(event.target);
     if (index === -1 && event.key === "ArrowUp") return;
     event.preventDefault();
-    if (!index && event.key === "ArrowUp") input.focus();
+    if (!index && event.key === "ArrowUp") origin.focus();
     else links[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
     return;
   }
   if (event.key === "Escape" && reader.contains(event.target)) {
-    if (wide.matches) (results.querySelector('[aria-current="true"]') ?? input).focus();
+    if (wide.matches) (results.querySelector('[aria-current="true"]') ?? origin).focus();
     else location.hash = "";
     return;
   }
   if (event.key !== "/" || event.target === input) return;
   event.preventDefault();
+  showActions(false);
   if (!wide.matches) {
     location.hash = "";
     document.body.classList.remove("reading");
@@ -349,7 +427,9 @@ window.addEventListener("keydown", event => {
 window.addEventListener("hashchange", () => {
   const previous = results.querySelector('[aria-current="true"]');
   select();
-  if (!location.hash && !wide.matches && document.activeElement !== input) (previous ?? input).focus();
+  if (!location.hash && !wide.matches && document.activeElement !== input) {
+    (previous ?? (actionView ? $("#actions-view") : input)).focus();
+  }
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 function setLibraryRole() {
@@ -360,5 +440,6 @@ wide.addEventListener("change", () => {
   if (!location.hash) select();
 });
 setLibraryRole();
+if (location.hash.split("/")[1] === "action") setView(true);
 if (location.hash) select();
 list();
