@@ -2,6 +2,20 @@ import XCTest
 
 final class LibrarySetupTests: XCTestCase {
     @MainActor
+    func testShortcutRequiresForegroundConfirmation() {
+        let app = XCUIApplication()
+        app.launchEnvironment["QUILLA_RENDER"] = "shortcut"
+        app.launch()
+        let prompt = app.alerts["Record this meeting?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 15))
+        XCTAssertTrue(prompt.buttons["Start recording"].exists)
+        prompt.buttons["Cancel"].tap()
+        XCTAssertFalse(prompt.exists)
+        XCTAssertFalse(app.buttons["Stop recording"].exists)
+        app.terminate()
+    }
+
+    @MainActor
     func testReadSavedMeetingFromLibrary() {
         let app = XCUIApplication()
         app.launchEnvironment["QUILLA_RENDER"] = "library"

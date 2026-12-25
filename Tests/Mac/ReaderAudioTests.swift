@@ -236,6 +236,26 @@ private let twoLegLengths = ["mic.caf": 60.0, "system.caf": 60.5, "mic.r1.caf": 
     #expect(finding < .seconds(2) && colouring < .seconds(1) && locating < .seconds(2))
 }
 
+@MainActor @Test func playbackKeyboardRequestSurvivesMountButNotRemountOrMeetingChange() async {
+    let deck = await Deck([("mic.caf", "me", 0)], lengths: ["mic.caf": 40])
+    let player = deck.player
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 5)
+    #expect(player.takeKeyboardRequest())
+    #expect(!player.takeKeyboardRequest())
+    player.reveal(turn: 1, at: 8_000, in: deck.dir)
+    #expect(!player.takeKeyboardRequest())
+    player.play(from: 12)
+    player.skip(10)
+    #expect(player.takeKeyboardRequest())
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 3)
+    await player.load(deck.dir.appendingPathComponent("other"))
+    #expect(!player.takeKeyboardRequest())
+    player.seek(to: 5)
+    #expect(player.takeKeyboardRequest())
+}
+
 @MainActor @Test func revealMarksATurnWhetherOrNotTheMeetingHasOpened() async {
     let segments: [Transcript.Segment] = (0..<20).map {
         .init(speaker: $0.isMultiple(of: 2) ? "me" : "them", start_ms: $0 * 2000, end_ms: $0 * 2000 + 1500, text: "turn")

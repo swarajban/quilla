@@ -1,28 +1,41 @@
 # Quilla for Mac
 
-Open Quilla to find a meeting, read its summary or search by speaker and
-phrase. The window reads existing recording folders on your Mac. No import,
-login, cloud reader or extra index. The feather in the menu bar controls the
-same recorder even with the window closed.
+Quilla records your microphone and Mac audio separately. Take notes during
+a call, then search the transcript, play back a moment or ask a question
+about what was said. The feather in the menu bar controls the recorder
+even when the window is closed.
 
-Record your microphone and all Mac audio as separate tracks. Transcription
-and summaries use cloud providers by default; see [Config](#config) before
-recording. Reading local meetings requires no key. The existing background
-queue, optional sync and notes mirror still run as configured.
+**Before recording:** get everyone’s consent. System audio includes sounds
+from other apps, not just Meet, Zoom or Teams. Reading local meetings needs
+no account or API key. Cloud transcription and summaries send data to the
+providers you select; library sync is a separate opt-in.
 
-**Push-to-talk dictation (the Whispr Flow half).** Hold **right option**
-anywhere on the Mac, speak, release — the transcript pastes itself
-wherever your cursor is. See [Dictation](#dictation).
+[First meeting](#first-meeting) · [Keyboard shortcuts and playback](#how-to-use) ·
+[Ask](#ask) · [Settings](#settings-on-mac) · [Local installation](#install) ·
+[iPhone](ios/README.md) · [Architecture and checks](ARCHITECTURE.md)
 
 Forked from [digimata/quill](https://github.com/digimata/quill). The single
 Swift executable remains `quill`.
 
-**Engines:** transcription uses **xAI** speech-to-text by default — the true,
-full experience. A local on-device engine (`parakeet`) is available as a
-fallback for fully-offline/liveless use, but it's English-only and strictly a
-fallback. Summaries are written by **xAI (Grok)** or **Anthropic (Claude)** —
-pick the provider and its model in `~/.config/quill/config.json`. Cloud
-providers only ever see the audio and text you upload.
+## First meeting
+
+1. In setup, choose where to keep recordings. To read existing meetings,
+   select their parent folder. Quilla indexes the files locally; opening a
+   folder does not enroll its meetings in sync or send them for processing.
+2. Choose how to process **new** meetings. Use **Don’t transcribe** for a first
+   sound check. For transcripts, xAI supports live speech; Parakeet runs
+   locally in English after its model is downloaded. Summaries use xAI or
+   Anthropic. For local processing, choose Parakeet and **No summaries**,
+   leave sync off and don’t enable external hooks or assistants.
+3. Allow microphone and system audio access. Check **Settings → Diagnostics**
+   if recording is unavailable. Press **⌘R**, check the microphone and
+   processing choices, then start. Stop after a short sample and play it
+   back to check both your voice and the Mac audio before relying on it.
+
+Moving from a local build to the sandboxed app? Quit the old recorder first.
+Use **Choose Settings File…** in setup to review what can be imported.
+Choose the recordings folder separately; importing preferences does not
+move recordings or transfer macOS permissions.
 
 ## Settings on Mac
 
@@ -67,12 +80,14 @@ download a model, run a hook or move meetings.
 - **Library Sync** — set an HTTPS destination and a distinct device token.
   To change destinations, replace the token or disable sync and clear it.
   Remove any `QUILL_LIBRARY_TOKEN` override first. See [sync](docs/mac-library-sync.md).
-- **Advanced** — configure right-Option dictation (restart required) and a
+- **Diagnostics** and **About** — check access and storage, or find the
+  installed version when reporting a problem.
+- **Advanced** — configure right-Option [dictation](#dictation) (restart required) and a
   trusted `on_stop` shell command. Don't put credentials in shell commands.
   macOS grants permissions in System Settings, not in Quilla.
 
 Sandboxed builds use a separate container and app-private Keychain. They
-don't migrate credentials or history. Use **Choose…** to grant access to
+don't automatically migrate credentials or history. Use **Choose…** to grant access to
 recordings and notes folders, then restart. App-scoped bookmarks retain
 access; choose again if access expires. Global dictation, shell commands
 and the CLI login agent aren't supported in this build.
@@ -249,29 +264,50 @@ transcription speed.
 
 ## How to use
 
-1. Open Quilla or run `quill`. **⌘K** searches titles, dates, summaries and
-   transcripts. Return opens the first result. **⌘F** finds words or speakers in
-   the selected transcript. Select text to copy, or use **Copy** for the full
-   tab. **⌘W** closes the window, not the recording. **⌘1** brings it back.
-   **⌘Q** stops recording and quits. Starting a second copy reopens the
-   existing one; quit before switching `--out` directories.
-2. **Choose Record meeting (⌘R)** or **Start recording** under the feather. A small dialog
-   offers an optional name (with your previously used names as suggestions —
-   handy for recurring meetings); it lands in the session folder name.
-   First use prompts for microphone and System Audio Recording permissions.
-   Follow the live transcript in the window when streaming is enabled. The
-   feather turns red and its menu shows elapsed time.
-   If you forget: when another app (Zoom, Meet in a browser, Teams…) holds
-   the mic for 30s while quill is idle, the feather blinks a red record dot
-   (and the menu item reads "Start recording — meeting detected?") until you
-   start recording, the mic releases, or two minutes pass. No calendar
-   access needed (quill watches CoreAudio's process-input list). Disable
-   with `"meeting_detect": false`. Note: some apps release the mic while
-   you're muted — if you join muted, the blink starts when you first unmute.
-3. **Click Stop recording** when the meeting ends. Transcription starts
-   automatically — a **"…" badge** appears next to the feather while the
-   transcript and summary generate (the menu shows progress detail), then
-   disappears; a notification fires when the transcript is ready.
+| To… | Use |
+|---|---|
+| Open a meeting or run a command | **⌘K** for the palette; **⇧⌘F** to search the library |
+| Find a phrase or speaker in a transcript | **⌘F** |
+| Start or stop | **⌘R**; **⌥⌘R** starts immediately without the setup panel |
+| Pin or unpin the selected meeting | **⇧⌘P** |
+| Skip ten seconds during playback | **⌥⌘←** or **⌥⌘→** |
+| Copy the summary or transcript | **⇧⌘C**; use **Export** to save Markdown or PDF, or share |
+| Reveal the meeting folder | **⇧⌘R** |
+| Close or reopen the window without stopping | **⌘W** / **⌘1** |
+
+**During a call.** Choose a name and microphone in the start panel. Use
+[separate Meet speakers](#google-meet-speakers-mac-opt-in-per-call) only for
+a Google Meet call. Type in the notepad as you listen; Quilla saves your
+notes separately from its generated summary. With live transcription on,
+use **Follow live** to return to the latest words. Stop from the window or
+the feather menu. **⌘Q** stops the recording and quits.
+
+**If you forget to start.** Meeting detection watches for another app using
+the mic for 30 seconds. It offers to record, never starts by itself, and
+doesn’t need your calendar. If you join muted, the app may not take the mic
+until you unmute. The feather menu offers **Show Meeting Prompt** and an
+optional **Global Shortcut** to control recording from another app.
+
+**After a call.** Open the meeting to read the summary or transcript.
+Use the playback bar to scrub or change speed; playback waits during
+recording. Rename the meeting by its title and press Return. The folder
+keeps its name. Clear the title to go back to the automatic one.
+
+### Ask
+
+Open **Ask** in the reader. **This meeting** uses that meeting’s transcript,
+summary and notes. **All meetings** searches locally and sends matching
+excerpts, not the entire library. Check the provider and model shown before
+you submit. Ask uses the configured summary provider and respects each
+meeting’s saved policy. Including older meetings without a saved policy
+requires permission for that provider. Follow citations back to the source
+before acting on an answer.
+
+**Clear Conversation** clears the local thread, not data already sent to a
+provider. Connecting a separate assistant is optional: see the
+[read-only local MCP guide](docs/local-mcp.md) for the unsandboxed build.
+
+### Meeting files
 
 Each session lands in `~/Recordings/` under a 24-hour timestamp folder, with
 your name appended when given — `2026-08-06-1430-team-sync` (shown here at
@@ -283,6 +319,10 @@ your name appended when given — `2026-08-06-1430-team-sync` (shown here at
 | `system.caf` | everything the Mac played — the other side of the call |
 | `capture.json` | local marker for a new or resumed recording, removed after a clean stop |
 | `meta.json` | start/end timestamps, duration, per-track start offsets |
+| `user.json` | your title and pin; a custom title takes precedence over calendar context, AI title and folder/time |
+| `context.json` | calendar context, when attached |
+| `notes.md` | your own notes, with time markers for lines started during recording |
+| `chat.json` | saved Ask conversation for this meeting, separate from library-wide questions |
 | `transcript.json` | canonical transcript — engine provenance + timed, speaker-tagged segments |
 | `transcript.md` | the same transcript rendered for reading |
 | `summary.json` | LLM meeting summary — provider provenance + the summary text |
@@ -368,9 +408,11 @@ summary, and notes appear seconds after you stop, not minutes.
   example, after quitting during stop) also falls back to batch from its CAF.
 - Set `"transcription": { "streaming": false }` to disable.
 
-Idle watchdog (streaming sessions): after 15s of silence on both tracks the
-menu-bar icon blinks; at 5 minutes the meeting auto-stops rather than holding
-an open connection. A stopped meeting stays **resumable** for 30 minutes —
+Streaming sessions show a quiet hint after 15 seconds of silence. After
+four minutes, Quilla can start a one-minute countdown. Choose **Keep Recording**
+to prevent a silence stop for this recording. Silence alone won’t stop capture
+while a meeting app still holds the mic. Sleep doesn’t count toward the timer.
+A stopped meeting stays **resumable** for 30 minutes —
 "Resume last meeting" in the menu appends new tracks to the same folder, and
 the transcript/summary are rebuilt over the whole timeline.
 

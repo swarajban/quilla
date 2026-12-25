@@ -89,6 +89,11 @@ final class MacRecordingChecks {
 
     private func exercise() async throws {
         let library = controller.library
+        try await waitFor("Library work did not settle") { !library.busy("probe") }
+        let hold = ActiveCaptures.begin(library.root.appendingPathComponent("probe", isDirectory: true))
+        precondition(library.busy("probe") && !library.busy("other"))
+        hold.end()
+        precondition(!library.busy("probe"))
         for route in Route.allCases {
             delegate.showLibrary()
             try await waitFor("Library not ready") {
