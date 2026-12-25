@@ -9,7 +9,7 @@ import SQLite3
 /// meeting folder is ever written. A meeting is indexed again when the size
 /// or modification time of one of its documents changes.
 actor LibraryIndex {
-    static let schema: Int32 = 1
+    static let schema: Int32 = 2
     private static let span = Int64(LibraryPassage.Kind.span)
     private static let documents = ["meta.json", "transcript.json", "summary.md", "summary.json", "notes.md",
                                     MeetingSidecar.user, MeetingSidecar.context, MeetingSidecar.insights]
@@ -48,7 +48,7 @@ actor LibraryIndex {
                 try database.run("DROP TABLE IF EXISTS passage")
                 try database.run("""
                     CREATE TABLE meeting(id INTEGER PRIMARY KEY, folder TEXT NOT NULL UNIQUE, stamp TEXT NOT NULL,
-                        preview TEXT NOT NULL)
+                        preview TEXT NOT NULL, actions TEXT NOT NULL)
                     """)
                 try database.run("""
                     CREATE VIRTUAL TABLE passage USING fts5(text, segment UNINDEXED, start_ms UNINDEXED,
@@ -104,6 +104,7 @@ actor LibraryIndex {
         let folder: String
         let stamp: String
         let preview: String
+        let actions: [ActionItem]
         let passages: [LibraryPassage]
     }
 
@@ -128,6 +129,7 @@ actor LibraryIndex {
                 notes = Self.notes(in: meeting.id)
             }
             batch.append(Entry(folder: folder, stamp: stamp, preview: LibraryPassage.preview(document.summary),
+                               actions: local ? ActionItem.read(in: meeting.id, summary: document.summary) : [],
                                passages: LibraryPassage.passages(title: meeting.title, started: meeting.started,
                                                                  folder: folder, document: document, notes: notes)))
             if batch.count == 20 {
@@ -189,8 +191,9 @@ actor LibraryIndex {
             let clear = try database.prepare("DELETE FROM passage WHERE rowid >= ? AND rowid < ?")
             let forget = try database.prepare("DELETE FROM meeting WHERE id = ?")
             let remember = try database.prepare("""
-                INSERT INTO meeting(folder, stamp, preview) VALUES(?, ?, ?)
-                ON CONFLICT(folder) DO UPDATE SET stamp = excluded.stamp, preview = excluded.preview RETURNING id
+                INSERT INTO meeting(folder, stamp, preview, actions) VALUES(?, ?, ?, ?)
+                ON CONFLICT(folder) DO UPDATE SET stamp = excluded.stamp, preview = excluded.preview,
+                    actions = excluded.actions RETURNING id
                 """)
             let add = try database.prepare("INSERT INTO passage(rowid, text, segment, start_ms) VALUES(?, ?, ?, ?)")
             for folder in gone {
@@ -203,7 +206,8 @@ actor LibraryIndex {
                 _ = try forget.step()
             }
             for entry in entries {
-                try remember.bind(entry.folder, entry.stamp, entry.preview)
+                let actions = entry.actions.isEmpty ? "" : String(decoding: try JSONEncoder().encode(entry.actions), as: UTF8.self)
+                try remember.bind(entry.folder, entry.stamp, entry.preview, actions)
                 guard try remember.step() else { continue }
                 let id = remember.integer(0)
                 _ = try remember.step()
@@ -237,6 +241,22 @@ actor LibraryIndex {
         var result = [String: String]()
         let rows = try database.prepare("SELECT folder, preview FROM meeting WHERE preview != ''")
         while try rows.step() { result[rows.text(0)] = rows.text(1) }
+        return result
+    }
+
+    /// Every meeting's action items as its summary recorded them, by folder name. Ticks are not kept here.
+    func actions() throws -> [String: [ActionItem]] {
+        var result = [String: [ActionItem]]()
+        let rows = try database.prepare("SELECT folder, actions FROM meeting WHERE actions != ''")
+        while try rows.step() {
+            let folder = rows.text(0)
+            guard let items = try? JSONDecoder().decode([ActionItem].self, from: Data(rows.text(1).utf8)) else { continue }
+            result[folder] = items.map { item in
+                var item = item
+                item.folder = folder
+                return item
+            }
+        }
         return result
     }
 

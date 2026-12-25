@@ -11,6 +11,8 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
     /// that showing, sorting and matching thousands of titles never re-derives one.
     var named: MeetingTitle.Resolved?
     var pinned = false
+    /// Action items the user ticked off, by `ActionItem.key`.
+    var done: Set<String> = []
 
     var interrupted: Bool { capture != .clear }
 
@@ -67,6 +69,7 @@ struct LocalMeeting: Identifiable, Equatable, Sendable {
             let user = MeetingUserData.read(in: dir)
             meeting.named = MeetingTitle.resolve(in: dir, started: meeting.started, user: user)
             meeting.pinned = user.pinned
+            meeting.done = user.done
             result.append(meeting)
         }
         return result.sorted {
@@ -183,6 +186,12 @@ final class MeetingLibrary {
     var renaming: URL?
     /// The meeting waiting for the user to confirm moving it to the Trash.
     var trashing: LocalMeeting?
+    /// What people agreed to do, across every listed meeting, newest meeting first, once the index has
+    /// read the summaries. `done` reflects the user's ticks.
+    private(set) var actionItems: [ActionItem] = []
+    /// The right-hand side shows the action items instead of one meeting.
+    var showingActions = false
+    @ObservationIgnored private var recorded: [String: [ActionItem]] = [:]
     /// Folders that hold audio but never got their details, so they are not listed: a recording that was
     /// cut off before its first clean stop, or one left by an older version. Found after each listing.
     private(set) var unlisted: [MeetingRecovery.Candidate] = []
@@ -312,6 +321,7 @@ final class MeetingLibrary {
                 unreadable = false
                 reposition()
                 regroup()
+                tally()
                 reindex()
                 lookForUnlisted()
                 let restored = restoring.flatMap { positions[$0] }.map { meetings[$0].id }
@@ -334,6 +344,7 @@ final class MeetingLibrary {
     }
 
     func select(_ dir: URL?, fromSearch: Bool = false) {
+        if dir != nil { showingActions = false }
         openWhenReady = false
         copied = false
         focusFind = false
@@ -378,12 +389,17 @@ final class MeetingLibrary {
             if recording, var meeting = live?.meeting {
                 // The meeting being recorded is not in the list, but it can be renamed all the same.
                 meeting.pinned = user.pinned
+                meeting.done = user.done
                 meeting.named = MeetingTitle.resolve(in: dir, started: meeting.started, user: user)
                 live?.meeting = meeting
                 return
             }
             guard let index = positions[dir.lastPathComponent], meetings.indices.contains(index) else { return }
             let before = meetings[index].title
+            if meetings[index].done != user.done {
+                meetings[index].done = user.done
+                tally()
+            }
             meetings[index].pinned = user.pinned
             meetings[index].named = MeetingTitle.resolve(in: dir, started: meetings[index].started, user: user)
             if let row = ranked?.firstIndex(where: { $0.id == dir }) { ranked?[row] = meetings[index] }
@@ -397,6 +413,37 @@ final class MeetingLibrary {
         } catch {
             failure = "Couldn’t save that change. Check access to your recordings folder."
         }
+    }
+
+    /// The listed meeting in this folder of the recordings folder, if there is one.
+    func meeting(inFolder folder: String) -> LocalMeeting? {
+        positions[folder].flatMap { meetings.indices.contains($0) ? meetings[$0] : nil }
+    }
+
+    /// Tick an action item off, or put it back. Remembered in that meeting's user.json; the summary is not edited.
+    func setDone(_ item: ActionItem, _ done: Bool) {
+        change(root.appendingPathComponent(item.folder, isDirectory: true)) {
+            if done { $0.done.insert(item.key) } else { $0.done.remove(item.key) }
+        }
+    }
+
+    /// Put the recorded action items of the listed meetings in list order, with the user's ticks.
+    private func tally() {
+        guard !recorded.isEmpty else {
+            if !actionItems.isEmpty { actionItems = [] }
+            return
+        }
+        var all = [ActionItem]()
+        for meeting in meetings {
+            guard let items = recorded[meeting.id.lastPathComponent] else { continue }
+            all += items.map { item in
+                var item = item
+                item.done = item.done || meeting.done.contains(item.key)
+                return item
+            }
+        }
+        if all != actionItems { actionItems = all }
+        if all.isEmpty { showingActions = false }
     }
 
     /// Why this meeting cannot go to the Trash right now, or nil when it can.
@@ -507,6 +554,7 @@ final class MeetingLibrary {
         let position = listed.firstIndex { $0.id == dir }
         meetings.remove(at: index)
         reposition()
+        tally()
         ranked?.removeAll { $0.id == dir }
         hits[dir] = nil
         matches[dir] = nil
@@ -575,6 +623,10 @@ final class MeetingLibrary {
                 }
             }
             if changed || previews.isEmpty, let lines = try? await index.previews(), lines != previews { previews = lines }
+            if changed || recorded.isEmpty, let items = try? await index.actions(), items != recorded {
+                recorded = items
+                tally()
+            }
             indexing -= 1
         }
     }

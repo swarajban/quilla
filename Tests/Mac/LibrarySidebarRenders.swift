@@ -22,7 +22,9 @@ import Testing
     try summary.write(to: cinema.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
     let signage = try meeting("Wayfinding and signage", 3, 22, notes: "Agreed the brass arrows stay; the projector room gets a new door sign.")
     _ = try meeting("", 6, 48, meet: true, notes: "Walked through the lighting rig and the projector mount for the east wall.")
-    _ = try meeting("Weekly studio sync", 22, 45, notes: "Three poster directions reviewed. Lee will tighten the second one.")
+    let weekly = try meeting("Weekly studio sync", 22, 45, notes: "Three poster directions reviewed. Lee will tighten the second one.")
+    try Data(#"{"action_items":[{"text":"Send the print quote to the studio","owner":"You","mine":true,"due":"Friday"},{"text":"Tighten the second poster direction","owner":"Lee"}]}"#.utf8)
+        .write(to: weekly.appendingPathComponent(MeetingSidecar.insights))
     let walkthrough = try meeting("Exhibition walkthrough", 27, 58, meet: true)
     _ = try meeting("Poster series critique", 24 * 3, 36, notes: "The serif option reads best from across the courtyard.")
     _ = try meeting("Field notes waterfront", 24 * 5, 28)
@@ -120,6 +122,15 @@ import Testing
     library.rename(signage, to: "Signage sign-off")
     library.renaming = nil
     #expect(library.selected?.title == "Signage sign-off")
+
+    try await settle { library.actionItems.count == 5 }
+    library.setDone(library.actionItems[1], true)
+    library.showingActions = true
+    #expect(library.actionItems.map(\.done) == [false, true, false, false, false] && library.actionItems[3].mine)
+    try await render("actions")
+    library.setDone(library.actionItems[1], false)
+    library.select(cinema)
+    #expect(!library.showingActions && MeetingSidecar.missing(MeetingSidecar.user, in: cinema))
 
     palette.open()
     #expect(palette.items.count == 9)

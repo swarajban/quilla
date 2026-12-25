@@ -155,7 +155,25 @@ struct LibraryView: View {
                         empty
                     }
                 }
+                .accessibilityHidden(library.showingActions)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    // The action items take the reader's place without unseating it, so its scroll position
+                    // and find are as they were on the way back.
+                    if library.showingActions {
+                        VStack(spacing: 0) {
+                            if let message = library.failure {
+                                HStack {
+                                    Image(systemName: "exclamationmark.triangle")
+                                    Text(message)
+                                    Spacer()
+                                    Button("Dismiss") { library.failure = nil }.pointingHand()
+                                }.padding().background(Color.rust.opacity(0.1))
+                            }
+                            ActionItemsView(library: library)
+                        }.background(Color.paper)
+                    }
+                }
                 .background(Color.paper.ignoresSafeArea())
             }
         }
@@ -215,6 +233,7 @@ private struct Sidebar: View {
                 if let live = library.live { LiveRow(library: library, live: live) }
                 SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⇧⌘F", focus: $library.focusSearch,
                           submit: { library.openFirstResult() }, move: { library.move($0) })
+                if !library.actionItems.isEmpty { ActionItemsRow(library: library) }
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
             history
@@ -346,6 +365,32 @@ private struct Sidebar: View {
     }
 }
 
+/// The way into the action items list, with how many are still open.
+private struct ActionItemsRow: View {
+    let library: MeetingLibrary
+
+    var body: some View {
+        let open = library.actionItems.filter { !$0.done }.count
+        Button { library.showingActions = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checklist").font(.system(size: 13))
+                Text("Action items")
+                Spacer()
+                if open > 0 { Text("\(open)").monospacedDigit().foregroundStyle(Color.muted) }
+            }
+            .font(.system(size: 13, weight: library.showingActions ? .semibold : .medium))
+            .foregroundStyle(library.showingActions ? Color.rust : Color.type)
+            .padding(.horizontal, 10).frame(height: 31)
+            .background(library.showingActions ? Color.rust.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).pointingHand()
+        .help("What people agreed to do, across your meetings (⌥⌘3)")
+        .accessibilityLabel("Action items").accessibilityValue(open == 1 ? "1 open" : "\(open) open")
+        .accessibilityAddTraits(library.showingActions ? .isSelected : [])
+    }
+}
+
 /// The recording in progress. Its own view, so the clock ticking each second redraws this row and not the list.
 private struct LiveRow: View {
     let library: MeetingLibrary
@@ -374,7 +419,7 @@ private struct MeetingRow: View {
     @State private var hovered = false
 
     var body: some View {
-        let selected = library.selection == meeting.id
+        let selected = library.selection == meeting.id && !library.showingActions
         Group {
             if library.renaming == meeting.id {
                 VStack(alignment: .leading, spacing: 5) {
