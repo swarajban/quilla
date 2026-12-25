@@ -148,6 +148,34 @@ test("phone: sticky return path, restored focus and compact controls", async t =
   await page.waitForSelector("#results a:focus");
 });
 
+test("filter by device and local days, validate reversed dates, cancel and clear without losing search", async t => {
+  const page = await fixture(t);
+  await page.click("#filters");
+  await page.selectOption("select[name=source]", "ios");
+  await page.fill("[name=start]", "2026-10-14");
+  await page.fill("[name=end]", "2026-10-13");
+  await page.click("#filter-dialog .primary");
+  assert.equal(await page.locator("[name=end]").evaluate(input => input.validity.customError), true);
+  await page.fill("[name=end]", "2026-10-14");
+  await page.click("#filter-dialog .primary");
+  await page.waitForSelector("#words");
+  assert.equal(await page.locator("#results a").count(), 3);
+  assert.equal(await page.textContent("h1"), titles[1]);
+  await render(page, "filtered");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#filters");
+  await render(page, "filter-phone");
+  await page.click("#filter-dialog [type=reset]");
+  await page.keyboard.press("Escape");
+  await page.fill("#query", "timeline");
+  await page.waitForSelector("#status:text('clearing filters')");
+  await page.click("#active-filters button");
+  await page.waitForSelector("#results a");
+  assert.equal(await page.inputValue("#query"), "timeline");
+  assert.equal(await page.textContent("#results strong"), titles[4]);
+  assert.equal(await page.isVisible("#active-filters"), false);
+});
+
 test("large transcripts: late search, private turn links, pagination and unabridged copy", async t => {
   const lines = Array.from({ length: 6200 }, (_, i) =>
     `[${new Date(i * 1000).toISOString().slice(11, 19)}] Studio: The natural paper stock was approved for the next run after the color check.`);

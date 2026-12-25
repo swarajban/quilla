@@ -17,6 +17,13 @@ export function turn(line, source) {
   return { time: match[1], speaker: label ? label[1] : "", text: label ? body.slice(label[0].length) : body };
 }
 
+export function displayTime(timestamp) {
+  const parts = timestamp.split(":");
+  if (parts.length === 3 && Number(parts[0]) === 0) parts.shift();
+  parts[0] = parts[0].replace(/^0+(?=\d)/, "");
+  return parts.join(":");
+}
+
 export function renderTranscript(words, item, { target, match, highlight, copyLink }) {
   const { transcript, source, id } = item;
   const pages = transcriptPages(transcript);
@@ -72,9 +79,9 @@ export function renderTranscript(words, item, { target, match, highlight, copyLi
         if (parsed) {
           const number = page * pageSize + index;
           const anchor = `${id}/turn/${number}/${parsed.time}`;
-          const stamp = button(parsed.time, () => copyLink(anchor));
+          const stamp = button(displayTime(parsed.time), () => copyLink(anchor));
           stamp.className = "stamp";
-          stamp.title = `Copy private link to ${parsed.time}`;
+          stamp.title = `Copy private link to ${stamp.textContent}`;
           stamp.setAttribute("aria-label", stamp.title);
           const block = document.createElement("div");
           block.className = "turn";

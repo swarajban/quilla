@@ -1,5 +1,6 @@
 import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
 import { renderTranscript } from "./transcript.js";
+import { setupFilters } from "./filters.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -10,6 +11,7 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
 let current, nextOffset, lastDay, searchTimer, copyTimer, listing, reading;
 let openFirst = false;
+let filters = {};
 
 async function load(path, data, signal) {
   const response = await fetch(`/owner/${path}`, {
@@ -85,7 +87,7 @@ async function list(offset = 0) {
   $("#retry-list").hidden = true;
   $("#status").textContent = "Loading meetings…";
   try {
-    const page = await load("list", { query: input.value, offset }, controller.signal);
+    const page = await load("list", { query: input.value, offset, ...filters }, controller.signal);
     if (controller.signal.aborted) return;
     if (!offset) {
       results.replaceChildren();
@@ -98,7 +100,8 @@ async function list(offset = 0) {
     $("#more").hidden = nextOffset === null;
     $("#status").textContent = "";
     if (!results.childElementCount) {
-      $("#status").textContent = input.value.trim() ? "No matches. Try another word."
+      $("#status").textContent = Object.keys(filters).length ? "No matches. Try clearing filters."
+        : input.value.trim() ? "No matches. Try another word."
         : "No meetings yet. Upload a meeting from your Mac or iPhone to see it here.";
     }
     if (offset) {
@@ -203,7 +206,7 @@ async function select() {
   }
 }
 
-input.addEventListener("input", () => {
+function refresh(delay) {
   listing?.abort();
   reading?.abort();
   openFirst = false;
@@ -214,7 +217,12 @@ input.addEventListener("input", () => {
   document.body.classList.remove("reading");
   history.replaceState(null, "", "/");
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => list(), 180);
+  searchTimer = setTimeout(() => list(), delay);
+}
+input.addEventListener("input", () => refresh(180));
+setupFilters(value => {
+  filters = value;
+  refresh(0);
 });
 $("#retry-read").onclick = select;
 $("#more").onclick = () => list(nextOffset);
@@ -224,7 +232,7 @@ $("#copy").onclick = () => $("#words").hidden
   ? copyText(current.summary, "Summary copied")
   : copyText(current.transcript, "Transcript copied");
 window.addEventListener("keydown", event => {
-  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.target.closest("dialog") || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   if (event.target === input && event.key === "Enter") {
     event.preventDefault();
     const first = results.querySelector("a");
