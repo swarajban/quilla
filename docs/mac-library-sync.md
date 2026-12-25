@@ -55,8 +55,10 @@ uploads. Resuming a recording while sync is off leaves the extended meeting loca
 `library-sync.json` in each enrolled, processed recording folder shows `pending`,
 `synced` (any 2xx), or `empty` (no speech to send). Keep the local files until
 sync finishes. Failures leave a short reason there and on stderr. They retry
-after five minutes while quill runs and on the next launch. An interrupted
-upload may repeat the same PUT, not create another meeting.
+after five minutes while quill runs and on the next launch. Only uploads this
+installation started are retried at launch; a pending receipt inside a folder
+copied from another Mac is left as it is. An interrupted upload may repeat the
+same PUT, not create another meeting.
 
 - `HTTP 401` or `403`: check the Mac's device token, including any terminal
   override. Replace the token and restart to retry immediately.
