@@ -164,6 +164,60 @@ final class SetupFixture {
         #expect(model.primaryTitle == "Get Started" && !model.needsRestart)
     }
 
+    @Test func sandboxFolderSuggestionsUseRealHomeAndWaitForAGrant() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        let model = fixture.model(sandboxed: true)
+        let old = fixture.root.appendingPathComponent("old.json")
+        fixture.file = old
+        try Data(#"{"recordings_dir":"~/Meetings","notes_dir":"~/Vault","summary":null}"#.utf8).write(to: old)
+        model.chooseImport()
+        let plan = try #require(model.plan)
+        #expect(plan.suggestsFolders && !plan.importsAnything)
+        model.applyImport()
+        #expect(model.step == .folders && model.suggestedRecordings == "/Users/example/Meetings")
+        #expect(model.suggestedNotes == "/Users/example/Vault" && !model.needsRestart)
+        #expect(!FileManager.default.fileExists(atPath: fixture.url.path))
+        fixture.folder = fixture.root.appendingPathComponent("Vault")
+        model.pick("notes_dir")
+        #expect(model.needsRestart)
+        model.advance()
+        #expect(model.needsRestart && model.step == .processing)
+        #expect(fixture.config.folder("notes_dir")?.path == fixture.folder?.path)
+        #expect(fixture.config.folder("recordings_dir") == nil)
+    }
+
+    @Test func importingDetectionRequiresRestartAndPreservesUnspecifiedOptions() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        try Data(#"{"mic_voice_processing":true,"meeting_detect":true,"summary":{"enabled":false}}"#.utf8).write(to: fixture.url)
+        let model = fixture.model(sandboxed: true)
+        let old = fixture.root.appendingPathComponent("old.json")
+        fixture.file = old
+        try Data(#"{"meeting_detect":false,"summary":null}"#.utf8).write(to: old)
+        model.chooseImport()
+        let plan = try #require(model.plan)
+        #expect(plan.values.voice && !plan.values.summarize)
+        model.applyImport()
+        #expect(!fixture.config.meetingDetect && model.needsRestart)
+    }
+
+    @Test func grantingTheSamePathAgainStillNeedsARestart() throws {
+        let fixture = try SetupFixture()
+        defer { fixture.cleanUp() }
+        let folder = fixture.root.appendingPathComponent("Meetings")
+        fixture.folder = folder
+        try JSONSerialization.data(withJSONObject: [
+            "recordings_dir": folder.path, "mac_bookmarks": ["recordings_dir": "b2xk"]
+        ]).write(to: fixture.url)
+        let model = fixture.model(sandboxed: true)
+        #expect(!model.needsRestart)
+        model.advance()
+        model.pick("recordings_dir")
+        model.advance()
+        #expect(model.step == .processing && model.needsRestart)
+    }
+
     @Test func restartRefusedIfBusyAfterConfirmation() {
         var declined = false
         Relaunch.now(whenIdle: { false }, failed: { declined = true })
