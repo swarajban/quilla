@@ -160,6 +160,51 @@ private struct Meeting {
     }
 }
 
+private struct RecoveryBatch: TranscriptionEngine {
+    let name = "xai"
+    let model = "synthetic"
+    let unreadable: Set<String>
+    func prepare() async throws {}
+    func release() async {}
+    func transcribe(_ audio: URL, diarize: Bool) async throws -> [TranscriptSegment] {
+        if unreadable.contains(audio.lastPathComponent) { throw XAISttEngine.EngineError.unreadableAudio(audio, nil) }
+        return [.init(start: 0, end: 1, text: audio.lastPathComponent)]
+    }
+}
+
+@Test func recoveredTrackFailureDoesNotHideTheOtherSideOrPublishAnEmptyResult() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let tracks: Set<String> = ["mic.caf", "system.caf"]
+    for file in tracks { try Data(file.utf8).write(to: dir.appendingPathComponent(file)) }
+    try MeetingRecovery.rebuild(dir, liveTranscript: false) { $0.lastPathComponent == "mic.caf" ? 0 : 30 }
+    let worker = TranscriptionCoordinator(notesDir: { nil }, summaryDestination: { .disabled })
+    try MeetingPolicy.grant(.init(dir: dir, kind: .audio, provider: "xai"))
+    await #expect(throws: TranscriptionCoordinator.Incomplete.self) {
+        _ = try await worker.transcribe(dir, policy: .xai, explicit: true, using: RecoveryBatch(unreadable: tracks))
+    }
+    let oneSide = RecoveryBatch(unreadable: ["mic.caf"])
+    await #expect(throws: TranscriptionCoordinator.Incomplete.self) {
+        _ = try await worker.transcribe(dir, policy: .xai, using: oneSide)
+    }
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("transcript.json").path))
+    let old = dir.appendingPathComponent("transcript.md")
+    try Data("Original".utf8).write(to: old)
+    await #expect(throws: CocoaError.self) {
+        _ = try await worker.transcribe(dir, policy: .xai, explicit: true, using: oneSide)
+    }
+    #expect(try Data(contentsOf: old) == Data("Original".utf8))
+    try FileManager.default.removeItem(at: old)
+    let written = try await worker.transcribe(dir, policy: .xai, explicit: true, using: oneSide)
+    let transcript = try Transcript.read(dir)
+    #expect(written && transcript.segments.map(\.text) == ["system.caf"])
+    #expect(transcript.completedFiles == ["system.caf"] && transcript.unreadableTracks == ["mic.caf"])
+    let text = try String(contentsOf: dir.appendingPathComponent("transcript.md"), encoding: .utf8)
+    #expect(text.contains("Incomplete transcript: missing audio from the microphone."))
+    for file in tracks { #expect(try Data(contentsOf: dir.appendingPathComponent(file)) == Data(file.utf8)) }
+}
+
 @Test func recoveredAudioWithOneSavedWordStillGetsAFullExplicitTranscription() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
