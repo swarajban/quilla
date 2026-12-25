@@ -348,13 +348,14 @@ final class MeetingLibrary {
     /// Rename a meeting for display. The folder and its recording are left
     /// alone; an empty title returns to the automatic one.
     func rename(_ dir: URL, to title: String) {
-        func shown() -> String? {
-            if live?.meeting.id == dir { return live?.meeting.title }
-            return positions[dir.lastPathComponent].flatMap { meetings.indices.contains($0) ? meetings[$0].title : nil }
+        let meeting = live?.meeting.id == dir ? live?.meeting : positions[dir.lastPathComponent].flatMap {
+            meetings.indices.contains($0) ? meetings[$0] : nil
         }
-        let before = shown()
+        guard let meeting, meeting.id == dir else { return }
+        let before = MeetingTitle.forSync(in: dir, started: meeting.started).text
         change(dir) { $0.title = title }
-        if let after = shown(), after != before { titleChanged(dir, after) }
+        let after = MeetingTitle.forSync(in: dir, started: meeting.started).text
+        if after != before { titleChanged(dir, after) }
     }
 
     func setPinned(_ dir: URL, _ pinned: Bool) {

@@ -137,5 +137,8 @@ extension LibrarySync.Tracking {
     static let ledger = Self(
         pending: { WorkLedger.begin(.sync, for: $0) },
         settled: { WorkLedger.finish(.sync, for: $0) },
-        title: { MeetingTitle.sidecar(in: $0)?.text })
+        title: { dir, started in
+            let resolved = MeetingTitle.forSync(in: dir, started: started)
+            return resolved.source == .folder ? nil : resolved.text
+        })
 }

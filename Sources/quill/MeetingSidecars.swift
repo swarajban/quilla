@@ -122,12 +122,13 @@ enum MeetingTitle {
     /// user's rename always, a calendar or AI title only when no name was
     /// typed at the start. Pass `user` when user.json has already been read,
     /// so it is not read twice.
-    static func sidecar(in dir: URL, user: MeetingUserData? = nil) -> Resolved? {
+    static func sidecar(in dir: URL, user: MeetingUserData? = nil, includeCalendar: Bool = true) -> Resolved? {
         if let title = user.map(\.title) ?? (MeetingSidecar.object(MeetingSidecar.user, in: dir)?["title"] as? String).flatMap(clean) {
             return Resolved(text: title, source: .user)
         }
         guard RecordingSession.name(from: dir.lastPathComponent) == nil else { return nil }
         for (file, source) in [(MeetingSidecar.context, Source.calendar), (MeetingSidecar.insights, .insights)] {
+            if source == .calendar && !includeCalendar { continue }
             if let title = (MeetingSidecar.object(file, in: dir)?["title"] as? String).flatMap(clean) {
                 return Resolved(text: title, source: source)
             }
@@ -145,5 +146,9 @@ enum MeetingTitle {
 
     static func resolve(in dir: URL, started: Date, user: MeetingUserData? = nil) -> Resolved {
         sidecar(in: dir, user: user) ?? fallback(folder: dir.lastPathComponent, started: started)
+    }
+
+    static func forSync(in dir: URL, started: Date) -> Resolved {
+        sidecar(in: dir, includeCalendar: false) ?? fallback(folder: dir.lastPathComponent, started: started)
     }
 }
