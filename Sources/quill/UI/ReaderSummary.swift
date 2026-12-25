@@ -9,6 +9,8 @@ struct MarkdownText: View {
     /// Whether web and mail addresses can be clicked. Off for anything a model wrote, such as a
     /// summary: its addresses come from what was said in the meeting, so they are shown, not opened.
     var linking = false
+    /// Words to highlight wherever they appear, such as the ones a search found.
+    var marks: [String] = []
 
     var blocks: [Markdown.Block] {
         let blocks = Markdown.blocks(markdown)
@@ -21,7 +23,7 @@ struct MarkdownText: View {
         let shown = blocks
         VStack(alignment: .leading, spacing: 12) {
             ForEach(shown.indices, id: \.self) { index in
-                row(shown[index], first: index == 0)
+                row(shown[index], first: index == 0).id(index)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -39,12 +41,12 @@ struct MarkdownText: View {
     @ViewBuilder private func row(_ block: Markdown.Block, first: Bool) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(Self.styled(text, linking: linking))
+            Text(Self.styled(text, linking: linking, marks: marks))
                 .font(Self.heading(level))
                 .padding(.top, first ? 0 : level <= 2 ? 15 : 7)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Text(Self.styled(text, linking: linking))
+            Text(Self.styled(text, linking: linking, marks: marks))
         case .item(let depth, let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 switch marker {
@@ -57,11 +59,11 @@ struct MarkdownText: View {
                         .foregroundStyle(done ? Color.rust : Color.muted)
                         .accessibilityLabel(done ? "Done" : "To do")
                 }
-                Text(Self.styled(text, linking: linking))
+                Text(Self.styled(text, linking: linking, marks: marks))
             }
             .padding(.leading, CGFloat(depth) * 22)
         case .quote(let text):
-            Text(Self.styled(text, linking: linking)).foregroundStyle(Color.muted)
+            Text(Self.styled(text, linking: linking, marks: marks)).foregroundStyle(Color.muted)
                 .padding(.leading, 15)
                 .overlay(alignment: .leading) { Color.rust.opacity(0.45).frame(width: 3) }
         case .code(let text):
@@ -74,7 +76,7 @@ struct MarkdownText: View {
                 ForEach(rows.indices, id: \.self) { line in
                     GridRow {
                         ForEach(rows[line].indices, id: \.self) { cell in
-                            Text(Self.styled(rows[line][cell], linking: linking)).fontWeight(line == 0 ? .semibold : nil)
+                            Text(Self.styled(rows[line][cell], linking: linking, marks: marks)).fontWeight(line == 0 ? .semibold : nil)
                         }
                     }
                     if line == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
@@ -87,7 +89,7 @@ struct MarkdownText: View {
     }
 
     /// Inline Markdown as attributed text that takes its size from the surrounding font.
-    static func styled(_ text: String, linking: Bool = false) -> AttributedString {
+    static func styled(_ text: String, linking: Bool = false, marks: [String] = []) -> AttributedString {
         var result = AttributedString()
         for span in Markdown.inline(text) {
             var part = AttributedString(span.text)
@@ -102,6 +104,14 @@ struct MarkdownText: View {
             if !intent.isEmpty { part.inlinePresentationIntent = intent }
             if linking, let link = span.link { part.link = link }
             result += part
+        }
+        for mark in marks where !mark.isEmpty {
+            var start = result.startIndex
+            while let range = result[start...].range(of: mark, options: [.caseInsensitive, .diacriticInsensitive]),
+                  range.upperBound > start {
+                result[range].backgroundColor = Color.yellow.opacity(0.35)
+                start = range.upperBound
+            }
         }
         return result
     }
