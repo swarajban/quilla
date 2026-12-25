@@ -35,7 +35,7 @@ actor TranscriptionCoordinator {
     private let library: LibrarySync
     private let notesDir: @Sendable () -> URL?
     private let summaryDestination: @Sendable () -> SummaryDestination
-    private let generateSummary: @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output
+    private let generateSummary: @Sendable (SummaryRequest) async throws -> Summarizer.Output
     private let engines: Engines
     private var lastFailure: String?
     private var statusHandler: (@Sendable (Status) -> Void)?
@@ -44,7 +44,7 @@ actor TranscriptionCoordinator {
          notesDir: @escaping @Sendable () -> URL? = Config.notesDir,
          summaryDestination: @escaping @Sendable () -> SummaryDestination = Config.summaryDestination,
          engines: Engines = Engines(),
-         generateSummary: @escaping @Sendable (String, SummaryDestination, String) async throws -> Summarizer.Output = Summarizer.summarize) {
+         generateSummary: @escaping @Sendable (SummaryRequest) async throws -> Summarizer.Output = Summarizer.summarize(_:)) {
         self.library = library
         self.notesDir = notesDir
         self.summaryDestination = summaryDestination
@@ -413,34 +413,17 @@ actor TranscriptionCoordinator {
               meta.isCurrent(in: dir) else { return }
         let model = Config.summaryModelResolved(for: destination)
         log(dir, "summarizing with \(destination.rawValue)/\(model)")
-        let start = Date()
-        do {
-            let output = try await generateSummary(transcript.summaryText, destination, model)
-            guard meta.isCurrent(in: dir) else { return }
-            try SummaryDocument.write(output, to: dir, revision: meta.revision)
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary done in \(ms)ms (\(output.provider)/\(output.model))")
-        } catch {
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
-            log(dir, "summary failed after \(ms)ms: \(error)")
-        }
+        let result = await SummaryRun.run(
+            transcript, in: dir, meta: meta.snapshot, revision: meta.revision, destination: destination, model: model,
+            generate: generateSummary, isCurrent: { meta.isCurrent(in: dir) })
+        for line in result.log { log(dir, line) }
     }
 
     private func retireSummary(in dir: URL, revision: UUID?) -> String? {
         guard revision != nil else { return nil }
-        let json = dir.appendingPathComponent("summary.json")
-        let prior = (try? Data(contentsOf: json)).flatMap { try? JSONDecoder().decode(SummaryDocument.self, from: $0) }
-        for ext in ["json", "md"] {
-            let file = dir.appendingPathComponent("summary.\(ext)")
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            do {
-                try Data(contentsOf: file).write(to: dir.appendingPathComponent("summary.previous.\(ext)"), options: .atomic)
-                try FileManager.default.removeItem(at: file)
-            } catch {
-                log(dir, "couldn't archive prior summary.\(ext): \(error)")
-            }
-        }
-        return prior?.summary
+        let prior = SummaryDocument.retire(in: dir)
+        for failure in prior.failures { log(dir, failure) }
+        return prior.summary
     }
 
     private func syncNotes(from dir: URL, revision: UUID?, notesRoot: URL, prior: String? = nil) -> Bool {

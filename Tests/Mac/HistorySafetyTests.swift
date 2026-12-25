@@ -204,7 +204,7 @@ private struct Archive {
                 probe.engines.withLock { $0 += 1 }
                 return ProbeEngine(name: requested.rawValue, probe: probe)
             }),
-            generateSummary: { _, _, _ in
+            generateSummary: { _ in
                 probe.summaries.withLock { $0 += 1 }
                 guard let summary else { throw URLError(.timedOut) }
                 return .init(text: summary, provider: "mock", model: "mock")
