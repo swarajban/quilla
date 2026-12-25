@@ -10,6 +10,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     var readMic: () -> String? = { InputDevices.selectedUID }
     var setMic: (String?) -> Void = { InputDevices.selectedUID = $0 }
     private(set) var window: NSWindow?
+    private var editor: SettingsEditor?
+    /// Asked before unsaved edits are thrown away; true means discard them.
+    var confirmDiscard: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "Discard your changes?"
+        alert.informativeText = "You changed settings that haven’t been saved."
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
 
     init(rootOverride: Bool) {
         self.rootOverride = rootOverride
@@ -98,14 +108,23 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
-        editor.close = { [weak window] in window?.close() }
+        self.editor = editor
+        editor.close = { [weak self] in
+            guard let self, mayClose() else { return }
+            self.window?.close()
+        }
+        editor.setup = { [weak self] in
+            guard let self, mayClose() else { return }
+            self.window?.close()
+            FirstRunWindow.shared.show(restart: true)
+        }
         editor.save = { [weak self, weak editor] in
             guard let self, let editor else { return }
             do {
                 let cleanupFailed = try editor.document.save(editor.draft, currentMic: readMic(),
                                                             idle: canSave(), setMic: setMic)
                 onSave()
-                editor.close()
+                self.window?.close()
                 if cleanupFailed {
                     let alert = NSAlert()
                     alert.messageText = "Saved, but couldn’t remove a previous Keychain item"
@@ -124,8 +143,19 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         self.window = window
     }
 
+    /// Escape, Cancel, ⌘W and the close button all come through here.
+    private func mayClose() -> Bool {
+        guard let editor, editor.draft != editor.document.initial else { return true }
+        return confirmDiscard()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        mayClose()
+    }
+
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
         window = nil
+        editor = nil
     }
 }

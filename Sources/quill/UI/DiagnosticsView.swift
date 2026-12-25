@@ -177,6 +177,7 @@ struct AboutView: View {
     let sandboxed: Bool
     /// Nil until a setting has been saved: there is no file to show yet.
     let reveal: (@MainActor () -> Void)?
+    let setup: @MainActor () -> Void
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -203,6 +204,10 @@ struct AboutView: View {
                 } else {
                     SettingsHint("The settings file is created the first time you save a setting.")
                 }
+            }
+            SettingsCard("Setup") {
+                SettingsHint("Walk through folders, providers, keys and permissions again. Your current settings are shown and nothing changes until you continue past a step.")
+                Button("Run Setup Again…", action: setup).pointingHand()
             }
             SettingsCard("Where your meetings go") {
                 SettingsHint("Recordings, transcripts and notes stay in your recordings folder. Audio is sent only to the transcription provider you choose, transcripts only to the summary provider you choose, and nothing reaches a library unless you turn on sync.")
