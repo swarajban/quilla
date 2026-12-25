@@ -278,11 +278,10 @@ final class AppController {
     /// app may exit at once. When it may not, the reply to the pending
     /// termination follows from `finishBeforeQuitting`.
     func prepareToQuit() -> Bool {
+        NotesStore.flushAll()
         if starting { quitAfterStart = true; return false }
         if quitWait != nil { return false }
         stopSession()
-        // Every notepad with an edit still waiting, mounted in a view or not.
-        NotesStore.flushAll()
         guard QuitStep.next(handOverInFlight: pendingTasks > 0, processing: transcription.isProcessing) != .quit else {
             dictation.stop()
             return true
