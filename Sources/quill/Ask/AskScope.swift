@@ -80,7 +80,7 @@ struct AskMeetingScope: AskScope {
         guard !material.isEmpty else {
             return AskPrepared(outcome: .nothing("This meeting has no transcript, summary or notes to ask about yet."))
         }
-        let packet = AskPrompt.packet(question: question, meeting: material, history: chat.history)
+        let packet = AskPrompt.packet(question: question, meeting: material, history: chat.history(for: provider))
         return AskPrepared(outcome: .send(packet), disclosure: AskDisclosure(
             searched: 1, turnsSent: packet.turnsSent, turnsTotal: packet.turnsTotal))
     }
@@ -111,7 +111,13 @@ struct AskLibraryScope: AskScope {
         var metas = [AskMeta?]()
         for entry in await entries() {
             let meta = AskMeta.read(in: entry.dir)
-            switch AskAccess.decide(meta, provider: provider, consent: chat.include_older == true ? provider.rawValue : nil) {
+            // An older meeting joins when the user allowed older meetings for
+            // this provider, or allowed this one meeting for it.
+            var consent = chat.older
+            if consent != provider.rawValue, meta != nil, meta?.summary == nil {
+                consent = AskStore.meeting(entry.dir).read().consent
+            }
+            switch AskAccess.decide(meta, provider: provider, consent: consent) {
             case .allowed:
                 allowed.append(entry)
                 metas.append(meta)
@@ -127,9 +133,10 @@ struct AskLibraryScope: AskScope {
             return AskPrepared(outcome: .nothing(why), disclosure: disclosure)
         }
         let (pool, index) = await corpus.load(allowed, metas: metas)
+        guard !Task.isCancelled else { return AskPrepared(outcome: .nothing(""), disclosure: disclosure) }
         var registry = chat.meetings ?? []
         guard let packet = AskPrompt.packet(
-            question: question, pool: pool, index: index, registry: &registry, history: chat.history,
+            question: question, pool: pool, index: index, registry: &registry, history: chat.history(for: provider),
             window: AskWindow.range(in: question, now: now()))
         else {
             return AskPrepared(outcome: .nothing("Nothing in your meetings matched that question, so nothing was sent. Try naming a person, project or topic."),
@@ -175,7 +182,9 @@ actor AskCorpus {
                 guard let index = next.next() else { return }
                 let entry = entries[index], meta = metas[index]
                 group.addTask {
-                    (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta))
+                    // Stopping the question stops the reading; what was read so far is kept.
+                    guard !Task.isCancelled else { return (index, AskMaterial(folder: "", title: "", started: entry.started)) }
+                    return (index, AskMaterial.load(entry.dir, title: entry.promptTitle, started: entry.started, meta: meta))
                 }
             }
             for _ in 0..<min(6, stale.count) { add() }
@@ -185,6 +194,7 @@ actor AskCorpus {
             }
             return loaded
         }
+        guard !Task.isCancelled else { return ([], AskIndex([])) }
         for (index, material) in fresh { cache[entries[index].dir] = (stamps[index], material) }
         let pool = entries.compactMap { cache[$0.dir]?.material }
         let folders = pool.map(\.folder)

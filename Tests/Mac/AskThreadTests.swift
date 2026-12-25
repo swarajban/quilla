@@ -50,6 +50,16 @@ final class AskScript: AskAnswering, @unchecked Sendable {
     func then(_ step: Step) { lock.withLock { steps.append(step) } }
 }
 
+/// Settings a test can change while a conversation is open.
+final class AskSettings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = AskProviderState.ready(.anthropic, model: "claude-test")
+    var state: AskProviderState {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 @MainActor private func eventually(_ ready: () -> Bool) async throws {
     for _ in 0..<400 {
         if ready() { return }
@@ -264,6 +274,46 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         #expect(script.sent[0].size <= AskBudget.meeting)
     }
 
+    @Test func anUnpinnedMeetingsAnswersStayWithTheProviderThatWroteThem() async throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        let dir = try folder.meeting("legacy", transcription: nil, summary: nil)
+        let first = AskScript(.reply("Anthropic said rows are held [T4]."))
+        let ask = thread(scope(dir), first)
+        ask.allow()
+        ask.ask("Seating?")
+        try await eventually { ask.chat.exchanges.count == 1 }
+        let second = AskScript(.reply("At dusk [T5]."))
+        let moved = thread(scope(dir), second, state: .ready(.xai, model: "grok-test"))
+        moved.allow()
+        moved.ask("Timing?")
+        try await eventually { moved.chat.exchanges.count == 2 }
+        #expect(second.sent.count == 1 && second.sent[0].messages.count == 1)
+        #expect(!second.everything.contains("Anthropic said"))
+    }
+
+    @Test func aConversationItCannotReadIsNeverWrittenOver() async throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        let dir = try folder.meeting("pilot")
+        let newer = Data(#"{"version":2,"consent":"anthropic","exchanges":[{"question":"Q","shape":"new"}]}"#.utf8)
+        try newer.write(to: dir.appendingPathComponent("chat.json"))
+        let ask = thread(scope(dir), AskScript(.reply("Held [T4].")))
+        #expect(ask.unsaved && ask.chat.exchanges.isEmpty)
+        ask.ask("Seating?")
+        try await eventually { ask.chat.exchanges.count == 1 }
+        ask.clear()
+        #expect(try Data(contentsOf: dir.appendingPathComponent("chat.json")) == newer && ask.unsaved)
+        // A browse-only launch keeps conversations in memory and writes nothing.
+        let other = try folder.meeting("browse")
+        let browsing = AskThread(scope: scope(other), environment: AskEnvironment(
+            state: { .ready(.anthropic, model: "claude-test") }, answerer: { _, _ in AskScript(.reply("Held [T4].")) },
+            pause: { _ in }, writable: { false }))
+        browsing.ask("Seating?")
+        try await eventually { browsing.chat.exchanges.count == 1 }
+        #expect(browsing.unsaved && !FileManager.default.fileExists(atPath: other.appendingPathComponent("chat.json").path))
+    }
+
     @Test func nothingToAskAboutSendsNothing() async throws {
         let folder = try AskFolder()
         defer { folder.clean() }
@@ -343,21 +393,97 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         ask.ask("What is the heron budget?")
         try await eventually { ask.phase == .idle && ask.pending == nil }
         #expect(script.sent.isEmpty && ask.notice?.contains("Older meetings are left out") == true)
-        ask.includeOlder(true)
+        ask.includesOlder = true
         ask.ask("What is the heron budget?")
         try await eventually { if case .confirming = ask.phase { true } else { false } }
         guard case .confirming(let disclosure) = ask.phase else { return }
         #expect(disclosure.searched == 1 && disclosure.older == 0 && disclosure.excluded == [.recordOnly: 1])
         // Changing his mind while confirming re-prepares, and nothing has been sent.
-        ask.includeOlder(false)
+        ask.includesOlder = false
         try await eventually { ask.phase == .idle && ask.pending == nil }
         #expect(script.sent.isEmpty)
-        ask.includeOlder(true)
+        ask.includesOlder = true
         ask.ask("What is the heron budget?")
         try await eventually { if case .confirming = ask.phase { true } else { false } }
         ask.confirm()
         try await eventually { ask.chat.exchanges.count == 1 }
         #expect(script.sent.count == 1 && script.sent[0].meetings == [1])
+    }
+
+    @Test func nothingFromOneProviderFollowsTheUserToAnother() async throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        func said(_ text: String) -> [Transcript.Segment] {
+            [.init(speaker: "me", start_ms: 1_000, end_ms: 2_000, text: "The zebra budget codeword is \(text).")]
+        }
+        let dirs = [try folder.meeting("for-anthropic", summary: "anthropic", turns: said("ZEBRA-ANTHROPIC")),
+                    try folder.meeting("for-xai", summary: "xai", turns: said("ZEBRA-XAI")),
+                    try folder.meeting("legacy", transcription: nil, summary: nil, turns: said("ZEBRA-LEGACY")),
+                    try folder.meeting("allowed-once", transcription: nil, summary: nil, turns: said("ZEBRA-ALLOWED"))]
+        var allowed = AskChat()
+        allowed.consent = "anthropic"
+        try AskStore.meeting(dirs[3]).write(allowed)
+        let scope = library(folder, dirs)
+        let first = AskScript(.reply("The codeword is ZEBRA-ANTHROPIC [M1.T1]."))
+        let ask = thread(scope, first)
+        ask.includesOlder = true
+        ask.ask("What is the zebra budget codeword?")
+        try await eventually { if case .confirming = ask.phase { true } else { false } }
+        ask.confirm()
+        try await eventually { ask.chat.exchanges.count == 1 }
+        #expect(first.everything.contains("ZEBRA-ANTHROPIC") && first.everything.contains("ZEBRA-LEGACY"))
+        #expect(!first.everything.contains("ZEBRA-XAI") && ask.chat.older == "anthropic")
+
+        // Settings move to xAI. The saved conversation, the older-meetings choice and the
+        // one meeting allowed for Anthropic all stay behind; the user is asked again.
+        let second = AskScript(.reply("The codeword is ZEBRA-XAI [M2.T1]."))
+        let moved = thread(scope, second, state: .ready(.xai, model: "grok-test"))
+        #expect(!moved.includesOlder)
+        moved.ask("And the zebra budget codeword now?")
+        try await eventually { if case .confirming = moved.phase { true } else { false } }
+        guard case .confirming(let disclosure) = moved.phase else { return }
+        #expect(second.sent.isEmpty && disclosure.searched == 1 && disclosure.older == 2)
+        moved.confirm()
+        try await eventually { moved.chat.exchanges.count == 2 }
+        #expect(second.sent.count == 1 && second.sent[0].messages.map(\.role) == [.user])
+        for marker in ["ZEBRA-ANTHROPIC", "ZEBRA-LEGACY", "ZEBRA-ALLOWED"] { #expect(!second.everything.contains(marker)) }
+        #expect(second.everything.contains("ZEBRA-XAI"))
+        // Back on Anthropic, only the Anthropic exchange is history, and the single allowed meeting joins without the toggle.
+        var chat = moved.chat
+        chat.older = nil
+        #expect(chat.history(for: .anthropic).map(\.question) == ["What is the zebra budget codeword?"])
+        #expect(chat.history(for: .xai).map(\.question) == ["And the zebra budget codeword now?"])
+        #expect(chat.history(for: .disabled).isEmpty)
+        let back = await scope.prepare("zebra budget codeword", chat: chat, provider: .anthropic)
+        guard case .send(let packet) = back.outcome else { Issue.record("expected a packet"); return }
+        let text = packet.messages.map(\.text).joined()
+        #expect(text.contains("ZEBRA-ALLOWED") && !text.contains("ZEBRA-LEGACY") && !text.contains("ZEBRA-XAI"))
+        #expect(back.disclosure.older == 1)
+    }
+
+    @Test func confirmingAfterSettingsChangeSendsNothingOnTheOldApproval() async throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        let script = AskScript(.reply("no"))
+        let settings = AskSettings()
+        let ask = AskThread(scope: library(folder, [try folder.meeting("courtyard")]), environment: AskEnvironment(
+            state: { settings.state }, answerer: { _, _ in script }, pause: { _ in }))
+        ask.ask("brick wall chairs")
+        try await eventually { if case .confirming = ask.phase { true } else { false } }
+        settings.state = .off
+        ask.confirm()
+        try await eventually { ask.phase == .failed(.off) }
+        #expect(script.sent.isEmpty)
+        // A new launch asks for the confirmation again even with a saved conversation.
+        settings.state = .ready(.anthropic, model: "claude-test")
+        ask.retry()
+        try await eventually { if case .confirming = ask.phase { true } else { false } }
+        ask.confirm()
+        try await eventually { ask.chat.exchanges.count == 1 }
+        let relaunched = thread(library(folder, [try folder.meeting("courtyard")]), AskScript(.reply("Eighty [M1.T2].")))
+        #expect(relaunched.chat.exchanges.count == 1)
+        relaunched.ask("brick wall chairs again")
+        try await eventually { if case .confirming = relaunched.phase { true } else { false } }
     }
 
     @Test func aQuestionThatMatchesNothingSendsNothing() async throws {

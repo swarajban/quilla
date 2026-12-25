@@ -310,10 +310,24 @@ struct AskStoreTests {
         #expect(store.read() == AskChat())
         try Data(count: (1 << 20) + 1).write(to: store.url)
         #expect(store.read() == AskChat())
+        #expect(store.load() == nil)
         var chat = AskChat()
         chat.exchanges = (0..<230).map { AskChat.Exchange(question: "Q\($0)") }
         try store.write(chat)
         #expect(store.read().exchanges.count == 200 && store.read().exchanges.first?.question == "Q30")
+        // Long answers are bounded by size, so what is written can always be read back.
+        chat.consent = "anthropic"
+        chat.exchanges = (0..<200).map { index in
+            var exchange = AskChat.Exchange(question: "Q\(index)")
+            exchange.answer = String(repeating: "A long synthetic answer. ", count: 300)
+            exchange.citations = (1...8).map { .init(turn: $0, start_ms: $0 * 1_000) }
+            return exchange
+        }
+        try store.write(chat)
+        let size = try FileManager.default.attributesOfItem(atPath: store.url.path)[.size] as? Int ?? 0
+        let saved = try #require(store.load())
+        #expect(size <= AskStore.bytes && saved.consent == "anthropic")
+        #expect(saved.exchanges.count > 60 && saved.exchanges.last?.question == "Q199")
     }
 
     @Test func theLibraryConversationIsPrivateToTheUser() throws {
@@ -321,9 +335,9 @@ struct AskStoreTests {
         defer { folder.clean() }
         let store = AskStore(url: folder.root.appendingPathComponent("ask/library.json"), privately: true)
         var chat = AskChat()
-        chat.include_older = true
+        chat.older = "anthropic"
         try store.write(chat)
-        #expect(store.read().include_older == true)
+        #expect(store.read().older == "anthropic")
         let mode = try FileManager.default.attributesOfItem(atPath: store.url.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
     }

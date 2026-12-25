@@ -8,6 +8,8 @@ struct AskEnvironment: Sendable {
     /// The client for a provider, or nil when its key is gone.
     var answerer: @Sendable (SummaryDestination, String) -> (any AskAnswering)?
     var pause: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// False when nothing may be written (a browse-only launch): conversations then live in memory only.
+    var writable: @MainActor @Sendable () -> Bool = { true }
 }
 
 /// One Ask conversation: the saved exchanges, the question in flight, and
@@ -52,11 +54,18 @@ final class AskThread {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var prepared: (packet: AskPacket, meetings: [String]?, provider: SummaryDestination, model: String)?
+    /// The provider the user last approved a library send for, this launch.
+    @ObservationIgnored private var confirmed: SummaryDestination?
+    /// A saved conversation this build cannot read is on disk; it is never written over.
+    @ObservationIgnored private let locked: Bool
 
     init(scope: any AskScope, environment: AskEnvironment) {
         self.scope = scope
         self.environment = environment
-        chat = scope.store.read()
+        let saved = scope.store.load()
+        chat = saved ?? AskChat()
+        locked = saved == nil
+        unsaved = locked
         refresh()
     }
 
@@ -87,9 +96,14 @@ final class AskThread {
         begin(question)
     }
 
-    /// Approve what a library question will send.
+    /// Approve what a library question will send. Settings are read again:
+    /// if the provider changed while the confirmation was showing, the
+    /// question is prepared afresh and nothing is sent on the old approval.
     func confirm() {
-        guard case .confirming = phase, let prepared else { return }
+        guard case .confirming = phase, let prepared, let question = pending?.question else { return }
+        refresh()
+        guard provider == .ready(prepared.provider, model: prepared.model) else { return begin(question) }
+        confirmed = prepared.provider
         answer(prepared.packet, meetings: prepared.meetings, provider: prepared.provider, model: prepared.model)
     }
 
@@ -113,6 +127,7 @@ final class AskThread {
         pending = nil
         phase = .idle
         notice = nil
+        confirmed = nil
         chat.exchanges = []
         chat.meetings = nil
         save()
@@ -127,11 +142,22 @@ final class AskThread {
         refresh()
     }
 
-    /// Library: also search meetings recorded before policies were pinned.
-    func includeOlder(_ include: Bool) {
-        chat.include_older = include ? true : nil
-        save()
-        if case .confirming = phase, let question = pending?.question { begin(question) }
+    /// Library: whether meetings recorded before policies were pinned are
+    /// searched and their excerpts sent to the provider in Settings now. The
+    /// choice is saved for that provider only.
+    var includesOlder: Bool {
+        get {
+            if case .ready(let destination, _) = provider { return chat.older == destination.rawValue }
+            return false
+        }
+        set {
+            refresh()
+            guard case .ready(let destination, _) = provider else { return }
+            chat.older = newValue ? destination.rawValue : nil
+            confirmed = nil
+            save()
+            if case .confirming = phase, let question = pending?.question { begin(question) }
+        }
     }
 
     private func cancel() {
@@ -173,7 +199,7 @@ final class AskThread {
             case .send(let packet):
                 pending?.refs = packet.refs
                 pending?.disclosure = result.disclosure
-                if scope.confirms, chat.exchanges.isEmpty {
+                if scope.confirms, confirmed != provider {
                     prepared = (packet, result.meetings, provider, model)
                     phase = .confirming(result.disclosure)
                 } else {
@@ -252,6 +278,10 @@ final class AskThread {
     }
 
     private func save() {
+        guard !locked, environment.writable() else {
+            unsaved = true
+            return
+        }
         do {
             try scope.store.write(chat)
             unsaved = false

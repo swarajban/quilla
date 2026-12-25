@@ -56,7 +56,10 @@ final class AskCenter {
     @ObservationIgnored private var everything: AskThread?
     @ObservationIgnored private var landing: Task<Void, Never>?
 
-    private init(library: MeetingLibrary) { self.library = library }
+    private init(library: MeetingLibrary) {
+        self.library = library
+        environment.writable = { [weak library] in library?.readOnly != true }
+    }
 
     func toggle() {
         if visible { visible = false } else { show() }

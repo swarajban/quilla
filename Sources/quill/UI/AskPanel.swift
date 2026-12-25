@@ -21,12 +21,11 @@ private struct AskPanelHost: ViewModifier {
     func body(content: Content) -> some View {
         GeometryReader { geometry in
             let beside = geometry.size.width >= 700
+            let offered = !center.visible && !library.meetings.isEmpty
             HStack(spacing: 0) {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlayPreferenceValue(AskButtonPlaced.self, alignment: .bottomTrailing) { placed in
-                        if !center.visible, !placed, !library.meetings.isEmpty {
-                            AskButton(floating: true).padding(18)
-                        }
+                        if offered, !placed { AskButton(floating: true).padding(18) }
                     }
                 if center.visible && beside {
                     Divider().ignoresSafeArea()
@@ -122,9 +121,16 @@ struct AskPanel: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             Menu {
-                if center.scope == .library, let thread {
-                    Toggle("Include Older Meetings", isOn: Binding(
-                        get: { thread.chat.include_older == true }, set: { thread.includeOlder($0) }))
+                if center.scope == .library, let thread, case .ready(let provider, _) = thread.provider {
+                    Button {
+                        thread.includesOlder.toggle()
+                    } label: {
+                        if thread.includesOlder {
+                            Label("Include Older Meetings for \(provider.askName)", systemImage: "checkmark")
+                        } else {
+                            Text("Include Older Meetings for \(provider.askName)")
+                        }
+                    }
                     Divider()
                 }
                 Button("Clear Conversation") { thread?.clear() }
@@ -152,7 +158,7 @@ private struct AskConversation: View {
     let meeting: URL?
     let everywhere: Bool
     @FocusState private var focused: Bool
-    @Environment(\.controlActiveState) private var active
+    @Environment(\.appearsActive) private var active
 
     private enum Gate {
         case open(SummaryDestination, model: String)
@@ -197,7 +203,7 @@ private struct AskConversation: View {
                                       refs: exchange.refs, sources: exchange.sources ?? [], footnote: footnote(exchange))
                         }
                         if let pending = thread.pending { inFlight(pending) }
-                        if let notice = thread.notice {
+                        if let notice = thread.notice, !notice.isEmpty {
                             Label(notice, systemImage: "lock").font(.system(size: 13)).foregroundStyle(Color.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -219,7 +225,7 @@ private struct AskConversation: View {
             footer.padding(14)
         }
         .task { thread.refresh() }
-        .onChange(of: active) { if active == .key { thread.refresh() } }
+        .onChange(of: active) { if active { thread.refresh() } }
         .onChange(of: center.focus, initial: true) {
             if center.focus {
                 focused = true
@@ -320,10 +326,8 @@ private struct AskConversation: View {
             .font(.system(size: 13))
             Text(disclosure.detail).font(.system(size: 12)).foregroundStyle(Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            if disclosure.older > 0 || thread.chat.include_older == true {
-                Toggle("Include older meetings", isOn: Binding(
-                    get: { thread.chat.include_older == true }, set: { thread.includeOlder($0) }))
-                    .font(.system(size: 12))
+            if disclosure.older > 0 || thread.includesOlder {
+                Toggle("Include older meetings", isOn: $thread.includesOlder).font(.system(size: 12))
             }
             HStack(spacing: 10) {
                 Spacer(minLength: 0)
