@@ -122,10 +122,21 @@ pre, table { display: block; overflow: auto; }
 code { font-size: .9em; background: var(--linen); }
 td, th { padding: 6px; border-bottom: 1px solid var(--line); }
 hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
-#words { white-space: pre-wrap; }
-#words strong { display: block; margin: 1.5em 0 .45em; font-size: 15px; color: var(--accent); }
-#words strong:first-child { margin-top: 0; }
-#words strong span { color: var(--muted); font-size: 13px; font-weight: 450; margin-right: 10px; font-variant-numeric: tabular-nums; }
+#link-status:not(:empty) {
+  position: fixed; z-index: 3; bottom: max(24px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 14px; width: max-content; max-width: 90vw;
+}
+.passages { white-space: pre-wrap; }
+.turn { margin-bottom: 18px; scroll-margin-top: 114px; }
+.turn strong { font-size: 15px; color: var(--accent); }
+.turn.target { box-shadow: -3px 0 var(--accent); padding-left: 14px; }
+.stamp, .parts { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.stamp { min-width: 44px; text-align: left; margin-right: 10px; min-height: 44px; text-decoration: underline dotted; text-underline-offset: 4px; }
+.stamp:hover { text-decoration-style: solid; }
+.parts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 16px; scroll-margin-top: 115px; }
+.parts button, #words > button { min-height: 44px; font-size: 14px; color: var(--accent); }
+.parts button:last-child { margin-left: auto; }
+#words > button { width: 100%; border-top: 1px solid var(--line); }
 .login { background: var(--linen); padding: 24px; }
 .login main { margin: auto; width: min(100%, 350px); }
 .login h1 { margin: 55px 0 24px; font-size: 38px; }
@@ -149,7 +160,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
   #results a[aria-current=true] { background: var(--active); }
   #results a[aria-current=true] strong { color: var(--active-ink); }
   #results a[aria-current=true] small { color: var(--active-ink); }
-  #reader { padding: clamp(55px, 6vw, 90px) clamp(40px, 6vw, 90px) 125px; }
+  #reader { padding: 0 clamp(40px, 6vw, 90px) 125px; }
+  article > header, #notice { padding-top: clamp(55px, 6vw, 90px); }
   .back { display: none; }
   #date { font-size: 12px; }
   h1 { margin: 17px 0 16px; }

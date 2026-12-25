@@ -1,4 +1,5 @@
-import { matchingWords, opensTranscript, prefixes } from "./search.js";
+import { matchingWords, opensTranscript, prefixes, transcriptMatch } from "./search.js";
+import { renderTranscript } from "./transcript.js";
 
 const $ = selector => document.querySelector(selector);
 const results = $("#results");
@@ -118,40 +119,43 @@ async function list(offset = 0) {
   }
 }
 
-function showTranscript() {
-  const words = $("#words");
-  if (words.hasChildNodes()) return;
-  if (current.transcript.length > 500_000) {
-    words.textContent = current.transcript;
-    highlight(words);
-    return;
+async function copyText(text, confirmation) {
+  const item = current;
+  let message;
+  try {
+    await navigator.clipboard.writeText(text);
+    message = confirmation;
+  } catch {
+    message = "Couldn’t copy to the clipboard";
   }
-  const lines = current.transcript.split("\n");
-  for (const line of lines) {
-    const label = line.match(/^(\[\d+:\d\d(?::\d\d)?\])\s*([^:\n]{1,40}:)?\s*/);
-    if (label) {
-      const heading = element("strong", label[2] ?? "");
-      heading.prepend(element("span", label[1]));
-      words.append(heading, line.slice(label[0].length));
-    } else {
-      words.append(line);
-    }
-    words.append("\n");
-  }
-  if (!current.transcript.trim()) words.textContent = "No transcript was uploaded.";
-  highlight(words);
+  if (item !== current) return;
+  clearTimeout(copyTimer);
+  $("#link-status").textContent = message;
+  copyTimer = setTimeout(() => $("#link-status").textContent = "", 2400);
 }
 
-function switchView(transcript) {
-  if (transcript) showTranscript();
+function copyLink(anchor) {
+  copyText(`${location.origin}/#${anchor}`, "Private link copied");
+}
+
+function switchView(transcript, { target, match } = {}) {
+  if (transcript && !$("#words").hasChildNodes()) {
+    renderTranscript($("#words"), current, { target, match, highlight, copyLink });
+  }
+  clearTimeout(copyTimer);
+  $("#link-status").textContent = "";
   $("#summary").setAttribute("aria-pressed", !transcript);
   $("#transcript").setAttribute("aria-pressed", transcript);
   $("#notes").hidden = transcript;
   $("#words").hidden = !transcript;
   $("#copy").hidden = !(transcript ? current.transcript : current.summary)?.trim();
-  $("#copy span").textContent = "Copy";
   reader.scrollTop = 0;
-  const first = $(transcript ? "#words mark" : "#notes mark");
+  const linked = transcript && $("#words .target");
+  if (transcript && target && !linked) {
+    $("#link-status").textContent = "Linked passage not found";
+    copyTimer = setTimeout(() => $("#link-status").textContent = "", 3000);
+  }
+  const first = linked || $(transcript ? "#words mark" : "#notes mark");
   if (first && first.getBoundingClientRect().top > reader.clientHeight - 60) {
     first.scrollIntoView({ block: "center" });
   }
@@ -160,7 +164,7 @@ function switchView(transcript) {
 async function select() {
   reading?.abort();
   const controller = reading = new AbortController();
-  const selected = location.hash.slice(1);
+  const [selected, kind, line, timecode] = location.hash.slice(1).split("/");
   document.body.classList.toggle("reading", !!selected);
   const id = selected || (wide.matches && results.querySelector("a")?.hash.slice(1));
   results.querySelectorAll("a").forEach(link => link.setAttribute("aria-current", link.hash === `#${id}`));
@@ -188,7 +192,10 @@ async function select() {
     $("#summary").title = hasSummary ? "" : "No summary uploaded";
     $("#notice").textContent = "";
     $("article").hidden = false;
-    switchView(opensTranscript(current, prefixes(input.value)));
+    const target = kind === "turn" && /^\d{1,8}$/.test(line) ? { line: Number(line), time: timecode } : null;
+    const terms = prefixes(input.value);
+    const match = transcriptMatch(current, terms) ?? null;
+    switchView(!!target || opensTranscript(current, terms, match), { target, match });
   } catch {
     if (controller.signal.aborted) return;
     $("#notice").textContent = "Can’t open this meeting.";
@@ -213,16 +220,9 @@ $("#retry-read").onclick = select;
 $("#more").onclick = () => list(nextOffset);
 $("#summary").onclick = () => switchView(false);
 $("#transcript").onclick = () => switchView(true);
-$("#copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($("#words").hidden ? current.summary : current.transcript);
-    $("#copy span").textContent = "Copied";
-  } catch {
-    $("#copy span").textContent = "Copy failed";
-  }
-  clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => $("#copy span").textContent = "Copy", 2000);
-};
+$("#copy").onclick = () => $("#words").hidden
+  ? copyText(current.summary, "Summary copied")
+  : copyText(current.transcript, "Transcript copied");
 window.addEventListener("keydown", event => {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   if (event.target === input && event.key === "Enter") {
