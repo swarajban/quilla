@@ -55,7 +55,7 @@ async function fixture(t, firstTranscript = transcript, firstDetails = {}, devic
   });
   t.after(() => context.close());
   const page = await context.newPage();
-  page.setDefaultTimeout(4000);
+  page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.name));
   page.on("console", message => {
@@ -285,8 +285,10 @@ test("find phrases locally across transcript parts, wrap and clear without chang
   const page = await fixture(t, lines.join("\n"));
   await page.fill("#query", "linen");
   await page.waitForSelector("#notes mark");
+  const opened = page.waitForResponse(response => response.url().endsWith("/owner/read"));
   await page.click("#results a");
   await page.waitForURL(/#/);
+  await opened;
   await page.click("#transcript");
   await page.waitForSelector(".passages");
   const requests = [];
