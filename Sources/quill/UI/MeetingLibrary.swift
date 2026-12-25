@@ -173,6 +173,22 @@ final class MeetingLibrary {
     /// The passage a search result was opened at, for the reader to bring into view.
     private(set) var landing: LibraryHit?
     private var ranked: [LocalMeeting]?
+    /// What the sidebar lists, in order: date groups with pinned meetings first or, while searching, the results.
+    private(set) var sections: [LibrarySection] = []
+    /// The row whose title is being edited in place.
+    var renaming: URL?
+    /// The meeting waiting for the user to confirm moving it to the Trash.
+    var trashing: LocalMeeting?
+    /// The folder to reopen at the first listing, and where each later choice is remembered. Set by the window.
+    @ObservationIgnored var restoring: String?
+    @ObservationIgnored var remember: (String?) -> Void = { _ in }
+    @ObservationIgnored var recycle: (URL) throws -> Void = { dir in
+        #if canImport(Darwin)
+        try FileManager.default.trashItem(at: dir, resultingItemURL: nil)
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
+    }
     /// The first line of each meeting's summary, by folder name, once the index has read it.
     private(set) var previews: [String: String] = [:]
     var searching = false
@@ -225,11 +241,19 @@ final class MeetingLibrary {
         return segments.map { "[\(Transcript.clock($0.start_ms))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
     }
     var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// The meetings to list: everything newest first or, while searching, the matches best first.
-    var results: [LocalMeeting] {
-        let all = term.isEmpty
-        if !all, let ranked { return ranked.filter { $0.id != live?.meeting.id } }
-        return meetings.filter { $0.id != live?.meeting.id && (all || matches[$0.id] != nil) }
+    /// The meetings as listed: pinned first then newest first or, while searching, the matches best first.
+    var results: [LocalMeeting] { sections.flatMap(\.meetings) }
+
+    /// Rebuild the sections after the meetings, the search or the day changed.
+    func regroup() {
+        let live = live?.meeting.id
+        guard !term.isEmpty else {
+            sections = LibrarySection.group(meetings.filter { $0.id != live })
+            return
+        }
+        let found = (ranked ?? meetings.filter { matches[$0.id] != nil }).filter { $0.id != live }
+        sections = found.isEmpty ? [] : [LibrarySection(
+            id: "results", title: found.count == 1 ? "1 result" : "\(found.count) results", meetings: found)]
     }
 
     func refresh() {
@@ -240,9 +264,12 @@ final class MeetingLibrary {
                 guard !Task.isCancelled else { return }
                 meetings = list.filter { $0.id != startingDir && $0.id != live?.meeting.id }
                 unreadable = false
+                regroup()
                 reindex()
+                let restored = restoring.flatMap { folder in meetings.first { $0.id.lastPathComponent == folder }?.id }
+                restoring = nil
                 if !isLive, !meetings.contains(where: { $0.id == selection }) {
-                    select(live?.meeting.id ?? meetings.first?.id)
+                    select(live?.meeting.id ?? restored ?? meetings.first?.id)
                 } else {
                     read()
                 }
@@ -266,6 +293,8 @@ final class MeetingLibrary {
         if dir != selection {
             document = nil
             selection = dir
+            if renaming != dir { renaming = nil }
+            if !loading { remember(dir?.lastPathComponent) }
             read()
         }
     }
@@ -287,11 +316,63 @@ final class MeetingLibrary {
             meetings[index].pinned = user.pinned
             meetings[index].named = MeetingTitle.sidecar(in: dir)
             if let row = ranked?.firstIndex(where: { $0.id == dir }) { ranked?[row] = meetings[index] }
+            regroup()
             reindex(only: [dir.lastPathComponent])
             if !term.isEmpty { search() }
         } catch {
             failure = "Couldn’t save that change. Check access to your recordings folder."
         }
+    }
+
+    /// Why this meeting cannot go to the Trash right now, or nil when it can.
+    func trashBlocker(_ meeting: LocalMeeting) -> String? {
+        if meeting.id == live?.meeting.id || meeting.id == startingDir { return "Stop the recording first." }
+        if !meeting.interrupted, processing.contains(meeting.id.lastPathComponent) {
+            return "Wait until this meeting has finished processing."
+        }
+        return nil
+    }
+
+    /// What moving this meeting to the Trash takes with it, for the confirmation.
+    func trashNote(_ meeting: LocalMeeting) -> String {
+        let synced = !MeetingSidecar.missing("library-sync.json", in: meeting.id)
+        return "Its recording, transcript, summary and notes move to the Trash together. You can put them back from the Trash in Finder."
+            + (synced ? " A copy already synced to your web library stays there." : "")
+    }
+
+    /// Move a meeting's whole folder to the Trash. Only ever called for one
+    /// meeting the user picked and confirmed.
+    func trash(_ dir: URL) {
+        guard let index = meetings.firstIndex(where: { $0.id == dir }), trashBlocker(meetings[index]) == nil else { return }
+        let listed = results
+        let position = listed.firstIndex { $0.id == dir }
+        do {
+            try recycle(dir)
+        } catch {
+            failure = "Couldn’t move “\(meetings[index].title)” to the Trash. Check access to your recordings folder."
+            return
+        }
+        meetings.remove(at: index)
+        ranked?.removeAll { $0.id == dir }
+        hits[dir] = nil
+        matches[dir] = nil
+        failed.remove(dir.lastPathComponent)
+        if resumable == dir { resumable = nil }
+        if renaming == dir { renaming = nil }
+        regroup()
+        if selection == dir {
+            let next = position.flatMap { spot in listed.indices.contains(spot + 1) ? listed[spot + 1] : listed[..<spot].last }
+            select(next?.id)
+        }
+        reindex()
+    }
+
+    /// Select the first listed meeting whose title starts with what was typed.
+    func typeSelect(_ prefix: String) {
+        guard !prefix.isEmpty, let match = results.first(where: {
+            $0.title.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil
+        }) else { return }
+        select(match.id)
     }
 
     func move(_ delta: Int) {
@@ -335,6 +416,7 @@ final class MeetingLibrary {
             matches = [:]
             hits = [:]
             ranked = nil
+            regroup()
             return
         }
         if index != nil, LibraryHit.needles(term).joined().count < 2 {
@@ -343,6 +425,7 @@ final class MeetingLibrary {
             matches = Dictionary(uniqueKeysWithValues: (ranked ?? []).map { ($0.id, .title) })
             hits = [:]
             searching = false
+            regroup()
             if openWhenReady { openFirstResult() }
             return
         }
@@ -355,10 +438,12 @@ final class MeetingLibrary {
                 hits = [:]
                 ranked = nil
                 matches = [:]
+                regroup()
                 guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
                       let result = try? await LocalMeeting.search(meetings, for: term),
                       !Task.isCancelled else { return }
                 matches = result
+                regroup()
             }
             searching = false
             if openWhenReady { openFirstResult() }
@@ -405,6 +490,7 @@ final class MeetingLibrary {
         // Equally good matches, such as everything a very common word finds, read newest first.
         order.sort { $0.score == $1.score ? $0.meeting.started > $1.meeting.started : $0.score > $1.score }
         ranked = order.map(\.meeting)
+        defer { regroup() }
         hits = best
         matches = kinds
     }
@@ -414,6 +500,7 @@ final class MeetingLibrary {
         query = ""
         resumable = nil
         live = Live(meeting: meeting, stream: stream)
+        regroup()
         document = nil
         readTask?.cancel()
         select(meeting.id)
@@ -429,6 +516,7 @@ final class MeetingLibrary {
             showTranscript = nil
         }
         live = nil
+        regroup()
         refresh()
     }
 
@@ -437,7 +525,10 @@ final class MeetingLibrary {
         if selection?.lastPathComponent == folder { read() }
         if let row = meetings.firstIndex(where: { $0.id.lastPathComponent == folder }) {
             let named = MeetingTitle.sidecar(in: meetings[row].id)
-            if meetings[row].named != named { meetings[row].named = named }
+            if meetings[row].named != named {
+                meetings[row].named = named
+                regroup()
+            }
         }
         reindex(only: [folder])
         if !term.isEmpty { search() }

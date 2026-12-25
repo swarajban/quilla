@@ -213,7 +213,7 @@ private func tree(_ root: URL) throws -> [String: Data] {
     #expect(library.results.map(\.id) == [budget])
 
     library.query = ""
-    #expect(library.results.map(\.id) == [cinema, signage, budget] && library.hits.isEmpty && !library.searching)
+    #expect(library.results.map(\.id) == [signage, cinema, budget] && library.hits.isEmpty && !library.searching)
     try FileManager.default.removeItem(at: budget)
     library.refresh()
     library.query = "lighting"

@@ -89,6 +89,8 @@ struct SearchBox: View {
     let shortcut: String
     @Binding var focus: Bool
     var submit: () -> Void = {}
+    /// Up and Down arrows while typing step through whatever the field is searching.
+    var move: ((Int) -> Void)?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -97,6 +99,8 @@ struct SearchBox: View {
             TextField(prompt, text: $text).textFieldStyle(.plain)
                 .focused($focused).onSubmit(submit)
                 .onExitCommand { text = ""; focused = false }
+                .onKeyPress(.downArrow) { step(1) }
+                .onKeyPress(.upArrow) { step(-1) }
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color.muted)
@@ -111,6 +115,12 @@ struct SearchBox: View {
         .onChange(of: focus, initial: true) {
             if focus { focused = true; focus = false }
         }
+    }
+
+    private func step(_ delta: Int) -> KeyPress.Result {
+        guard let move else { return .ignored }
+        move(delta)
+        return .handled
     }
 }
 
@@ -176,6 +186,10 @@ struct LibraryView: View {
 
 private struct Sidebar: View {
     @Bindable var library: MeetingLibrary
+    @FocusState private var listFocused: Bool
+    @State private var typed = ""
+    @State private var typedAt = Date.distantPast
+    @State private var slow = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -196,9 +210,8 @@ private struct Sidebar: View {
                         }.foregroundStyle(Color.rust).contentShape(Rectangle())
                     }.buttonStyle(.plain).pointingHand().help("Show recording")
                 }
-                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch) {
-                    library.openFirstResult()
-                }
+                SearchBox(prompt: "Search meetings", text: $library.query, shortcut: "⌘K", focus: $library.focusSearch,
+                          submit: { library.openFirstResult() }, move: { library.move($0) })
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
             history
@@ -212,81 +225,236 @@ private struct Sidebar: View {
             }.buttonStyle(.plain).foregroundStyle(Color.muted)
                 .padding(.horizontal, 20).frame(height: 46)
         }
+        .confirmationDialog(
+            library.trashing.map { "Move “\($0.title)” to the Trash?" } ?? "",
+            isPresented: Binding(get: { library.trashing != nil }, set: { if !$0 { library.trashing = nil } }),
+            titleVisibility: .visible, presenting: library.trashing
+        ) { meeting in
+            Button("Move to Trash", role: .destructive) { library.trash(meeting.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { meeting in
+            Text(library.trashNote(meeting))
+        }
     }
 
     private var history: some View {
-        let entries = library.results
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
-                    if library.unreadable {
-                        Text("Can’t refresh recordings. Check folder access.").padding()
-                    } else if library.searching {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding()
-                    } else if entries.isEmpty {
-                        Text(library.term.isEmpty ? "No past meetings" : "No matching meetings")
-                            .foregroundStyle(Color.muted).padding()
-                    }
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, meeting in
-                        VStack(alignment: .leading, spacing: 0) {
-                            if index == 0 || !Calendar.current.isDate(entries[index - 1].started, inSameDayAs: meeting.started) {
-                                Text(group(meeting.started).uppercased())
-                                    .font(.system(size: 10, weight: .semibold)).tracking(1)
-                                    .foregroundStyle(Color.muted)
-                                    .padding(.leading, 11).padding(.top, 16).padding(.bottom, 7)
-                            }
-                            MeetingRow(library: library, meeting: meeting)
+                    notice
+                    ForEach(library.sections) { section in
+                        HStack(spacing: 4) {
+                            if section.id == "pinned" { Image(systemName: "pin.fill").font(.system(size: 8)) }
+                            Text(section.title.uppercased())
                         }
-                        .id(meeting.id)
+                        .font(.system(size: 10, weight: .semibold)).tracking(1)
+                        .foregroundStyle(Color.muted)
+                        .padding(.leading, 11).padding(.top, 16).padding(.bottom, 7)
+                        .accessibilityAddTraits(.isHeader)
+                        .id(section.id)
+                        ForEach(section.meetings) { meeting in
+                            MeetingRow(library: library, meeting: meeting, dated: section.dated) { listFocused = true }
+                                .id(meeting.id)
+                        }
                     }
                 }.padding(.horizontal, 9).padding(.bottom, 12)
             }
+            .focusable().focused($listFocused).focusEffectDisabled()
+            .onKeyPress(.upArrow) { key { library.move(-1) } }
+            .onKeyPress(.downArrow) { key { library.move(1) } }
+            .onKeyPress(.return) { key { library.renaming = library.isLive ? nil : library.selection } }
+            .onKeyPress(characters: .alphanumerics.union(.whitespaces), phases: .down) { press in
+                guard press.modifiers.isSubset(of: .shift), !(typed.isEmpty && press.characters == " ") else { return .ignored }
+                return key {
+                    let now = Date()
+                    typed = now.timeIntervalSince(typedAt) > 1 ? press.characters : typed + press.characters
+                    typedAt = now
+                    library.typeSelect(typed)
+                }
+            }
+            .accessibilityLabel("Meetings")
             .onChange(of: library.selection) { if let id = library.selection { proxy.scrollTo(id) } }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.96), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            .onChange(of: library.searching) {
-                if !library.searching, let first = entries.first {
-                    proxy.scrollTo(library.term.isEmpty ? library.selection ?? first.id : first.id, anchor: .top)
-                }
+            .onChange(of: library.sections.first?.meetings.first?.id) {
+                if !library.term.isEmpty, let top = library.sections.first?.id { proxy.scrollTo(top, anchor: .top) }
+            }
+            .onChange(of: library.term.isEmpty) {
+                if library.term.isEmpty, let id = library.selection { proxy.scrollTo(id, anchor: .center) }
+            }
+            .task(id: library.searching) {
+                slow = false
+                guard library.searching, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+                slow = library.searching
             }
         }
     }
 
-    private func group(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) { return "Today" }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
-        return date.formatted(date: .abbreviated, time: .omitted)
+    /// Keys act on the list only while no title is being edited in it.
+    private func key(_ action: () -> Void) -> KeyPress.Result {
+        guard library.renaming == nil else { return .ignored }
+        action()
+        return .handled
+    }
+
+    @ViewBuilder private var notice: some View {
+        if library.unreadable {
+            Text("Can’t refresh recordings. Check folder access.").padding()
+        } else if library.sections.isEmpty, !library.loading {
+            if library.term.isEmpty {
+                Text("No past meetings").foregroundStyle(Color.muted).padding()
+            } else if library.searching {
+                if slow { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding() }
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("No meetings match “\(library.term)”").fontWeight(.medium)
+                    Text("Search looks in titles, summaries, notes and transcripts.")
+                        .font(.system(size: 12)).foregroundStyle(Color.muted)
+                }.padding(.horizontal, 11).padding(.top, 16).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
 private struct MeetingRow: View {
     let library: MeetingLibrary
     let meeting: LocalMeeting
+    let dated: Bool
+    let focus: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let selected = library.selection == meeting.id
-        Button { library.select(meeting.id, fromSearch: true) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(meeting.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Color.rust : Color.type).lineLimit(1)
-                HStack(spacing: 5) {
-                    Text(meeting.time)
-                    Text("·")
-                    Text(meeting.length).foregroundStyle(meeting.interrupted ? Color.rust : Color.muted)
-                    if let match = library.matches[meeting.id], match != .title {
-                        Text("·  \(match.rawValue)")
-                    } else if !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) {
-                        ProgressView().controlSize(.mini)
+        Group {
+            if library.renaming == meeting.id {
+                VStack(alignment: .leading, spacing: 5) {
+                    RenameField(library: library, meeting: meeting)
+                    details
+                }.padding(.horizontal, 11).padding(.vertical, 10)
+            } else {
+                Button {
+                    focus()
+                    library.select(meeting.id, fromSearch: true)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            Text(meeting.title).font(.system(size: 14, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.rust : Color.type).lineLimit(1)
+                            if meeting.pinned {
+                                Spacer(minLength: 0)
+                                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Color.muted)
+                                    .accessibilityLabel("Pinned")
+                            }
+                        }
+                        details
                     }
-                }.font(.system(size: 12)).foregroundStyle(Color.muted).lineLimit(1)
+                    .padding(.horizontal, 11).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).pointingHand()
             }
-            .padding(.horizontal, 11).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .background(selected ? Color.rust.opacity(0.11) : Color.muted.opacity(hovered ? 0.08 : 0),
-                        in: RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain).pointingHand().onHover { hovered = $0 }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Color.rust.opacity(0.11) : Color.muted.opacity(hovered ? 0.08 : 0),
+                    in: RoundedRectangle(cornerRadius: 9))
+        .onHover { hovered = $0 }
+        .contextMenu { MeetingMenu(library: library, meeting: meeting) }
         .help(meeting.title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var details: some View {
+        let hit = library.hits[meeting.id]
+        HStack(spacing: 5) {
+            Text(meeting.when(dated: dated))
+            Text("·")
+            Text(meeting.length).foregroundStyle(meeting.interrupted ? Color.rust : Color.muted)
+            if meeting.meet {
+                Image(systemName: "video").font(.system(size: 10)).accessibilityLabel("Google Meet")
+            }
+            if hit == nil, let match = library.matches[meeting.id], match != .title {
+                Text("·  \(match.rawValue)")
+            } else if !meeting.interrupted && library.processing.contains(meeting.id.lastPathComponent) {
+                ProgressView().controlSize(.mini)
+            }
+        }.font(.system(size: 12)).foregroundStyle(Color.muted).lineLimit(1)
+        if let hit, hit.kind != .title, !hit.snippet.isEmpty {
+            Text(hit.marked).font(.system(size: 12)).foregroundStyle(Color.muted)
+                .lineLimit(2).multilineTextAlignment(.leading)
+        } else if let preview = library.previews[meeting.id.lastPathComponent] {
+            Text(preview).font(.system(size: 12)).foregroundStyle(Color.muted.opacity(0.85)).lineLimit(1)
+        }
+    }
+}
+
+extension LibraryHit {
+    /// The matching line with the words that matched picked out.
+    var marked: AttributedString {
+        let characters = Array(snippet)
+        var result = AttributedString(), cursor = 0
+        for range in ranges where range.lowerBound >= cursor && range.upperBound <= characters.count {
+            result += AttributedString(String(characters[cursor..<range.lowerBound]))
+            var match = AttributedString(String(characters[range]))
+            match.swiftUI.foregroundColor = Color.type
+            match.swiftUI.font = .system(size: 12, weight: .semibold)
+            result += match
+            cursor = range.upperBound
+        }
+        return result + AttributedString(String(characters[cursor...]))
+    }
+}
+
+/// The row's title as an editable field: Return or clicking away saves, Escape leaves it as it was.
+private struct RenameField: View {
+    let library: MeetingLibrary
+    let meeting: LocalMeeting
+    @State private var title = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Meeting title", text: $title)
+            .textFieldStyle(.plain).font(.system(size: 14, weight: .medium))
+            .focused($focused)
+            .onSubmit(commit)
+            .onExitCommand { library.renaming = nil }
+            .onAppear {
+                title = meeting.title
+                focused = true
+            }
+            .onChange(of: focused) { if !focused { commit() } }
+            .accessibilityLabel("Meeting title")
+            .help("Clear the title to go back to the automatic one")
+    }
+
+    private func commit() {
+        guard library.renaming == meeting.id else { return }
+        library.renaming = nil
+        if title != meeting.title { library.rename(meeting.id, to: title) }
+    }
+}
+
+/// What can be done to one past meeting, shared by the row's context menu.
+struct MeetingMenu: View {
+    let library: MeetingLibrary
+    let meeting: LocalMeeting
+
+    var body: some View {
+        Button("Rename…", systemImage: "pencil") {
+            library.select(meeting.id)
+            library.renaming = meeting.id
+        }
+        Button(meeting.pinned ? "Unpin" : "Pin", systemImage: meeting.pinned ? "pin.slash" : "pin") {
+            library.setPinned(meeting.id, !meeting.pinned)
+        }
+        Divider()
+        Button("Show in Finder", systemImage: "folder") {
+            NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
+        }
+        Button("Copy Title", systemImage: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(meeting.title, forType: .string)
+        }
+        Divider()
+        Button("Move to Trash…", systemImage: "trash", role: .destructive) { library.trashing = meeting }
+            .disabled(library.trashBlocker(meeting) != nil)
     }
 }

@@ -43,12 +43,24 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
+        let defaults = UserDefaults.standard, key = "Quilla.library.selection"
+        if defaults.string(forKey: "\(key).root") == library.root.path { library.restoring = defaults.string(forKey: key) }
+        library.remember = { [root = library.root.path] folder in
+            defaults.set(folder, forKey: key)
+            defaults.set(root, forKey: "\(key).root")
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(dayChanged(_:)), name: .NSCalendarDayChanged, object: nil)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(requestedOpen(_:)), name: Self.reopen, object: nil)
         if !background { showLibrary() }
     }
 
     @objc private func requestedOpen(_ notification: Notification) { showLibrary() }
+
+    /// Posted off the main thread: "Today" and "Yesterday" in the sidebar need regrouping.
+    @objc private nonisolated func dayChanged(_ notification: Notification) {
+        Task { @MainActor in library.regroup() }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showLibrary()
@@ -90,6 +102,24 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     @objc func showSettings() { openSettings() }
     @objc private func recordings() { library.openFolder() }
     @objc private func copyContent() { library.copyContent() }
+    @objc private func rename() {
+        if window?.isKeyWindow != true { showLibrary() }
+        library.renaming = past?.id
+    }
+    @objc private func pin() {
+        guard let past else { return }
+        library.setPinned(past.id, !past.pinned)
+    }
+    @objc private func reveal() {
+        guard let meeting = library.selected else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([meeting.id])
+    }
+    @objc private func trash() {
+        if window?.isKeyWindow != true { showLibrary() }
+        library.trashing = past
+    }
+    /// The selected meeting when it is a finished one in the list, which is what Rename, Pin and Trash act on.
+    private var past: LocalMeeting? { library.isLive ? nil : library.selected }
     @objc private func previous() { library.move(-1) }
     @objc private func nextMeeting() { library.move(1) }
     @objc private func search() {
@@ -105,7 +135,14 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggle): return !library.readOnly && !library.starting && NSApp.modalWindow == nil
-        case #selector(find): return library.selected != nil
+        case #selector(find), #selector(reveal): return library.selected != nil
+        case #selector(rename): return past != nil
+        case #selector(pin):
+            item.title = past?.pinned == true ? "Unpin Meeting" : "Pin Meeting"
+            return past != nil
+        case #selector(trash):
+            // While a field is being typed in, ⌘⌫ belongs to the text.
+            return !(window?.firstResponder is NSText) && past.map { library.trashBlocker($0) == nil } ?? false
         case #selector(copyContent):
             return window?.isKeyWindow == true && (library.transcriptVisible
                 ? !library.segments.isEmpty : library.document?.summary.isEmpty == false)
@@ -135,6 +172,15 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         file.addItem(withTitle: "Show Meetings", action: #selector(showLibrary), keyEquivalent: "1").target = self
         file.addItem(withTitle: "Start or Stop Recording", action: #selector(toggle), keyEquivalent: "r").target = self
         file.addItem(withTitle: "Open Recordings Folder", action: #selector(recordings), keyEquivalent: "o").target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Rename Meeting…", action: #selector(rename), keyEquivalent: "").target = self
+        let pinning = file.addItem(withTitle: "Pin Meeting", action: #selector(pin), keyEquivalent: "p")
+        pinning.keyEquivalentModifierMask = [.command, .shift]
+        pinning.target = self
+        let revealing = file.addItem(withTitle: "Show in Finder", action: #selector(reveal), keyEquivalent: "r")
+        revealing.keyEquivalentModifierMask = [.command, .shift]
+        revealing.target = self
+        file.addItem(withTitle: "Move to Trash…", action: #selector(trash), keyEquivalent: "\u{8}").target = self
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let edit = section("Edit")

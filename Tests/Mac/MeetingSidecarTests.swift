@@ -96,7 +96,7 @@ private func listing(_ dir: URL) throws -> [String] {
     let library = MeetingLibrary(root: fixture.root)
     library.refresh()
     for _ in 0..<200 where library.loading { try await Task.sleep(for: .milliseconds(25)) }
-    #expect(library.results.map(\.title) == ["Design review", "Roadmap"])
+    #expect(library.results.map(\.title) == ["Roadmap", "Design review"])
     library.rename(newer, to: "Design review with Ari")
     library.setPinned(newer, true)
     library.setPinned(older, false)
