@@ -15,6 +15,8 @@ import Testing
     #expect(ReaderSync.read(dir) == .pending)
     try write(#"{"state":"pending","failure":"library returned HTTP 503\n"}"#)
     #expect(ReaderSync.read(dir) == .waiting("library returned HTTP 503"))
+    #expect(ReaderSync.read(dir)?.detail == "library returned HTTP 503. The meeting is safe on this Mac.")
+    #expect(ReaderSync.Status.pending.detail == "This meeting hasn’t synced to your Quilla library yet.")
     try write(#"{"state":"pending","failure":"  "}"#)
     #expect(ReaderSync.read(dir) == .pending)
     for quiet in [#"{"state":"empty"}"#, #"{"state":"uploading"}"#, #"{"state":7}"#, "[]", "not json", ""] {

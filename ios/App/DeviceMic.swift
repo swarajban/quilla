@@ -9,14 +9,21 @@ final class DeviceMic: Microphone {
     private var continuation: AsyncStream<Data>.Continuation?
 
     func authorize() async throws {
-        guard await AVAudioApplication.requestRecordPermission() else { throw MicError.denied }
-    }
-
-    func start(onFailure: @escaping @MainActor @Sendable (Error) -> Void) throws -> AsyncStream<Data> {
         guard UIApplication.shared.applicationState == .active else { throw MicError.interrupted }
+        if AVAudioApplication.shared.recordPermission != .granted {
+            guard await AVAudioApplication.requestRecordPermission() else { throw MicError.denied }
+        }
+        try Task.checkCancellation()
         do {
             try session.setCategory(.record, mode: .default)
             try session.setActive(true)
+        } catch {
+            throw MicError.unavailable
+        }
+    }
+
+    func start(onFailure: @escaping @MainActor @Sendable (Error) -> Void) throws -> AsyncStream<Data> {
+        do {
             let engine = AVAudioEngine()
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
@@ -29,11 +36,15 @@ final class DeviceMic: Microphone {
             try engine.start()
             for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification,
                          Notification.Name.AVAudioEngineConfigurationChange] {
+                let configurationChange = name == .AVAudioEngineConfigurationChange
                 let observer = NotificationCenter.default.addObserver(
-                    forName: name, object: nil, queue: .main
-                ) { [weak self] _ in
+                    forName: name, object: configurationChange ? engine : nil, queue: .main
+                ) { [weak self] notification in
+                    if notification.name == AVAudioSession.interruptionNotification,
+                       let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                       type == AVAudioSession.InterruptionType.ended.rawValue { return }
                     Task { @MainActor in
-                        if self?.engine != nil { onFailure(MicError.interrupted) }
+                        if self?.engine != nil { onFailure(configurationChange ? MicError.routeChanged : MicError.interrupted) }
                     }
                 }
                 observers.append(observer)
