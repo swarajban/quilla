@@ -7,6 +7,7 @@ import Observation
 @MainActor @Observable
 final class LiveSignals {
     static let shared = LiveSignals()
+    var recordOnly = false
 
     /// The recording's elapsed time as shown everywhere, such as "12:34".
     var elapsed = "0:00"
@@ -20,5 +21,6 @@ final class LiveSignals {
 
     func reset() {
         (microphone, system, stopsIn, elapsed) = (0, 0, nil, "0:00")
+        recordOnly = false
     }
 }

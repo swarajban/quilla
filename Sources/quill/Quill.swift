@@ -318,11 +318,11 @@ final class AppController {
                 let alert = NSAlert()
                 alert.messageText = "Quilla is still writing notes"
                 alert.informativeText = "\(status.pipelineLine ?? "A meeting is being processed"). "
-                    + "Quit when it is done, or quit now and Quilla picks the meeting up the next time it opens "
-                    + "(a summary that was being written may have to be made again)."
+                    + "Your recording is saved. If you quit now, the summary may be missing when you return."
                 alert.addButton(withTitle: "Quit When Done")
                 alert.addButton(withTitle: "Quit Now")
                 alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
                 let choice = alert.runModal()
                 // The notes may have been finished while the question was up.
                 let busy = transcription.isProcessing || pendingTasks > 0
@@ -495,6 +495,7 @@ final class AppController {
             return
         }
         session = newSession
+        LiveSignals.shared.recordOnly = newSession.policy == .recordOnly
         liveNotes = NotesStore.store(for: newSession.dir)
         liveNotes?.origin = newSession.timelineStart
         library.started(LocalMeeting(id: newSession.dir, started: newSession.startedAt, duration: 0,
@@ -708,6 +709,9 @@ final class AppController {
             countdown = seconds
             if !silenceWarned {
                 silenceWarned = true
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: "Recording stops in one minute. Choose Keep Recording to continue.",
+                                                .priority: NSAccessibilityPriorityLevel.high.rawValue])
                 Notify.send(title: "Recording stops in one minute",
                             body: "There has been no sound for four minutes. Choose Keep Recording to carry on.",
                             category: Self.silenceCategory)
