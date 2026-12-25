@@ -24,7 +24,7 @@ export function createApp(library, env, request = fetch) {
   if (origin.origin !== env.PUBLIC_ORIGIN || !(origin.protocol === "https:" || (local && origin.protocol === "http:"))) {
     throw new Error("PUBLIC_ORIGIN must be a canonical HTTPS origin (no trailing slash)");
   }
-  const access = auth(env);
+  const access = auth(env, library);
   const ai = openAI(env.OPENAI_API_KEY, request);
   const app = express();
   app.disable("x-powered-by");

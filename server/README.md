@@ -12,12 +12,15 @@ Generate **independent random credentials** in a password manager (e.g. 32 rando
 | --- | --- |
 | `PUBLIC_ORIGIN` | Exact HTTPS origin of the site, e.g. `https://<app>.fly.dev`, **no trailing slash**. Used to check browser requests. |
 | `OWNER_KEY` | Required. The only key accepted by browser sign-in; not a bearer token. |
+| `PERSIST_SESSIONS` | Optional, default `0`. Set `1` to preserve browser sessions through a restart on the same volume. |
 | `DEVICE_TOKENS` | One per recorder, comma-separated without spaces. May upload/replace meetings and invoke the optional iOS helpers. Cannot read the library. |
 | `LIBRARY_DEVICE_TOKENS` | Optional. Same as device tokens **plus read access to every meeting**, including notes. Move a trusted phone’s token here from `DEVICE_TOKENS` only when enabling library browsing. Never list it twice. |
 | `AGENT_TOKENS` | One per trusted agent, comma-separated without spaces. Read-only access to **all** meetings over `/mcp`. |
 | `OPENAI_API_KEY` | Optional, server-side only. Enables the billable OpenAI helpers for device-token holders. |
 
-Omit a token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; a restart invalidates all sessions.
+Omit a token list entirely to disable that role. Invalid or reused credentials prevent startup. To revoke a device or agent, remove just that token and restart with the revised list; unset the variable if none remain. To reset browser access, replace `OWNER_KEY` and restart. Sessions use random server-side IDs with a seven-day maximum lifetime and `Secure`, `HttpOnly`, `SameSite=Strict`, host-only cookies. Sign out invalidates that session; by default a restart invalidates all sessions.
+
+Persistent sign-in stores only session digests, an owner-key fingerprint and expiration times in SQLite, never reusable cookies. Both modes keep at most 32 sessions, evicting the oldest on a new sign-in. Changing the owner key or restarting with persistence disabled clears saved sessions. After restoring an older database snapshot, start with persistence disabled or rotate the owner key first so a previously signed-out session cannot become valid again.
 
 ## Test and run locally
 
