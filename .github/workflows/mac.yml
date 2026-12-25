@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/mac.yml
+      - .github/scripts/warnings.sh
       - Package.swift
       - Package.resolved
       - bin/package-app.sh
@@ -53,11 +54,11 @@ jobs:
           elif gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" --paginate \
               --jq '.[] | .filename, (.previous_filename // empty) | select(endswith(".md") | not)' \
               > "$RUNNER_TEMP/changed"; then
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|bin/(package-app\.sh|replace-app\.swift|Quilla\.icns)$|Sources/|Tests/)' \
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|bin/(package-app\.sh|replace-app\.swift|Quilla\.icns)$|Sources/|Tests/)' \
               "$RUNNER_TEMP/changed" || app=false
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|macos/|Sources/quill/|bin/Quilla\.icns$)' \
               "$RUNNER_TEMP/changed" || distribution=false
-            grep -Eq '^(\.github/workflows/mac\.yml$|Package\.(swift|resolved)$|macos/|bin/Quilla\.icns$)' \
+            grep -Eq '^(\.github/(workflows/mac\.yml|scripts/warnings\.sh)$|Package\.(swift|resolved)$|macos/|bin/Quilla\.icns$)' \
               "$RUNNER_TEMP/changed" || project=false
           fi
           echo "app=$app" >> "$GITHUB_OUTPUT"
@@ -91,19 +92,24 @@ jobs:
           key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
       - name: Build and smoke-test quill
         if: steps.changes.outputs.app == 'true'
+        shell: bash
         run: |
-          swift build --only-use-versions-from-resolved-file --product quill
+          swift build --only-use-versions-from-resolved-file --product quill 2>&1 | tee "$RUNNER_TEMP/build.log"
           .build/debug/quill --help
           .build/debug/quill run --help | grep -F -- --background
           plutil -lint Sources/quill/Info.plist
           iconutil -c iconset bin/Quilla.icns -o "$RUNNER_TEMP/Quilla.iconset"
       - name: Test Meet speakers and the native Mac library
         if: steps.changes.outputs.app == 'true'
+        shell: bash
         env:
           QUILL_RENDER_DIR: ${{ runner.temp }}/mac-library
         run: |
-          swift test --only-use-versions-from-resolved-file
+          swift test --only-use-versions-from-resolved-file 2>&1 | tee "$RUNNER_TEMP/test.log"
           test -s "$QUILL_RENDER_DIR/interrupted.png"
+      - name: Stop on compiler warnings in the app’s sources
+        if: steps.changes.outputs.app == 'true'
+        run: .github/scripts/warnings.sh "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/test.log"
       - name: Exercise native pointer tracking in an active Mac window
         if: steps.changes.outputs.app == 'true'
         timeout-minutes: 2
@@ -191,7 +197,8 @@ jobs:
           xcodebuild -quiet -project "$project" -scheme QuillaMac \
             -destination 'generic/platform=macOS' -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/DirectDerivedData" -archivePath "$archive" \
-            CODE_SIGNING_ALLOWED=NO archive
+            CODE_SIGNING_ALLOWED=NO archive 2>&1 | tee "$RUNNER_TEMP/direct-archive.log"
+          .github/scripts/warnings.sh "$RUNNER_TEMP/direct-archive.log"
           git diff --exit-code HEAD -- Package.resolved "$lock"
           app="$archive/Products/Applications/Quilla.app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$bundle"
@@ -200,8 +207,11 @@ jobs:
           lipo "$app/Contents/MacOS/Quilla" -verify_arch arm64
       - name: Rehearse staged archive and installer layout with a synthetic bundle override
         if: steps.changes.outputs.distribution == 'true'
+        shell: bash
         run: |
-          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER" com.example.quilla
+          bash macos/archive.sh "$RUNNER_TEMP/QuillaMac" "$GITHUB_RUN_NUMBER" com.example.quilla 2>&1 |
+            tee "$RUNNER_TEMP/rehearsal.log"
+          .github/scripts/warnings.sh "$RUNNER_TEMP/rehearsal.log"
           app="$RUNNER_TEMP/QuillaMac/rehearsal/Quilla.app"
           "$app/Contents/MacOS/Quilla" run --help | grep -F -- --background
           iconutil -c iconset "$app/Contents/Resources/Quilla.icns" -o "$RUNNER_TEMP/Rehearsal.iconset"
