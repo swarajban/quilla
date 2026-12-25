@@ -122,6 +122,7 @@ final class AppController {
 
     func settingsSaved() {
         dictation.resetEngine()
+        library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
         // Work that was waiting on a setting (an upload the server refused
         // with the old token, sync that was off) gets another try without a
         // relaunch. Only this install's own outstanding work is looked at.
@@ -202,7 +203,7 @@ final class AppController {
             menuBar.showUnavailable()
             return
         }
-        library.failure = Config.folders?.guidance
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root)
         library.record = { [weak self] in self?.toggle() }
         library.review = { [weak self] in self?.editMeet($0) }
         library.resume = { [weak self] in self?.resumeSession() }
@@ -309,7 +310,7 @@ final class AppController {
 
     private func startSession(name: String?, resumeInto: URL? = nil, meet: Bool = false) {
         guard isIdle else { return }
-        library.failure = nil
+        library.failure = DoctorReport.standingNotice(replacing: nil, root: root, probeNotes: false)
         let newSession: RecordingSession
         do {
             newSession = try resumeInto.map { try RecordingSession(resumeInto: $0) }
