@@ -16,6 +16,24 @@ extension AskEnvironment {
         })
 }
 
+/// Ask's own read-only handle on the library's search index. A handle only
+/// knows whether the index held anything when it was opened, so an empty one
+/// is opened again on the next question until the library has filled it.
+private actor AskRanking {
+    private let location: URL?
+    private var index: LibraryIndex?
+
+    init(location: URL?) { self.location = location }
+
+    func folders(_ words: String, passages: Int) async -> [String]? {
+        if let current = index, await current.populated {} else { index = LibraryIndex(at: location) }
+        guard let index, await index.populated,
+              let hits = try? await index.passages(words, in: nil, any: true, limit: passages) else { return nil }
+        var seen = Set<String>()
+        return hits.map(\.folder).filter { seen.insert($0).inserted }
+    }
+}
+
 /// The Ask panel's state for one library window: whether it is open, what
 /// it is about, the conversations it has loaded, and where a clicked
 /// citation should take the reader.
@@ -106,6 +124,13 @@ final class AskCenter {
         })
         scope.older = olderMeetings.get
         scope.setOlder = olderMeetings.set
+        // The library's search index (a local cache the library window keeps
+        // up to date) picks the meetings worth reading; without it, or
+        // before it has anything, every allowed meeting is read instead.
+        if let root = library?.root {
+            let ranking = AskRanking(location: LibraryIndex.location(for: root))
+            scope.ranked = { words, passages in await ranking.folders(words, passages: passages) }
+        }
         let thread = AskThread(scope: scope, environment: environment)
         everything = thread
         return thread

@@ -502,6 +502,50 @@ private func scope(_ dir: URL) -> AskMeetingScope {
         try await eventually { if case .confirming = relaunched.phase { true } else { false } }
     }
 
+    @Test func aLargeLibraryReadsOnlyWhatTheIndexShortlists() async throws {
+        let folder = try AskFolder()
+        defer { folder.clean() }
+        var dirs = [URL]()
+        for index in 0..<60 {
+            let turns: [Transcript.Segment] = [.init(speaker: "me", start_ms: 1_000, end_ms: 2_000,
+                                                     text: "Meeting \(index): the heron budget marker is HERON-\(index).")]
+            dirs.append(try folder.meeting("m\(index)", turns: turns))
+        }
+        dirs.append(try folder.meeting("private", transcription: "recordOnly", summary: "disabled", turns: Self.secret))
+        var scope = library(folder, dirs)
+        let asked = AskSettings.Words()
+        scope.ranked = { words, _ in
+            asked.add(words)
+            // The index is only a hint: it may name a meeting Ask is not allowed to read.
+            return ["private", "m7", "m41", "gone"]
+        }
+        let prepared = await scope.prepare("What is the heron budget marker?", chat: AskChat(), provider: .anthropic)
+        guard case .send(let packet) = prepared.outcome else { Issue.record("expected a packet"); return }
+        let text = packet.messages.map(\.text).joined()
+        #expect(asked.all == ["heron budget marker"])
+        #expect(text.contains("HERON-7.") && text.contains("HERON-41.") && !text.contains("HERON-8.") && !text.contains("walrus"))
+        #expect(Set(prepared.disclosure.sources.map(\.folder)) == ["m7", "m41"])
+        #expect(prepared.disclosure.searched == 60 && prepared.disclosure.excluded == ["recorded with transcription off": 1])
+        // No index answer (not built yet): every allowed meeting is read, as in a small library.
+        scope.ranked = { _, _ in nil }
+        let scanned = await scope.prepare("What is the marker HERON-8?", chat: AskChat(), provider: .anthropic)
+        guard case .send(let full) = scanned.outcome else { Issue.record("expected a packet"); return }
+        #expect(full.messages.map(\.text).joined().contains("HERON-8."))
+        // The index finds nothing: nothing is read or sent.
+        scope.ranked = { _, _ in [] }
+        let none = await scope.prepare("What is the heron budget marker?", chat: AskChat(), provider: .anthropic)
+        if case .nothing(let why) = none.outcome { #expect(why.contains("nothing was sent")) } else { Issue.record("expected nothing") }
+        // A small library never consults the index.
+        var small = library(folder, Array(dirs.prefix(5)))
+        small.ranked = { _, _ in
+            asked.add("small")
+            return []
+        }
+        let direct = await small.prepare("What is the heron budget marker?", chat: AskChat(), provider: .anthropic)
+        if case .send = direct.outcome {} else { Issue.record("expected a packet") }
+        #expect(!asked.all.contains("small"))
+    }
+
     @Test func aQuestionThatMatchesNothingSendsNothing() async throws {
         let folder = try AskFolder()
         defer { folder.clean() }

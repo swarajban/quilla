@@ -56,6 +56,14 @@ enum AskText {
         return out
     }
 
+    /// The question's content words as prefixes ("decided" and "decisions"
+    /// both become "deci..."-style stems), for a full-text index to match.
+    static func keywords(_ text: String, limit: Int = 16) -> String {
+        var seen = Set<String>()
+        return tokens(text).map { $0.utf8.count > 3 && $0.hasSuffix("y") ? String($0.dropLast()) : $0 }
+            .filter { seen.insert($0).inserted }.prefix(limit).joined(separator: " ")
+    }
+
     private static let endings: [(suffix: [UInt8], longer: Int, drop: Int, add: [UInt8])] = [
         (Array("ing".utf8), 5, 3, []), (Array("ion".utf8), 5, 3, []), (Array("ions".utf8), 6, 4, []),
         (Array("ies".utf8), 4, 3, Array("y".utf8)), (Array("ed".utf8), 4, 2, []), (Array("es".utf8), 3, 2, []),
