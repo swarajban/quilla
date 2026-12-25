@@ -24,6 +24,8 @@
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Quilla reads upcoming events to suggest meeting titles and attendees on this Mac. It never changes your calendars.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Quilla records your microphone for meetings and optional dictation. Cloud transcription sends audio to your configured provider.</string>
     <key>NSAudioCaptureUsageDescription</key>

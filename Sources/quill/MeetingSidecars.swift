@@ -13,11 +13,29 @@ enum MeetingSidecar {
     /// The top-level JSON object of a regular, reasonably small sidecar file.
     /// Missing, oversized, symlinked or malformed files read as nil.
     static func object(_ file: String, in dir: URL, limit: Int = 1 << 20) -> [String: Any]? {
-        let url = dir.appendingPathComponent(file)
-        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              info.isRegularFile == true, let size = info.fileSize, size <= limit,
-              let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = data(file, in: dir, limit: limit) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// The bytes of a regular file in a meeting folder, or nil when it is
+    /// missing, a symlink, or larger than `limit`. One `lstat` decides, which
+    /// keeps listing thousands of folders that have no sidecars cheap.
+    static func data(_ file: String, in dir: URL, limit: Int = .max) -> Data? {
+        let path = dir.path + "/" + file
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, Int(info.st_size) <= limit else { return nil }
+        return FileManager.default.contents(atPath: path)
+    }
+
+    /// True only when nothing at all has that name in the folder.
+    static func missing(_ file: String, in dir: URL) -> Bool {
+        var info = stat()
+        return lstat(dir.path + "/" + file, &info) != 0 && errno == ENOENT
+    }
+
+    static func isFolder(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 }
 

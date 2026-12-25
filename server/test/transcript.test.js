@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { transcriptPages, turn } from "../assets/transcript.js";
+import { displayTime, transcriptPages, turn } from "../assets/transcript.js";
 import { prefixes, transcriptMatch } from "../assets/search.js";
+
+test("equivalent Mac and phone clocks display consistently without rewriting link timestamps", () => {
+  for (const [source, display] of [["00:00:00", "0:00"], ["00:09:05", "9:05"], ["09:05", "9:05"],
+    ["01:42:27", "1:42:27"], ["1:42:27", "1:42:27"], ["123:01:01", "123:01:01"]]) {
+    const parsed = turn(`[${source}] Hello`, "ios");
+    assert.equal(displayTime(parsed.time), display);
+    assert.equal(parsed.time, source);
+  }
+});
 
 test("turns preserve iPhone prose, Mac speaker labels and unmapped lines", () => {
   assert.deepEqual(turn("[00:00:05] One thought: leave it as is.", "ios"),

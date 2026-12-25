@@ -61,3 +61,59 @@ test("worker bounds outstanding work, preserves FIFO replies and accepts another
   assert.deepEqual(pages.map(page => page.meetings.length), [1, 0, 1, 0, 1, 0, 1, 0]);
   assert.equal((await library.search(args)).meetings.length, 1);
 });
+
+test("cancelled waiting searches free slots immediately without shifting active replies", async t => {
+  const library = fixture(t);
+  library.save(randomUUID(), meeting);
+  const active = new AbortController();
+  const queued = new AbortController();
+  const inFlight = library.search(args, active.signal);
+  const stale = library.search({ ...args, query: "absent" }, queued.signal);
+  const pages = Array.from({ length: 6 }, (_, i) => library.search({ ...args, query: i % 2 ? "team" : "absent" }));
+  queued.abort();
+  active.abort();
+  const replacement = library.search(args);
+  await Promise.all([inFlight, stale, library.search(args, queued.signal)].map(p => assert.rejects(p, { name: "AbortError" })));
+  assert.deepEqual((await Promise.all(pages)).map(page => page.meetings.length), [0, 1, 0, 1, 0, 1]);
+  assert.equal((await replacement).meetings.length, 1);
+});
+
+test("a failed queued message does not drop later searches", async t => {
+  const library = fixture(t);
+  library.save(randomUUID(), meeting);
+  const first = library.search(args);
+  const invalid = library.search({ ...args, invalid: () => {} });
+  const last = library.search({ ...args, query: "absent" });
+  await assert.rejects(invalid, { status: 503 });
+  assert.equal((await first).meetings.length, 1);
+  assert.equal((await last).meetings.length, 0);
+});
+
+test("canonical prefix forms find decomposed non-Latin text without rewriting existing documents", async t => {
+  const library = fixture(t);
+  const id = randomUUID();
+  const item = { ...meeting, title: "майка".normalize("NFD"), summary: "καιρός".normalize("NFD"),
+    transcript: "각각".normalize("NFD") };
+  library.save(id, item);
+  for (const field of ["title", "summary", "transcript"]) {
+    for (const form of ["NFC", "NFD"]) {
+      const query = item[field].normalize(form);
+      const { meetings } = await library.search({ ...args, query });
+      assert.deepEqual(meetings.map(row => row.excerpt), [item[field]]);
+    }
+  }
+  assert.equal((await library.search({ ...args, query: "май καιρός 각각" })).meetings.length, 1);
+  assert.deepEqual({ ...library.get(id) }, { ...item, id });
+});
+
+test("SQLite-only word boundaries still return a well-formed preview", async t => {
+  const library = fixture(t);
+  const id = randomUUID();
+  for (const [transcript, query] of [["हिंदी बैठक", "दी"], ["ไทย ประชุม", "ม"], ["বাংলা", "ল"]]) {
+    library.save(id, { ...meeting, transcript: transcript.padEnd(499, " ") + "📌" });
+    const { meetings: [hit] } = await library.search({ ...args, query });
+    assert.equal(hit.excerpt.trim(), transcript);
+    assert.ok(hit.excerpt.isWellFormed());
+    assert.ok(hit.excerpt.length <= 500);
+  }
+});
