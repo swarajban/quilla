@@ -52,11 +52,14 @@ def installer(package):
 
 def describe(root):
     """List names and sizes only, so one failed cloud build shows the layout Apple produced."""
-    entries = [root] if root.is_file() else sorted(path for path in root.rglob("*")
-                                                  if len(path.relative_to(root).parts) <= 2)
-    for path in entries[:40]:
-        kind = "directory" if path.is_dir() else f"{path.stat().st_size} bytes"
-        print(f"  {path.name if path == root else path.relative_to(root)} ({kind})")
+    try:
+        entries = [root] if root.is_file() else sorted(path for path in root.rglob("*")
+                                                      if len(path.relative_to(root).parts) <= 2)
+        for path in entries[:40]:
+            kind = "directory" if path.is_dir() else f"{path.lstat().st_size} bytes"
+            print(f"  {path.name if path == root else path.relative_to(root)} ({kind})")
+    except OSError:
+        print("  (could not list the export)")
 
 
 def exported(environment):
@@ -69,7 +72,7 @@ def exported(environment):
     check(environment.get("CI_XCODEBUILD_EXIT_CODE") == "0", "xcodebuild archive failed: no export to verify")
     build = build_number(environment)
     for name, expected in (("CI_BUNDLE_ID", BUNDLE), ("CI_TEAM_ID", verify.TEAM)):
-        check(environment.get(name, expected) == expected, f"Unexpected {name}")
+        check((environment.get(name) or expected) == expected, f"Unexpected {name}")
     location = environment.get("CI_APP_STORE_SIGNED_APP_PATH", "")
     root = Path(location)
     check(location and root.exists(), "Xcode Cloud produced no App Store export")
