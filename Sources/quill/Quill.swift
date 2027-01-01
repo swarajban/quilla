@@ -122,6 +122,7 @@ final class AppController {
     }
 
     func settingsSaved() {
+        library.synced = nil
         dictation.resetEngine()
         library.failure = DoctorReport.standingNotice(replacing: library.failure, root: root)
         // Work that was waiting on a setting (an upload the server refused
