@@ -235,6 +235,9 @@ final class MeetingLibrary {
     /// cut off before its first clean stop, or one left by an older version. Found after each listing.
     private(set) var unlisted: [MeetingRecovery.Candidate] = []
     var showingUnlisted = false
+    var synced: SyncedLibrary? {
+        didSet { oldValue?.close() }
+    }
     /// The unlisted folder being added to the library right now, and what went wrong with the last one.
     private(set) var recovering: URL?
     var recoveryFailure: String?

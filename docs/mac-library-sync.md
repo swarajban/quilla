@@ -33,6 +33,31 @@ or `on_stop` hook. It doesn't import existing recordings or sync dictation.
    After processing, check the meeting in your library or run doctor again.
    Doctor uses the configured recordings root, not a running daemon's `--out`.
 
+## Browse from another Mac
+
+To read without uploading, save the same HTTPS base URL and **this Mac’s own
+read-enabled device token** in **Settings → Library Sync**. Leave **Sync new
+meetings** off. For a separate library, use its own URL and a new token;
+Quilla shows one server at a time and never combines libraries.
+
+Choose **Synced meetings** in the sidebar to request the newest page. Type
+in **Search server** and press Return to search titles, summaries and
+transcripts. Clear the field and press Return to see recent meetings again.
+Select a result to request its transcript and any summary. Refresh to see
+changes from another device. Local search never sends its terms to the server.
+
+Browsing is read-only in the app. It uses `POST /api/list` and `POST /api/read`
+with JSON bodies and refuses redirects. Closing the sheet discards the results;
+they are not imported into recordings, local search, Ask or notes. Changes to
+the URL or token require reopening the browser. The local-only `--browse`
+launch mode does not offer remote browsing.
+
+On the [server](../server/README.md#browsing-on-an-authorized-device), a
+token in `DEVICE_TOKENS` can upload but gets 403 when browsing. Only put
+a trusted device’s token in `LIBRARY_DEVICE_TOKENS` **instead**: this grants
+access to **every** saved meeting, including any notes and actions, in addition
+to upload permission. Never use the browser owner key or share a device token.
+
 ## What gets sent
 
 New meetings started and stopped with sync configured for the same destination

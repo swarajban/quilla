@@ -249,6 +249,23 @@ private struct Sidebar: View {
             }
             .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 10)
             history
+            if !EngineAccess.browseOnly {
+                Divider()
+                Button {
+                    let browser = SyncedLibrary()
+                    library.synced = browser
+                    browser.load()
+                } label: {
+                    HStack(spacing: 7) {
+                        Label("Synced meetings", systemImage: "cloud")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 20).frame(height: 38).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).pointingHand()
+                .help("Browse the configured library without saving meetings on this Mac")
+            }
             if !library.unlisted.isEmpty {
                 Divider()
                 Button { library.showingUnlisted = true } label: {
@@ -284,6 +301,7 @@ private struct Sidebar: View {
             busy = library.indexing > 0
         }
         .sheet(isPresented: $library.showingUnlisted) { UnlistedRecordings(library: library) }
+        .sheet(item: $library.synced) { SyncedMeetingsView(browser: $0) }
         .confirmationDialog(
             library.trashing.map { "Move “\($0.title)” to the Trash?" } ?? "",
             isPresented: Binding(get: { library.trashing != nil }, set: { if !$0 { library.trashing = nil } }),

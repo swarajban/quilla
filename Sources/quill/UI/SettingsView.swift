@@ -384,6 +384,7 @@ struct SettingsView: View {
             group("Device token") {
                 credential(.device_token, "device token")
                 hint("Use a device token for this Mac, not an owner key. New tokens are saved in Keychain.")
+                hint("To browse without uploading, leave Sync new meetings off. Choose Synced meetings in the sidebar with a read-enabled token. It grants access to the entire library.")
             }
         }
     }

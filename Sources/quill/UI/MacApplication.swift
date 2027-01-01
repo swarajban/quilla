@@ -218,6 +218,12 @@ final class MacApplication: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if library.synced != nil {
+            switch item.action {
+            case #selector(toggle), #selector(recordNow), #selector(showSettings), #selector(showLibrary): break
+            default: return false
+            }
+        }
         switch item.action {
         case #selector(toggle):
             return !library.readOnly && !library.starting && (library.live != nil || NSApp.modalWindow == nil)

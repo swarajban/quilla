@@ -5,27 +5,41 @@ enum SummaryDestination: String, Sendable {
     case disabled, xai, anthropic
 }
 
+struct LibraryConnection: Equatable, Sendable {
+    let baseURL: URL
+    let token: String
+
+    init?(_ settings: [String: Any]?, tokenOverride: String?) {
+        guard let raw = settings?["base_url"] as? String,
+              let url = LibraryConfig.validURL(raw),
+              let token = tokenOverride ?? settings?["device_token"] as? String,
+              Credential.device_token.accepts(token),
+              !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        self.baseURL = url
+        self.token = token
+    }
+}
+
 enum LibraryConfig: Sendable {
     case disabled
     case invalid
     case enabled(baseURL: URL, token: String)
 
     init(_ settings: [String: Any]?, tokenOverride: String?) {
+        self.init(settings) { LibraryConnection(settings, tokenOverride: tokenOverride) }
+    }
+
+    fileprivate init(_ settings: [String: Any]?, connection: () -> LibraryConnection?) {
         guard let settings, let flag = settings["enabled"] as? NSNumber,
               CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else {
             self = .disabled
             return
         }
-        guard let raw = settings["base_url"] as? String,
-              let url = Self.validURL(raw),
-              let token = tokenOverride ?? settings["device_token"] as? String,
-              Credential.device_token.accepts(token),
-              !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) })
-        else {
+        guard let connection = connection() else {
             self = .invalid
             return
         }
-        self = .enabled(baseURL: url, token: token)
+        self = .enabled(baseURL: connection.baseURL, token: connection.token)
     }
 
     static func validURL(_ raw: String) -> URL? {
@@ -321,17 +335,21 @@ enum Config {
     }
 
     static func library(json: [String: Any], environment: [String: String], store: any CredentialStore) -> LibraryConfig {
-        let library = json["library"] as? [String: Any]
-        guard library?["enabled"] as? Bool == true else { return .disabled }
-        let config = LibraryConfig(library, tokenOverride: Credential.device_token.resolve(
-            in: json, environment: environment, store: store))
-        if case .enabled(_, let token) = config {
-            for provider in [Credential.xai, .anthropic] {
-                if token == provider.override(in: environment)
-                    || token == provider.resolve(in: json, environment: [:], store: store) { return .invalid }
-            }
+        LibraryConfig(json["library"] as? [String: Any]) {
+            libraryConnection(json: json, environment: environment, store: store)
         }
-        return config
+    }
+
+    static func libraryConnection(json: [String: Any], environment: [String: String],
+                                  store: any CredentialStore) -> LibraryConnection? {
+        guard let settings = json["library"] as? [String: Any],
+              let connection = LibraryConnection(settings, tokenOverride: Credential.device_token.resolve(
+                in: json, environment: environment, store: store)) else { return nil }
+        for provider in [Credential.xai, .anthropic] {
+            if connection.token == provider.override(in: environment)
+                || connection.token == provider.resolve(in: json, environment: [:], store: store) { return nil }
+        }
+        return connection
     }
 
     /// Shell command to spawn after each session's transcript is written (or
